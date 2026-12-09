@@ -1,0 +1,46 @@
+import '../constants/bili_constants.dart';
+import '../../models/dynamic_models.dart';
+import 'bili_http_client.dart';
+
+class DynamicApi {
+  DynamicApi._();
+  static final BiliHttpClient _client = BiliHttpClient.instance;
+
+  /// Fetches dynamic feed (type: 'all', 'video', 'article'). Requires login.
+  static Future<({List<DynamicItem> items, String offset, bool hasMore})>
+      fetchDynamicFeed({
+    String type = 'all',
+    String offset = '',
+  }) async {
+    final params = <String, dynamic>{
+      'timezone_offset': -480,
+      'type': type,
+      'features': 'itemOpusStyle,listOnlyfans,opusBigCover',
+    };
+    if (offset.isNotEmpty) {
+      params['offset'] = offset;
+    }
+
+    final json = await _client.getJson(
+      '${BiliConstants.apiBase}/x/polymer/web-dynamic/v1/feed/all',
+      headers: const {
+        'Referer': 'https://t.bilibili.com/',
+        'Origin': 'https://t.bilibili.com',
+      },
+      params: params,
+    );
+    final data = Map<String, dynamic>.from(json['data'] as Map);
+    final rawItems = data['items'] as List? ?? const [];
+    final items = rawItems
+        .whereType<Map>()
+        .map((e) => DynamicItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((d) => d.idStr.isNotEmpty)
+        .toList();
+
+    return (
+      items: items,
+      offset: data['offset']?.toString() ?? '',
+      hasMore: data['has_more'] == true,
+    );
+  }
+}
