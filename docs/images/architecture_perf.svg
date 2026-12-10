@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 184" width="900" height="184">
+  <defs>
+    <linearGradient id="pbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171A21"/>
+      <stop offset="100%" stop-color="#13151A"/>
+    </linearGradient>
+    <linearGradient id="nativeBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF6699"/>
+      <stop offset="100%" stop-color="#00AEEC"/>
+    </linearGradient>
+    <style>
+      .h { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 13.5px; fill: #F3F5F8; }
+      .p { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 400; font-size: 11px; fill: #8E98A8; }
+      .num { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 12px; }
+      .node { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 11.5px; fill: #E7E9EB; }
+
+      @keyframes flowDash {
+        0%   { stroke-dashoffset: 32; }
+        100% { stroke-dashoffset: 0; }
+      }
+      @keyframes shimmerBar {
+        0%, 100% { opacity: 0.92; }
+        50%      { opacity: 1; }
+      }
+      .flow { stroke-dasharray: 5 5; animation: flowDash 1.2s linear infinite; }
+      .glowBar { animation: shimmerBar 2.4s ease-in-out infinite; }
+    </style>
+  </defs>
+
+  <rect width="900" height="184" rx="14" fill="url(#pbg)" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+  <!-- Left: Memory Comparison -->
+  <g transform="translate(24, 22)">
+    <text x="0" y="14" class="h">内存占用对比</text>
+    <text x="0" y="32" class="p">首页加载 24 张封面 + 头像后实机稳态</text>
+
+    <!-- Native Bar -->
+    <g transform="translate(0, 52)">
+      <text x="0" y="12" fill="#FF85AD" class="num">BiliBili Desktop (Flutter + libmpv)</text>
+      <text x="342" y="12" text-anchor="end" fill="#6BD8FF" class="num">~280 MB</text>
+      <rect y="20" width="342" height="12" rx="6" fill="#FFFFFF" fill-opacity="0.07"/>
+      <rect y="20" width="96" height="12" rx="6" fill="url(#nativeBar)" class="glowBar"/>
+    </g>
+
+    <!-- Electron Bar -->
+    <g transform="translate(0, 102)">
+      <text x="0" y="12" fill="#8E98A8" class="p">常见 Electron / WebView 套壳端</text>
+      <text x="342" y="12" text-anchor="end" fill="#8E98A8" class="num">900 MB ~ 1.4 GB</text>
+      <rect y="20" width="342" height="12" rx="6" fill="#FFFFFF" fill-opacity="0.07"/>
+      <rect y="20" width="318" height="12" rx="6" fill="#3E4552"/>
+    </g>
+  </g>
+
+  <!-- Vertical Divider -->
+  <line x1="392" y1="22" x2="392" y2="162" stroke="#FFFFFF" stroke-opacity="0.08"/>
+
+  <!-- Right: Native Pipeline -->
+  <g transform="translate(418, 22)">
+    <text x="0" y="14" class="h">为什么能做到这么轻？</text>
+    <text x="0" y="32" class="p">后台解码、分级纹理上限、离屏自动冻结动画</text>
+
+    <!-- 2x2 Connected Pipeline Nodes -->
+    <!-- Row 1 -->
+    <g transform="translate(0, 52)">
+      <rect width="204" height="42" rx="8" fill="#1F242E" stroke="#FF6699" stroke-opacity="0.35"/>
+      <circle cx="16" cy="21" r="4" fill="#FF6699"/>
+      <text x="28" y="19" class="node">Isolate 后台解码</text>
+      <text x="28" y="34" class="p">Protobuf 弹幕不卡主线程</text>
+    </g>
+
+    <line x1="204" y1="73" x2="254" y2="73" stroke="#FF6699" stroke-width="1.8" class="flow"/>
+
+    <g transform="translate(254, 52)">
+      <rect width="204" height="42" rx="8" fill="#1F242E" stroke="#00AEEC" stroke-opacity="0.35"/>
+      <circle cx="16" cy="21" r="4" fill="#00AEEC"/>
+      <text x="28" y="19" class="node">64 MiB 纹理上限 + LRU</text>
+      <text x="28" y="34" class="p">6 档 CDN 缩略图 + 透明 WebP</text>
+    </g>
+
+    <!-- Row 2 -->
+    <g transform="translate(0, 108)">
+      <rect width="204" height="42" rx="8" fill="#1F242E" stroke="#2AC864" stroke-opacity="0.35"/>
+      <circle cx="16" cy="21" r="4" fill="#2AC864"/>
+      <text x="28" y="19" class="node">TickerMode 离屏冻结</text>
+      <text x="28" y="34" class="p">隐藏 Tab 与控制栏 0 帧空转</text>
+    </g>
+
+    <line x1="204" y1="129" x2="254" y2="129" stroke="#00AEEC" stroke-width="1.8" class="flow"/>
+
+    <g transform="translate(254, 108)">
+      <rect width="204" height="42" rx="8" fill="#1F242E" stroke="#FFB027" stroke-opacity="0.35"/>
+      <circle cx="16" cy="21" r="4" fill="#FFB027"/>
+      <text x="28" y="19" class="node">libmpv 硬件直出</text>
+      <text x="28" y="34" class="p">短视频切走即回收解码缓冲</text>
+    </g>
+  </g>
+</svg>

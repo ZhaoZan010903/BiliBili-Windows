@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 248" width="900" height="248">
+  <defs>
+    <linearGradient id="cbg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1B1E25"/>
+      <stop offset="100%" stop-color="#14161B"/>
+    </linearGradient>
+    <linearGradient id="scGold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="medalGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF6699"/>
+      <stop offset="100%" stop-color="#FF8CB0"/>
+    </linearGradient>
+    <clipPath id="chatClip">
+      <rect x="18" y="88" width="404" height="142" rx="10"/>
+    </clipPath>
+    <style>
+      .h { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 14.5px; fill: #F3F5F8; }
+      .p { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 400; font-size: 11.5px; fill: #8E98A8; }
+      .b { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 10.5px; }
+      .msg { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 400; font-size: 12px; fill: #E5E9F0; }
+      .name { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 12px; }
+
+      /* Live Equalizer Bars */
+      @keyframes eq1 { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
+      @keyframes eq2 { 0%, 100% { transform: scaleY(0.95); } 50% { transform: scaleY(0.3); } }
+      @keyframes eq3 { 0%, 100% { transform: scaleY(0.5); } 50% { transform: scaleY(0.95); } }
+
+      /* Live SC Card slide-in */
+      @keyframes scEnter {
+        0%, 8%   { transform: translateY(14px) scale(0.96); opacity: 0; }
+        22%, 78% { transform: translateY(0px) scale(1); opacity: 1; }
+        92%, 100%{ transform: translateY(-6px) scale(0.98); opacity: 0; }
+      }
+      @keyframes chatDrift {
+        0%   { transform: translateY(0px); }
+        100% { transform: translateY(-28px); }
+      }
+
+      /* Comment Emoji / @ Popover */
+      @keyframes popIn {
+        0%, 14%   { transform: translateY(6px) scale(0.94); opacity: 0; }
+        26%, 76%  { transform: translateY(0px) scale(1); opacity: 1; }
+        88%, 100% { transform: translateY(4px) scale(0.95); opacity: 0; }
+      }
+      @keyframes likeJump {
+        0%, 42%  { transform: scale(1); }
+        50%      { transform: scale(1.26) rotate(-10deg); }
+        60%, 100%{ transform: scale(1); }
+      }
+
+      .eqA { transform-box: fill-box; transform-origin: bottom; animation: eq1 0.72s ease-in-out infinite; }
+      .eqB { transform-box: fill-box; transform-origin: bottom; animation: eq2 0.64s ease-in-out infinite; }
+      .eqC { transform-box: fill-box; transform-origin: bottom; animation: eq3 0.80s ease-in-out infinite; }
+      .scBox { transform-box: fill-box; transform-origin: center; animation: scEnter 4.8s cubic-bezier(0.19, 1, 0.22, 1) infinite; }
+      .cScroll { animation: chatDrift 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .emotePop { transform-box: fill-box; transform-origin: bottom left; animation: popIn 4.6s cubic-bezier(0.19, 1, 0.22, 1) infinite; }
+      .thumbPop { transform-box: fill-box; transform-origin: center; animation: likeJump 4.6s cubic-bezier(0.20, 1.18, 0.32, 1) infinite; }
+    </style>
+  </defs>
+
+  <!-- Left Card: Native Live WebSocket -->
+  <g transform="translate(0, 0)">
+    <rect width="440" height="248" rx="14" fill="url(#cbg)" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+    <!-- Live Pill with animated equalizer -->
+    <g transform="translate(18, 18)">
+      <rect width="94" height="22" rx="11" fill="#FF6699" fill-opacity="0.16" stroke="#FF6699" stroke-opacity="0.4"/>
+      <rect x="11" y="7" width="2.4" height="8" rx="1.2" fill="#FF6699" class="eqA"/>
+      <rect x="15.5" y="7" width="2.4" height="8" rx="1.2" fill="#FF6699" class="eqB"/>
+      <rect x="20" y="7" width="2.4" height="8" rx="1.2" fill="#FF6699" class="eqC"/>
+      <text x="29" y="15" fill="#FF85AD" class="b">LIVE · WS</text>
+    </g>
+    <text x="422" y="33" text-anchor="end" fill="#6BD8FF" class="b">2.4万 在线 · 原画</text>
+
+    <text x="18" y="62" class="h">原生直播 WebSocket · 礼物 &amp; SC</text>
+    <text x="18" y="80" class="p">纯 Dart 二进制协议直连，80ms 合批刷屏不掉帧</text>
+
+    <!-- Live Chat Box -->
+    <g clip-path="url(#chatClip)">
+      <rect x="18" y="88" width="404" height="142" rx="10" fill="#101216" stroke="#FFFFFF" stroke-opacity="0.06"/>
+
+      <!-- Animated SC Card -->
+      <g class="scBox">
+        <g transform="translate(30, 98)">
+          <rect width="380" height="48" rx="8" fill="#2A1F12" stroke="#F59E0B" stroke-opacity="0.55"/>
+          <rect width="380" height="21" rx="8" fill="url(#scGold)"/>
+          <rect y="12" width="380" height="9" fill="url(#scGold)"/>
+          <text x="10" y="14.5" fill="#18191C" class="b">醒目留言 SC · ¥50</text>
+          <text x="370" y="14.5" text-anchor="end" fill="#18191C" class="b">星尘旅人</text>
+          <text x="10" y="39" fill="#FDE68A" class="msg">这原画切线速度和弹幕流畅度绝了，直接上舰支持！</text>
+        </g>
+      </g>
+
+      <!-- Scrolling chat lines -->
+      <g class="cScroll">
+        <g transform="translate(30, 162)">
+          <rect width="46" height="16" rx="4" fill="#00AEEC" fill-opacity="0.2" stroke="#00AEEC" stroke-opacity="0.45"/>
+          <text x="23" y="11.5" text-anchor="middle" fill="#6BD8FF" font-size="9.5" class="b">小电视 12</text>
+          <text x="54" y="12" fill="#9AA4B2" class="name">橘子汽水：</text>
+          <text x="116" y="12" class="msg">233333 这个操作太帅了</text>
+        </g>
+        <g transform="translate(30, 188)">
+          <rect width="42" height="16" rx="4" fill="#FF6699" fill-opacity="0.2" stroke="#FF6699" stroke-opacity="0.45"/>
+          <text x="21" y="11.5" text-anchor="middle" fill="#FF85AD" font-size="9.5" class="b">舰长</text>
+          <text x="50" y="12" fill="#FF85AD" class="name">夜猫子：</text>
+          <text x="102" y="12" class="msg">投喂了 10 个小花花，干杯！</text>
+        </g>
+        <g transform="translate(30, 214)">
+          <rect width="46" height="16" rx="4" fill="#2AC864" fill-opacity="0.2" stroke="#2AC864" stroke-opacity="0.45"/>
+          <text x="23" y="11.5" text-anchor="middle" fill="#80ED99" font-size="9.5" class="b">真爱 18</text>
+          <text x="54" y="12" fill="#9AA4B2" class="name">代码民工：</text>
+          <text x="116" y="12" class="msg">画布弹幕和聊天区同步看着好爽</text>
+        </g>
+        <g transform="translate(30, 240)">
+          <rect width="46" height="16" rx="4" fill="#00AEEC" fill-opacity="0.2" stroke="#00AEEC" stroke-opacity="0.45"/>
+          <text x="23" y="11.5" text-anchor="middle" fill="#6BD8FF" font-size="9.5" class="b">小电视 9</text>
+          <text x="54" y="12" fill="#9AA4B2" class="name">白露：</text>
+          <text x="94" y="12" class="msg">打卡签到，晚上好！</text>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- Right Card: 1:1 Desktop Comments -->
+  <g transform="translate(460, 0)">
+    <rect width="440" height="248" rx="14" fill="url(#cbg)" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+    <g transform="translate(18, 18)">
+      <rect width="102" height="22" rx="11" fill="#00AEEC" fill-opacity="0.16" stroke="#00AEEC" stroke-opacity="0.4"/>
+      <text x="14" y="15" fill="#6BD8FF" class="b">1:1 桌面评论区</text>
+    </g>
+    <text x="422" y="33" text-anchor="end" fill="#9AA4B2" class="b">图片表情 · @提及 · 空降</text>
+
+    <text x="18" y="62" class="h">真实表情面板 · 楼中楼 &amp; 时间锚点</text>
+    <text x="18" y="80" class="p">40/42/24px 头像比例、挂件透明保真与点击空降</text>
+
+    <!-- Mock Comment Item -->
+    <g transform="translate(18, 92)">
+      <rect width="404" height="138" rx="10" fill="#101216" stroke="#FFFFFF" stroke-opacity="0.06"/>
+
+      <!-- Avatar + Pendant Ring -->
+      <circle cx="32" cy="34" r="18" fill="#252933" stroke="#FF6699" stroke-width="1.8" stroke-dasharray="6 3"/>
+      <circle cx="32" cy="34" r="13.5" fill="#FF6699" fill-opacity="0.24"/>
+      <text x="32" y="38" text-anchor="middle" fill="#FF92B7" font-size="11" class="b">UP</text>
+
+      <!-- Name + LV6 + Medal + Pinned -->
+      <text x="60" y="27" fill="#FF85AD" class="name">一只野生UP主</text>
+      <rect x="146" y="15" width="30" height="15" rx="3" fill="#FF0000"/>
+      <text x="161" y="26" text-anchor="middle" fill="#FFFFFF" font-size="9.5" class="b">LV6</text>
+      <rect x="182" y="15" width="48" height="15" rx="3" fill="url(#medalGrad)"/>
+      <text x="206" y="26" text-anchor="middle" fill="#FFFFFF" font-size="9.5" class="b">干杯 20</text>
+      <rect x="236" y="15" width="32" height="15" rx="3" fill="#FF6699" fill-opacity="0.18" stroke="#FF6699" stroke-opacity="0.5"/>
+      <text x="252" y="26" text-anchor="middle" fill="#FF85AD" font-size="9.5" class="b">置顶</text>
+
+      <!-- Comment text with clickable timestamp -->
+      <text x="60" y="50" class="msg">这期制作花了一周，高能名场面直接点</text>
+      <rect x="282" y="38" width="44" height="16" rx="4" fill="#00AEEC" fill-opacity="0.18"/>
+      <text x="304" y="50" text-anchor="middle" fill="#3CC4FF" font-size="11" class="b">02:18</text>
+      <text x="331" y="50" class="msg">空降！</text>
+
+      <!-- Like action + animated bounce -->
+      <g transform="translate(60, 62)">
+        <g class="thumbPop">
+          <rect width="58" height="20" rx="10" fill="#FF6699" fill-opacity="0.16"/>
+          <text x="29" y="13.5" text-anchor="middle" fill="#FF85AD" font-size="10.5" class="b">赞 1.8万</text>
+        </g>
+        <text x="72" y="13.5" fill="#7D8796" font-size="11" class="p">共 326 条回复 · 点击展开楼中楼</text>
+      </g>
+
+      <!-- Animated Floating Emote / @ Popover -->
+      <g class="emotePop">
+        <g transform="translate(60, 88)">
+          <rect width="328" height="40" rx="8" fill="#1E222B" stroke="#FFFFFF" stroke-opacity="0.14"/>
+          <rect x="10" y="10" width="54" height="20" rx="6" fill="#FF6699" fill-opacity="0.22"/>
+          <text x="37" y="23.5" text-anchor="middle" fill="#FF85AD" font-size="10.5" class="b">小电视</text>
+          <rect x="72" y="10" width="50" height="20" rx="6" fill="#00AEEC" fill-opacity="0.16"/>
+          <text x="97" y="23.5" text-anchor="middle" fill="#6BD8FF" font-size="10.5" class="b">[doge]</text>
+          <rect x="130" y="10" width="52" height="20" rx="6" fill="#FFB027" fill-opacity="0.16"/>
+          <text x="156" y="23.5" text-anchor="middle" fill="#FFD166" font-size="10.5" class="b">[打call]</text>
+          <rect x="190" y="10" width="60" height="20" rx="6" fill="#FFFFFF" fill-opacity="0.07"/>
+          <text x="220" y="23.5" text-anchor="middle" fill="#C9D1D9" font-size="10.5" class="b">@提及UP</text>
+          <rect x="258" y="10" width="58" height="20" rx="6" fill="#2AC864" fill-opacity="0.16"/>
+          <text x="287" y="23.5" text-anchor="middle" fill="#80ED99" font-size="10.5" class="b">配图灯箱</text>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
