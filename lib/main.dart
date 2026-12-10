@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -5,20 +6,20 @@ import 'package:window_manager/window_manager.dart';
 import 'app.dart';
 import 'core/api/bili_http_client.dart';
 import 'core/state/app_state.dart';
+import 'core/utils/bili_image.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Tune desktop image memory cache for silky scrolling & instant tab switches
-  PaintingBinding.instance.imageCache.maximumSize = 300;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 150 * 1024 * 1024;
+  // Bounded desktop image memory cache (cuts decoded RGBA RAM ceiling from 150 MiB -> 64 MiB)
+  PaintingBinding.instance.imageCache.maximumSize = 160;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 64 * 1024 * 1024;
 
   // Initialize native libmpv playback engine
   MediaKit.ensureInitialized();
 
-  // Initialize persistent Bilibili HTTP client & user session/settings
-  await BiliHttpClient.instance.init();
-  await AppState.instance.init();
+  // Fast local-only settings load so the desktop window appears instantly with zero network stall
+  await AppState.instance.initLocal();
 
   // Configure native Windows frameless window ergonomics
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -36,4 +37,15 @@ Future<void> main() async {
   }
 
   runApp(const BiliWindowsApp());
+
+  // Non-blocking background bootstrap: HTTP cookies/SPI + auth session + disk cache housekeeping
+  unawaited(_bootstrapAsync());
+}
+
+Future<void> _bootstrapAsync() async {
+  try {
+    await BiliHttpClient.instance.init();
+    await AppState.instance.refreshUser();
+  } catch (_) {}
+  unawaited(BiliImageLoader.instance.pruneDiskCacheIfNeeded());
 }

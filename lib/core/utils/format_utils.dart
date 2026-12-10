@@ -14,6 +14,62 @@ class FormatUtils {
     return value.toInt().toString();
   }
 
+  /// Formats integer counts with locale grouping (e.g. `12,345`) for stats/totals.
+  static String formatExactCount(num? value) {
+    if (value == null || value < 0) return '0';
+    return NumberFormat.decimalPattern().format(value.toInt());
+  }
+
+  /// Formats Bilibili coin balance preserving `.5` when present (e.g. `128.5` / `128`).
+  static String formatCoinBalance(double? value) {
+    if (value == null || value < 0) return '0';
+    if ((value - value.truncateToDouble()).abs() < 0.01) {
+      return NumberFormat.decimalPattern().format(value.toInt());
+    }
+    return value.toStringAsFixed(1);
+  }
+
+  /// Guards missing / null / literal `"null"` values so users never see `"null"`.
+  static String safeText(String? value, [String placeholder = '-']) {
+    if (value == null) return placeholder;
+    final t = value.trim();
+    final lower = t.toLowerCase();
+    if (t.isEmpty || lower == 'null' || lower == 'none' || lower == 'undefined') {
+      return placeholder;
+    }
+    return t;
+  }
+
+  /// Normalizes bangumi/cinema scores (returns `""` for invalid/zero, avoids `"9.8分分"`).
+  static String formatScore(String? raw) {
+    if (raw == null) return '';
+    final cleaned = raw.replaceAll('分', '').trim();
+    final v = double.tryParse(cleaned);
+    if (v == null || v <= 0) return '';
+    return '${v.toStringAsFixed(1)}分';
+  }
+
+  /// Converts raw exceptions (`DioException`, `BiliApiException`) into concise user messages.
+  static String friendlyError(Object? error, [String fallback = '加载失败，请稍后重试']) {
+    if (error == null) return fallback;
+    final raw = error.toString().trim();
+    if (raw.isEmpty || raw.toLowerCase() == 'null') return fallback;
+    if (raw.contains('SocketException') || raw.contains('connectionError')) {
+      return '网络连接异常，请检查网络后重试';
+    }
+    if (raw.contains('TimeoutException') || raw.contains('timeout')) {
+      return '请求超时，请稍后重试';
+    }
+    if (raw.startsWith('BiliApiException:')) {
+      return raw.replaceFirst('BiliApiException:', '').trim();
+    }
+    if (raw.startsWith('Exception:')) {
+      return raw.replaceFirst('Exception:', '').trim();
+    }
+    if (raw.length > 80) return '${raw.substring(0, 78)}…';
+    return raw;
+  }
+
   static String formatDuration(int seconds) {
     if (seconds <= 0) return '00:00';
     final hours = seconds ~/ 3600;

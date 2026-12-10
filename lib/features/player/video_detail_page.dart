@@ -1,8 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import '../../core/api/search_api.dart';
-import '../../core/api/user_api.dart';
 import '../../core/api/video_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
@@ -12,12 +11,13 @@ import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/user_models.dart';
 import '../../models/video_models.dart';
-import '../../widgets/bili_badges.dart';
+import '../../widgets/bili_comment_section.dart';
 import '../../widgets/bili_icons.dart';
 import '../auth/qr_login_dialog.dart';
-import '../search/search_page.dart';
 import 'bili_video_player.dart';
 import 'danmaku_overlay.dart';
+
+enum _DmSortField { time, text, ctime }
 
 class VideoDetailPage extends StatefulWidget {
   final String bvid;
@@ -40,14 +40,42 @@ class VideoDetailPage extends StatefulWidget {
 }
 
 class _VideoDetailPageState extends State<VideoDetailPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
+  static const List<int> _biliDmColors = [
+    0xFFFFFF,
+    0xFE0302,
+    0xFF7204,
+    0xFFFF00,
+    0x00CD00,
+    0x00AEEC,
+    0x39C5BB,
+    0xCC0273,
+    0xFF6699,
+    0x9B9B9B,
+  ];
+
   final GlobalKey<BiliVideoPlayerState> _playerKey = GlobalKey();
   final DanmakuController _danmakuController = DanmakuController();
   final TextEditingController _danmakuInput = TextEditingController();
-  final TextEditingController _commentInput = TextEditingController();
+  final FocusNode _danmakuFocus = FocusNode();
+  final TextEditingController _dmSearchCtrl = TextEditingController();
+  final FocusNode _dmSearchFocus = FocusNode();
+
+  final ScrollController _mainScrollCtrl = ScrollController();
+  final ScrollController _relatedScrollCtrl = ScrollController();
+  final ScrollController _pagesScrollCtrl = ScrollController();
+  final ScrollController _seasonScrollCtrl = ScrollController();
+  final ScrollController _danmakuListScrollCtrl = ScrollController();
+
+  final ValueNotifier<double> _tripleHoldProgressNotifier = ValueNotifier(0.0);
+  final LayerLink _dmStyleLayerLink = LayerLink();
+  OverlayEntry? _dmStyleOverlayEntry;
+
   late final TabController _sideTabController;
+  late final BiliTripleActionController _tripleCtrl;
 
   late String _bvid;
+  int? _fallbackAid;
   int _activeCid = 0;
   VideoDetail? _detail;
   bool _loadingDetail = true;
@@ -65,203 +93,230 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   String? _streamError;
 
   List<DanmakuItem> _danmakus = const [];
+  List<DanmakuItem> _filteredDanmakus = const [];
+  String _dmSearchQuery = '';
+  _DmSortField _dmSortField = _DmSortField.time;
+  bool _dmSortAsc = true;
+  final Set<int> _likedDmIds = {};
+
+  List<double> _highEnergyCurve = const [];
   VideoShotData? _videoShot;
   PlayerV2Info _playerV2 = const PlayerV2Info();
   String _onlineTotal = '';
 
-  // Danmaku send style (authentic Bilibili Web/Mobile picker)
+  // Monotonic async race-condition guards
+  int _detailSeq = 0;
+  int _playSeq = 0;
+
+  // Danmaku send style (bidirectionally synced with BiliVideoPlayer)
   int _dmSendMode = 1; // 1=scroll, 5=top, 4=bottom
   int _dmSendFontSize = 25; // 18=small, 25=standard
   int _dmSendColor = 0xFFFFFF;
+  bool _sendingDanmaku = false;
 
   // Interactions
   bool _liked = false;
   int _coins = 0;
   bool _favored = false;
   bool _following = false;
+  bool _watchLaterAdded = false;
   int _likeDelta = 0;
   int _coinDelta = 0;
+  int _favDelta = 0;
+  int _followDelta = 0;
+  int _commentTotal = 0;
   bool _descExpanded = false;
+
+  // Stage & Cinema Modes
   bool _isWidescreen = false;
   bool _isWebFullscreen = false;
   bool _isFullscreen = false;
-
-  // Comments & @ mention picker
-  final List<CommentItem> _comments = [];
-  int _commentMode = 3;
-  int _commentTotal = 0;
-  int _commentNext = 0;
-  String _commentOffset = '';
-  bool _commentsEnd = false;
-  bool _loadingComments = false;
-
-  bool _showAtPicker = false;
-  String _atQuery = '';
-  List<BiliRelationUser> _atCandidates = [];
-  List<BiliRelationUser> _cachedFollowings = [];
-  Timer? _atSearchDebounce;
+  bool _lightsOff = false;
+  bool _isPipMode = false;
+  bool _scrolledPastPlayer = false;
+  bool _miniPlayerDismissed = false;
+  Offset? _miniPlayerOffset;
 
   int _lastHeartbeatSec = 0;
+
+  bool get _isFloatingMini =>
+      !_isFullscreen &&
+      !_isWebFullscreen &&
+      !_lightsOff &&
+      (_isPipMode || (_scrolledPastPlayer && !_miniPlayerDismissed));
 
   @override
   void initState() {
     super.initState();
     _bvid = widget.bvid;
+    _fallbackAid = widget.initialAid;
     _activeCid = widget.initialCid ?? 0;
     _currentQn = AppState.instance.defaultQuality;
     _selectedCodec = AppState.instance.preferredCodec;
-    _sideTabController = TabController(length: 2, vsync: this);
-    _commentInput.addListener(_onCommentTextChanged);
-    _loadVideo(_bvid, preferredCid: _activeCid);
-    _preloadFollowingsForMention();
+    _sideTabController = TabController(length: 3, vsync: this);
+    _tripleCtrl = BiliTripleActionController(
+      vsync: this,
+      onShortTapLike: _onToggleLike,
+      onTripleTriggered: _executeTripleLike,
+      isAlreadyTripled: () => _liked && _coins > 0 && _favored,
+    )..addListener(_onTripleCtrlChanged);
+
+    _mainScrollCtrl.addListener(_onMainScroll);
+    _dmSearchCtrl.addListener(_onDmSearchChanged);
+
+    _loadVideo(_bvid, preferredCid: _activeCid, fallbackAid: _fallbackAid);
   }
 
   @override
   void dispose() {
-    _atSearchDebounce?.cancel();
-    _commentInput.removeListener(_onCommentTextChanged);
+    _removeDmStyleOverlay();
+    _tripleCtrl.removeListener(_onTripleCtrlChanged);
+    _mainScrollCtrl.removeListener(_onMainScroll);
+    _dmSearchCtrl.removeListener(_onDmSearchChanged);
+    _tripleHoldProgressNotifier.dispose();
+    _tripleCtrl.dispose();
     _sideTabController.dispose();
     _danmakuController.dispose();
     _danmakuInput.dispose();
-    _commentInput.dispose();
+    _danmakuFocus.dispose();
+    _dmSearchCtrl.dispose();
+    _dmSearchFocus.dispose();
+    _mainScrollCtrl.dispose();
+    _relatedScrollCtrl.dispose();
+    _pagesScrollCtrl.dispose();
+    _seasonScrollCtrl.dispose();
+    _danmakuListScrollCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _preloadFollowingsForMention() async {
-    final me = AppState.instance.currentUser;
-    if (me == null) return;
-    try {
-      final list = await UserApi.fetchFollowings(mid: me.mid, pageSize: 50);
-      if (mounted) {
-        _cachedFollowings = list;
-      }
-    } catch (_) {}
+  void _onTripleCtrlChanged() {
+    final p = _tripleCtrl.holdProgress;
+    if (_tripleHoldProgressNotifier.value != p) {
+      _tripleHoldProgressNotifier.value = p;
+    }
   }
 
-  void _onCommentTextChanged() {
-    final text = _commentInput.text;
-    final sel = _commentInput.selection.baseOffset;
-    if (sel < 0 || sel > text.length) {
-      if (_showAtPicker) setState(() => _showAtPicker = false);
+  void _onMainScroll() {
+    if (_dmStyleOverlayEntry != null) {
+      _removeDmStyleOverlay();
+    }
+    if (!_mainScrollCtrl.hasClients || _isFullscreen || _isWebFullscreen) {
       return;
     }
-    final beforeCursor = text.substring(0, sel);
-    final match = RegExp(r'@([^\s@]{0,20})$').firstMatch(beforeCursor);
-    if (match == null) {
-      if (_showAtPicker) setState(() => _showAtPicker = false);
-      return;
-    }
-    final q = match.group(1) ?? '';
-    _updateAtCandidates(q);
-  }
-
-  void _updateAtCandidates(String query) {
-    final pool = <int, BiliRelationUser>{};
-    if (_detail != null && _detail!.ownerMid > 0) {
-      pool[_detail!.ownerMid] = BiliRelationUser(
-        mid: _detail!.ownerMid,
-        uname: _detail!.ownerName,
-        face: _detail!.ownerFace,
-        sign: '本视频 UP 主',
-      );
-    }
-    for (final u in _cachedFollowings) {
-      pool.putIfAbsent(u.mid, () => u);
-    }
-    for (final c in _comments) {
-      pool.putIfAbsent(
-        c.mid,
-        () => BiliRelationUser(
-          mid: c.mid,
-          uname: c.uname,
-          face: c.avatar,
-          sign: '评论区用户',
-        ),
-      );
-    }
-
-    final lower = query.toLowerCase();
-    final filtered = pool.values
-        .where((u) => lower.isEmpty || u.uname.toLowerCase().contains(lower))
-        .take(12)
-        .toList();
-
-    setState(() {
-      _atQuery = query;
-      _showAtPicker = true;
-      _atCandidates = filtered;
-    });
-
-    if (query.isNotEmpty) {
-      _atSearchDebounce?.cancel();
-      _atSearchDebounce = Timer(const Duration(milliseconds: 300), () async {
-        try {
-          final remote = await SearchApi.searchUsers(keyword: query);
-          if (!mounted || !_showAtPicker || _atQuery != query) return;
-          final merged = <int, BiliRelationUser>{
-            for (final u in filtered) u.mid: u,
-            for (final u in remote.take(8)) u.mid: u,
-          };
-          setState(() => _atCandidates = merged.values.take(12).toList());
-        } catch (_) {}
+    final offset = _mainScrollCtrl.offset;
+    if (!_scrolledPastPlayer && offset > 460) {
+      setState(() => _scrolledPastPlayer = true);
+    } else if (_scrolledPastPlayer && offset < 380) {
+      setState(() {
+        _scrolledPastPlayer = false;
+        _miniPlayerDismissed = false;
       });
     }
   }
 
-  void _insertMention(BiliRelationUser user) {
-    final text = _commentInput.text;
-    final sel = _commentInput.selection.baseOffset.clamp(0, text.length);
-    final before = text.substring(0, sel);
-    final after = text.substring(sel);
-    final replacedBefore = before.replaceFirst(
-      RegExp(r'@[^\s@]{0,20}$'),
-      '@${user.uname} ',
-    );
-    final nextText = '$replacedBefore$after';
-    _commentInput.value = TextEditingValue(
-      text: nextText,
-      selection: TextSelection.collapsed(offset: replacedBefore.length),
-    );
-    setState(() => _showAtPicker = false);
+  void _onDmSearchChanged() {
+    final q = _dmSearchCtrl.text.trim();
+    if (q == _dmSearchQuery) return;
+    setState(() {
+      _dmSearchQuery = q;
+      _rebuildFilteredDanmakus();
+    });
   }
 
-  void _triggerAtButton() {
-    final text = _commentInput.text;
-    final sel = _commentInput.selection.baseOffset;
-    final insertAt = (sel >= 0 && sel <= text.length) ? sel : text.length;
-    final nextText =
-        '${text.substring(0, insertAt)}@${text.substring(insertAt)}';
-    _commentInput.value = TextEditingValue(
-      text: nextText,
-      selection: TextSelection.collapsed(offset: insertAt + 1),
-    );
+  void _rebuildFilteredDanmakus() {
+    final lower = _dmSearchQuery.toLowerCase();
+    final list = lower.isEmpty
+        ? List<DanmakuItem>.from(_danmakus)
+        : _danmakus
+            .where((d) => d.text.toLowerCase().contains(lower))
+            .toList();
+    list.sort((a, b) {
+      final cmp = switch (_dmSortField) {
+        _DmSortField.time => a.timeSec.compareTo(b.timeSec),
+        _DmSortField.text => a.text.compareTo(b.text),
+        _DmSortField.ctime => a.ctime.compareTo(b.ctime),
+      };
+      return _dmSortAsc ? cmp : -cmp;
+    });
+    _filteredDanmakus = list;
   }
 
-  Future<void> _loadVideo(String bvid, {int? preferredCid}) async {
+  void _toggleDmSort(_DmSortField field) {
+    setState(() {
+      if (_dmSortField == field) {
+        _dmSortAsc = !_dmSortAsc;
+      } else {
+        _dmSortField = field;
+        _dmSortAsc = field != _DmSortField.ctime;
+      }
+      _rebuildFilteredDanmakus();
+    });
+  }
+
+  void _switchVideo(String bvid, {int? aid, int? cid}) {
+    _loadVideo(bvid, preferredCid: cid, fallbackAid: aid);
+    if (_mainScrollCtrl.hasClients && _mainScrollCtrl.offset > 0) {
+      _mainScrollCtrl.animateTo(
+        0,
+        duration: BiliMotion.resolveDuration(
+          context,
+          const Duration(milliseconds: 220),
+        ),
+        curve: BiliMotion.easeOut,
+      );
+    }
+  }
+
+  Future<void> _loadVideo(
+    String bvid, {
+    int? preferredCid,
+    int? fallbackAid,
+  }) async {
+    final dSeq = ++_detailSeq;
+    final pSeq = ++_playSeq;
+    _removeDmStyleOverlay();
+
+    // Immediately clear stream URLs & PBP curve so BiliVideoPlayer never treats
+    // a new video/episode as `sameMedia` or seeks to the old playback position.
     setState(() {
       _bvid = bvid;
+      _fallbackAid = fallbackAid;
       _loadingDetail = true;
       _detailError = null;
       _loadingStream = true;
       _streamError = null;
+      _videoUrl = null;
+      _audioUrl = null;
+      _playInfo = null;
+      _activeVideoStream = null;
+      _activeAudioStream = null;
       _danmakus = const [];
+      _filteredDanmakus = const [];
+      _likedDmIds.clear();
+      _highEnergyCurve = const [];
       _videoShot = null;
       _playerV2 = const PlayerV2Info();
       _onlineTotal = '';
-      _comments.clear();
-      _commentNext = 0;
-      _commentsEnd = false;
+      _liked = false;
+      _coins = 0;
+      _favored = false;
+      _following = false;
+      _watchLaterAdded = false;
       _likeDelta = 0;
       _coinDelta = 0;
+      _favDelta = 0;
+      _followDelta = 0;
+      _commentTotal = 0;
+      _descExpanded = false;
       _lastHeartbeatSec = 0;
     });
 
     try {
       final detail = await VideoApi.fetchVideoDetail(
         bvid: bvid.isNotEmpty ? bvid : null,
-        aid: bvid.isEmpty ? widget.initialAid : null,
+        aid: bvid.isEmpty ? (fallbackAid ?? widget.initialAid) : null,
       );
-      if (!mounted) return;
+      if (!mounted || dSeq != _detailSeq) return;
       final cid = (preferredCid != null && preferredCid > 0)
           ? preferredCid
           : detail.cid;
@@ -270,42 +325,81 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         _bvid = detail.bvid;
         _detail = detail;
         _activeCid = cid;
+        _commentTotal = detail.replyCount;
         _loadingDetail = false;
       });
 
       await Future.wait([
-        _loadStream(detail.bvid, cid, _currentQn),
-        _loadDanmaku(cid),
-        _loadPlayerExtras(detail.bvid, cid),
-        _loadRelationStatus(detail),
-        _loadComments(reset: true),
+        _loadStream(detail.bvid, cid, _currentQn, seq: pSeq),
+        _loadDanmaku(
+          aid: detail.aid,
+          cid: cid,
+          durationSec: detail.duration,
+          seq: pSeq,
+        ),
+        _loadPlayerExtras(detail.bvid, cid, seq: pSeq),
+        _loadRelationStatus(detail, seq: dSeq),
       ]);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || dSeq != _detailSeq) return;
       setState(() {
         _loadingDetail = false;
         _loadingStream = false;
-        _detailError = e.toString();
+        _detailError = FormatUtils.friendlyError(e, '视频信息加载失败，请稍后重试');
       });
     }
   }
 
-  Future<void> _loadStream(String bvid, int cid, int qn) async {
+  Future<void> _loadStream(
+    String bvid,
+    int cid,
+    int qn, {
+    int? seq,
+  }) async {
+    final pSeq = seq ?? ++_playSeq;
     setState(() {
       _loadingStream = true;
       _streamError = null;
     });
     try {
       final info = await VideoApi.fetchPlayUrl(bvid: bvid, cid: cid, qn: qn);
-      if (!mounted) return;
+      if (!mounted || pSeq != _playSeq) return;
       _applySelectedStreams(info, qn);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || pSeq != _playSeq) return;
       setState(() {
         _loadingStream = false;
-        _streamError = '获取视频流失败：$e';
+        _streamError = FormatUtils.friendlyError(e, '获取视频流失败，请稍后重试');
       });
     }
+  }
+
+  void _onSelectQuality(int qn) {
+    AppState.instance.setDefaultQuality(qn);
+    final info = _playInfo;
+    if (info != null && info.dashVideos.any((v) => v.id == qn)) {
+      _applySelectedStreams(info, qn);
+      return;
+    }
+    setState(() => _currentQn = qn);
+    _loadStream(_bvid, _activeCid, qn);
+  }
+
+  Future<void> _onQualityBlocked(VideoQualityOption opt) async {
+    if (opt.needLogin && !AppState.instance.isLoggedIn) {
+      final ok = await _ensureLogin();
+      if (ok && mounted) {
+        AppState.instance.setDefaultQuality(opt.qn);
+        setState(() => _currentQn = opt.qn);
+        _loadStream(_bvid, _activeCid, opt.qn);
+      }
+      return;
+    }
+    if (opt.needVip) {
+      _toast('${opt.description} 需要哔哩哔哩大会员权限');
+      return;
+    }
+    _toast('当前账号暂不支持切换到 ${opt.description}');
   }
 
   void _applySelectedStreams(PlayUrlResult info, int targetQn) {
@@ -338,83 +432,70 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     });
   }
 
-  Future<void> _loadPlayerExtras(String bvid, int cid) async {
+  Future<void> _loadPlayerExtras(
+    String bvid,
+    int cid, {
+    required int seq,
+  }) async {
     await Future.wait([
       VideoApi.fetchVideoShot(bvid: bvid, cid: cid).then((shot) {
-        if (mounted && _bvid == bvid && _activeCid == cid) {
+        if (mounted && seq == _playSeq) {
           setState(() => _videoShot = shot);
         }
       }),
       VideoApi.fetchPlayerV2(bvid: bvid, cid: cid).then((v2) {
-        if (mounted && _bvid == bvid && _activeCid == cid) {
+        if (mounted && seq == _playSeq) {
           setState(() => _playerV2 = v2);
         }
       }),
       VideoApi.fetchOnlineTotal(bvid: bvid, cid: cid).then((online) {
-        if (mounted && _bvid == bvid && _activeCid == cid) {
+        if (mounted && seq == _playSeq) {
           setState(() => _onlineTotal = online);
+        }
+      }),
+      VideoApi.fetchHighEnergyCurve(bvid: bvid, cid: cid).then((curve) {
+        if (mounted && seq == _playSeq) {
+          setState(() => _highEnergyCurve = curve);
         }
       }),
     ]);
   }
 
-  Future<void> _loadDanmaku(int cid) async {
-    final list = await VideoApi.fetchDanmakuXml(cid);
-    if (mounted) setState(() => _danmakus = list);
+  Future<void> _loadDanmaku({
+    required int aid,
+    required int cid,
+    required int durationSec,
+    required int seq,
+  }) async {
+    final list = await VideoApi.fetchDanmakuSegments(
+      aid: aid,
+      cid: cid,
+      durationSec: durationSec,
+    );
+    if (mounted && seq == _playSeq) {
+      setState(() {
+        _danmakus = list;
+        _rebuildFilteredDanmakus();
+      });
+    }
   }
 
-  Future<void> _loadRelationStatus(VideoDetail detail) async {
+  Future<void> _loadRelationStatus(
+    VideoDetail detail, {
+    required int seq,
+  }) async {
     final rel = await VideoApi.fetchVideoRelationStatus(
       bvid: detail.bvid,
       aid: detail.aid,
       ownerMid: detail.ownerMid,
     );
-    if (mounted) {
+    if (mounted && seq == _detailSeq) {
       setState(() {
         _liked = rel.liked;
         _coins = rel.coins;
         _favored = rel.favored;
         _following = rel.following;
       });
-    }
-  }
-
-  Future<void> _loadComments({bool reset = false}) async {
-    final detail = _detail;
-    if (detail == null || _loadingComments) return;
-    if (!reset && _commentsEnd) return;
-
-    setState(() {
-      _loadingComments = true;
-      if (reset) {
-        _comments.clear();
-        _commentNext = 0;
-        _commentOffset = '';
-        _commentsEnd = false;
-      }
-    });
-
-    try {
-      final res = await VideoApi.fetchComments(
-        oid: detail.aid,
-        mode: _commentMode,
-        next: _commentNext,
-        offset: _commentOffset,
-      );
-      if (!mounted) return;
-      final existingIds = _comments.map((e) => e.rpid).toSet();
-      final fresh =
-          res.replies.where((e) => !existingIds.contains(e.rpid)).toList();
-      setState(() {
-        _comments.addAll(fresh);
-        _commentTotal = res.total;
-        _commentNext = res.nextPage;
-        _commentOffset = res.nextOffset;
-        _commentsEnd = res.isEnd;
-        _loadingComments = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _loadingComments = false);
     }
   }
 
@@ -427,57 +508,86 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   Future<void> _onToggleLike() async {
     if (!await _ensureLogin() || _detail == null) return;
     final next = !_liked;
+    final prevLiked = _liked;
+    final prevDelta = _likeDelta;
+    setState(() {
+      _liked = next;
+      _likeDelta += next ? 1 : -1;
+    });
     try {
       await VideoApi.toggleLike(bvid: _detail!.bvid, like: next);
+    } catch (e) {
       if (!mounted) return;
       setState(() {
-        _liked = next;
-        _likeDelta += next ? 1 : -1;
+        _liked = prevLiked;
+        _likeDelta = prevDelta;
       });
-    } catch (e) {
-      _toast('操作失败：$e');
+      _toast(FormatUtils.friendlyError(e, '点赞操作失败，请稍后重试'));
     }
   }
 
-  /// Authentic Bilibili hold-to-triple action (Like + Coin + Default Favorite).
-  Future<void> _onTripleTriggered() async {
+  /// Authentic Bilibili 1:1 One-Click Triple (`一键三连`) via official atomic API.
+  Future<void> _executeTripleLike() async {
+    if (_tripleCtrl.busy) return;
     if (!await _ensureLogin() || _detail == null) return;
+
     final detail = _detail!;
-    final me = AppState.instance.currentUser;
-    try {
+    _tripleCtrl.busy = true;
+
+    final prevLiked = _liked;
+    final prevCoins = _coins;
+    final prevFavored = _favored;
+    final prevLikeDelta = _likeDelta;
+    final prevCoinDelta = _coinDelta;
+    final prevFavDelta = _favDelta;
+
+    final optimisticCoins = math.max(_coins, 2);
+    setState(() {
       if (!_liked) {
-        await VideoApi.toggleLike(bvid: detail.bvid, like: true);
+        _liked = true;
+        _likeDelta += 1;
       }
-      if (_coins == 0) {
-        await VideoApi.addCoin(bvid: detail.bvid, multiply: 2, alsoLike: true);
+      if (optimisticCoins > _coins) {
+        _coinDelta += optimisticCoins - _coins;
+        _coins = optimisticCoins;
       }
-      if (!_favored && me != null) {
-        final folders = await VideoApi.fetchFavFoldersForVideo(
-          mid: me.mid,
-          aid: detail.aid,
-        );
-        if (folders.isNotEmpty) {
-          await VideoApi.dealFavorite(
-            aid: detail.aid,
-            addFolderIds: [folders.first.id],
-          );
-        }
-      }
-      if (!mounted) return;
-      setState(() {
-        if (!_liked) {
-          _liked = true;
-          _likeDelta += 1;
-        }
-        if (_coins == 0) {
-          _coins = 2;
-          _coinDelta += 2;
-        }
+      if (!_favored) {
         _favored = true;
+        _favDelta += 1;
+      }
+    });
+
+    try {
+      final res = await VideoApi.tripleLike(bvid: detail.bvid);
+      if (!mounted) return;
+      final finalLiked = prevLiked || res.like;
+      final finalCoins = math.max(
+        prevCoins,
+        res.coin ? math.max(res.multiply, 1) : prevCoins,
+      );
+      final finalFavored = prevFavored || res.fav;
+      setState(() {
+        _liked = finalLiked;
+        _likeDelta = prevLikeDelta + (finalLiked && !prevLiked ? 1 : 0);
+        _coins = finalCoins;
+        _coinDelta = prevCoinDelta + (finalCoins - prevCoins);
+        _favored = finalFavored;
+        _favDelta = prevFavDelta + (finalFavored && !prevFavored ? 1 : 0);
       });
       _toast('一键三连成功！感谢支持 UP 主');
     } catch (e) {
-      _toast('三连部分操作受限：$e');
+      if (!mounted) return;
+      setState(() {
+        _liked = prevLiked;
+        _coins = prevCoins;
+        _favored = prevFavored;
+        _likeDelta = prevLikeDelta;
+        _coinDelta = prevCoinDelta;
+        _favDelta = prevFavDelta;
+      });
+      _toast(FormatUtils.friendlyError(e, '一键三连失败，请稍后重试'));
+    } finally {
+      _tripleCtrl.busy = false;
     }
   }
 
@@ -489,7 +599,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     }
     int count = 1;
     bool alsoLike = true;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showBiliDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
@@ -556,7 +666,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       });
       _toast('投币成功！');
     } catch (e) {
-      _toast('投币失败：$e');
+      _toast(FormatUtils.friendlyError(e, '投币失败，请稍后重试'));
     }
   }
 
@@ -571,10 +681,11 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         aid: _detail!.aid,
       );
       if (!mounted) return;
-      final selected = folders.where((f) => f.favState).map((f) => f.id).toSet();
+      final selected =
+          folders.where((f) => f.favState).map((f) => f.id).toSet();
       final initial = Set<int>.from(selected);
 
-      final saved = await showDialog<bool>(
+      final saved = await showBiliDialog<bool>(
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, setLocal) => AlertDialog(
@@ -629,83 +740,330 @@ class _VideoDetailPageState extends State<VideoDetailPage>
           delFolderIds: delIds,
         );
         if (mounted) {
-          setState(() => _favored = selected.isNotEmpty);
+          final nextFav = selected.isNotEmpty;
+          setState(() {
+            if (nextFav != _favored) {
+              _favDelta += nextFav ? 1 : -1;
+            }
+            _favored = nextFav;
+          });
           _toast('收藏夹已更新');
         }
       }
     } catch (e) {
-      _toast('获取收藏夹失败：$e');
+      _toast(FormatUtils.friendlyError(e, '获取收藏夹失败，请稍后重试'));
     }
   }
 
-  Future<void> _onToggleFollow() async {
+  Future<void> _onChargeDialog(VideoDetail detail) async {
+    final action = await showBiliDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const BiliChargeVectorIcon(color: BiliTheme.biliPink, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '为 ${FormatUtils.safeText(detail.ownerName, 'UP 主')} 充电',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '桌面客户端暂不支持直接发起电池支付，你可以通过免费投币、一键三连或前往网页端个人空间支持 TA 的创作！',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.55,
+                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: BiliTheme.biliPink.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    BiliAvatar(url: detail.ownerFace, radius: 18),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            FormatUtils.safeText(detail.ownerName, 'UP 主'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                          Text(
+                            '${FormatUtils.formatCount((detail.ownerFans + _followDelta).clamp(0, 999999999))} 粉丝',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'copy'),
+            child: const Text('复制充电主页链接'),
+          ),
+          if (_coins < 2)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'coin'),
+              child: const Text('去投币支持'),
+            )
+          else
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('知道了'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'coin') {
+      await _onCoinDialog();
+    } else if (action == 'copy') {
+      Clipboard.setData(
+        ClipboardData(text: 'https://space.bilibili.com/${detail.ownerMid}'),
+      );
+      _toast('已复制 UP 主空间链接');
+    }
+  }
+
+  Future<void> _onSetFollow(bool next) async {
     if (!await _ensureLogin() || _detail == null) return;
-    final next = !_following;
+    final prev = _following;
+    if (prev == next) return;
+    setState(() {
+      _following = next;
+      _followDelta += next ? 1 : -1;
+    });
     try {
       await VideoApi.modifyFollow(fid: _detail!.ownerMid, follow: next);
       if (mounted) {
-        setState(() => _following = next);
         _toast(next ? '已关注 ${_detail!.ownerName}' : '已取消关注');
       }
     } catch (e) {
-      _toast('操作失败：$e');
+      if (mounted) {
+        setState(() {
+          _following = prev;
+          _followDelta += next ? -1 : 1;
+        });
+        _toast(FormatUtils.friendlyError(e, '关注操作失败，请稍后重试'));
+      }
     }
   }
 
-  Future<void> _onSendDanmaku() async {
-    final text = _danmakuInput.text.trim();
-    if (text.isEmpty || _detail == null) return;
+  Future<void> _onLikeDanmaku(DanmakuItem item) async {
+    if (item.dmid <= 0) {
+      _toast('该弹幕暂不支持点赞');
+      return;
+    }
     if (!await _ensureLogin()) return;
+    final nextLiked = !_likedDmIds.contains(item.dmid);
+    setState(() {
+      if (nextLiked) {
+        _likedDmIds.add(item.dmid);
+      } else {
+        _likedDmIds.remove(item.dmid);
+      }
+      _danmakus = _danmakus
+          .map(
+            (d) => d.dmid == item.dmid
+                ? d.copyWith(
+                    likeCount: (d.likeCount + (nextLiked ? 1 : -1))
+                        .clamp(0, 999999999),
+                  )
+                : d,
+          )
+          .toList();
+      _rebuildFilteredDanmakus();
+    });
+    try {
+      await VideoApi.likeDanmaku(
+        cid: _activeCid,
+        dmid: item.dmid,
+        like: nextLiked,
+      );
+      if (mounted) {
+        _toast(nextLiked ? '已点赞弹幕' : '已取消弹幕点赞');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (nextLiked) {
+          _likedDmIds.remove(item.dmid);
+        } else {
+          _likedDmIds.add(item.dmid);
+        }
+        _danmakus = _danmakus
+            .map(
+              (d) => d.dmid == item.dmid
+                  ? d.copyWith(
+                      likeCount: (d.likeCount + (nextLiked ? -1 : 1))
+                          .clamp(0, 999999999),
+                    )
+                  : d,
+            )
+            .toList();
+        _rebuildFilteredDanmakus();
+      });
+      _toast(FormatUtils.friendlyError(e, '弹幕点赞失败'));
+    }
+  }
+
+  void _onBlockDanmakuSender(String midHash) {
+    final trimmed = midHash.trim();
+    if (trimmed.isEmpty) return;
+    final cur = AppState.instance.danmakuSettings;
+    if (!cur.blockedMidHashes.contains(trimmed)) {
+      AppState.instance.updateDanmakuSettings(
+        cur.copyWith(blockedMidHashes: [...cur.blockedMidHashes, trimmed]),
+      );
+    }
+    _toast('已屏蔽该发送者的弹幕');
+  }
+
+  Future<void> _sendDanmakuPayload({
+    required String text,
+    required int color,
+    required int mode,
+    int? fontSize,
+    bool showToastOnResult = true,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('请输入弹幕内容');
+    }
+    if (_detail == null || _activeCid <= 0) {
+      throw Exception('当前视频暂不支持发送弹幕');
+    }
+    if (!await _ensureLogin()) {
+      throw Exception('请先登录哔哩哔哩账号后再发送弹幕');
+    }
+    if (!mounted) {
+      throw Exception('页面已关闭');
+    }
 
     final pos = _playerKey.currentState?.currentPosition ?? Duration.zero;
+    final resolvedSize = fontSize ?? _dmSendFontSize;
+    final rgb = color & 0xFFFFFF;
     try {
       await VideoApi.sendDanmaku(
         oid: _activeCid,
         bvid: _detail!.bvid,
-        msg: text,
+        msg: trimmed,
         progressMs: pos.inMilliseconds,
-        mode: _dmSendMode,
-        color: _dmSendColor,
-        fontsize: _dmSendFontSize,
+        mode: mode,
+        color: rgb,
+        fontsize: resolvedSize,
       );
-      _danmakuInput.clear();
-      _danmakuController.addInstantDanmaku(
-        DanmakuItem(
-          timeSec: pos.inMilliseconds / 1000.0,
-          mode: _dmSendMode,
-          fontSize: _dmSendFontSize.toDouble(),
-          color: 0xFF000000 | (_dmSendColor & 0xFFFFFF),
-          text: text,
-          isSelf: true,
-        ),
+      if (!mounted) return;
+      final newItem = DanmakuItem(
+        timeSec: pos.inMilliseconds / 1000.0,
+        mode: mode,
+        fontSize: resolvedSize.toDouble(),
+        color: 0xFF000000 | rgb,
+        text: trimmed,
+        isSelf: true,
+        weight: 10,
+        ctime: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       );
-      _toast('弹幕发送成功');
+      _danmakuController.addInstantDanmaku(newItem);
+      setState(() {
+        final next = List<DanmakuItem>.from(_danmakus)..add(newItem);
+        next.sort((a, b) => a.timeSec.compareTo(b.timeSec));
+        _danmakus = next;
+        _rebuildFilteredDanmakus();
+      });
+      if (showToastOnResult) {
+        _toast('弹幕发送成功');
+      }
     } catch (e) {
-      _toast('发送弹幕失败：$e');
+      if (showToastOnResult && mounted) {
+        _toast(FormatUtils.friendlyError(e, '发送弹幕失败，请稍后重试'));
+      }
+      rethrow;
     }
   }
 
-  Future<void> _onPostComment() async {
-    final text = _commentInput.text.trim();
-    if (text.isEmpty || _detail == null) return;
-    if (!await _ensureLogin()) return;
-
+  Future<void> _onSendDanmakuBar() async {
+    final text = _danmakuInput.text.trim();
+    if (text.isEmpty || _sendingDanmaku) return;
+    setState(() => _sendingDanmaku = true);
     try {
-      await VideoApi.postComment(oid: _detail!.aid, message: text);
-      _commentInput.clear();
-      setState(() => _showAtPicker = false);
-      _toast('评论发布成功');
-      await _loadComments(reset: true);
-    } catch (e) {
-      _toast('评论失败：$e');
+      await _sendDanmakuPayload(
+        text: text,
+        color: _dmSendColor,
+        mode: _dmSendMode,
+        fontSize: _dmSendFontSize,
+        showToastOnResult: true,
+      );
+      if (mounted) _danmakuInput.clear();
+    } catch (_) {
+      // Preserve user input on login cancel or API error!
+    } finally {
+      if (mounted) setState(() => _sendingDanmaku = false);
     }
+  }
+
+  Future<void> _sendDanmakuFromPlayer(String text, int color, int mode) {
+    return _sendDanmakuPayload(
+      text: text,
+      color: color,
+      mode: mode,
+      fontSize: _dmSendFontSize,
+      showToastOnResult: false,
+    );
+  }
+
+  Future<void> _sendDanmakuFromPlayerEx(
+    String text,
+    int color,
+    int mode,
+    int fontSize,
+  ) {
+    return _sendDanmakuPayload(
+      text: text,
+      color: color,
+      mode: mode,
+      fontSize: fontSize,
+      showToastOnResult: false,
+    );
   }
 
   void _onPositionTick(Duration pos) {
     final detail = _detail;
     if (detail == null) return;
     final sec = pos.inSeconds;
-    if (sec - _lastHeartbeatSec >= 15) {
+    if ((sec - _lastHeartbeatSec).abs() >= 15) {
       _lastHeartbeatSec = sec;
       VideoApi.reportHeartbeat(
         aid: detail.aid,
@@ -713,6 +1071,60 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         playedTimeSec: sec,
       );
     }
+  }
+
+  ({
+    List<({String title, String subtitle})> episodes,
+    int currentIndex,
+    ValueChanged<int>? onSelect,
+  }) _resolvePlayerEpisodes() {
+    final detail = _detail;
+    if (detail == null) {
+      return (episodes: const [], currentIndex: 0, onSelect: null);
+    }
+    if (detail.pages.length > 1) {
+      final idx = detail.pages.indexWhere((p) => p.cid == _activeCid);
+      return (
+        episodes: detail.pages
+            .map(
+              (p) => (
+                title: 'P${p.page} ${p.part}',
+                subtitle: FormatUtils.formatDuration(p.duration),
+              ),
+            )
+            .toList(),
+        currentIndex: idx < 0 ? 0 : idx,
+        onSelect: (i) {
+          if (i >= 0 && i < detail.pages.length) {
+            _switchPart(detail.pages[i]);
+          }
+        },
+      );
+    }
+    final season = detail.ugcSeason;
+    if (season != null && season.episodes.length > 1) {
+      final idx = season.episodes.indexWhere((e) => e.bvid == _bvid);
+      return (
+        episodes: season.episodes
+            .map(
+              (ep) => (
+                title: ep.title,
+                subtitle: FormatUtils.formatDuration(ep.duration),
+              ),
+            )
+            .toList(),
+        currentIndex: idx < 0 ? 0 : idx,
+        onSelect: (i) {
+          if (i >= 0 && i < season.episodes.length) {
+            final ep = season.episodes[i];
+            if (ep.bvid.isNotEmpty && ep.bvid != _bvid) {
+              _switchVideo(ep.bvid, aid: ep.aid, cid: ep.cid);
+            }
+          }
+        },
+      );
+    }
+    return (episodes: const [], currentIndex: 0, onSelect: null);
   }
 
   bool get _hasPrevEpisode {
@@ -730,20 +1142,30 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     return false;
   }
 
-  bool get _hasNextEpisode {
+  String? get _nextEpisodeTitle {
     final detail = _detail;
-    if (detail == null) return false;
+    if (detail == null) return null;
     if (detail.pages.length > 1) {
       final idx = detail.pages.indexWhere((p) => p.cid == _activeCid);
-      if (idx >= 0 && idx + 1 < detail.pages.length) return true;
+      if (idx >= 0 && idx + 1 < detail.pages.length) {
+        final next = detail.pages[idx + 1];
+        return 'P${next.page} ${next.part}';
+      }
     }
     final season = detail.ugcSeason;
     if (season != null && season.episodes.length > 1) {
       final idx = season.episodes.indexWhere((e) => e.bvid == _bvid);
-      if (idx >= 0 && idx + 1 < season.episodes.length) return true;
+      if (idx >= 0 && idx + 1 < season.episodes.length) {
+        return season.episodes[idx + 1].title;
+      }
     }
-    return false;
+    if (detail.related.isNotEmpty) {
+      return detail.related.first.title;
+    }
+    return null;
   }
+
+  bool get _hasNextEpisode => _nextEpisodeTitle != null;
 
   void _goPrevEpisode() {
     final detail = _detail;
@@ -760,7 +1182,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       final idx = season.episodes.indexWhere((e) => e.bvid == _bvid);
       if (idx > 0) {
         final ep = season.episodes[idx - 1];
-        _loadVideo(ep.bvid, preferredCid: ep.cid);
+        _switchVideo(ep.bvid, aid: ep.aid, cid: ep.cid);
       }
     }
   }
@@ -780,8 +1202,13 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       final idx = season.episodes.indexWhere((e) => e.bvid == _bvid);
       if (idx >= 0 && idx + 1 < season.episodes.length) {
         final ep = season.episodes[idx + 1];
-        _loadVideo(ep.bvid, preferredCid: ep.cid);
+        _switchVideo(ep.bvid, aid: ep.aid, cid: ep.cid);
+        return;
       }
+    }
+    if (detail.related.isNotEmpty) {
+      final next = detail.related.first;
+      _switchVideo(next.bvid, aid: next.aid, cid: next.cid);
     }
   }
 
@@ -794,21 +1221,548 @@ class _VideoDetailPageState extends State<VideoDetailPage>
 
   void _switchPart(VideoPage page) {
     if (page.cid == _activeCid) return;
+    final pSeq = ++_playSeq;
+
+    // Clear URLs & PBP immediately so BiliVideoPlayer never reuses old stream timestamp
     setState(() {
       _activeCid = page.cid;
+      _videoUrl = null;
+      _audioUrl = null;
+      _playInfo = null;
+      _activeVideoStream = null;
+      _activeAudioStream = null;
+      _highEnergyCurve = const [];
       _videoShot = null;
       _playerV2 = const PlayerV2Info();
       _danmakus = const [];
+      _filteredDanmakus = const [];
+      _likedDmIds.clear();
+      _lastHeartbeatSec = 0;
     });
-    _loadStream(_bvid, page.cid, _currentQn);
-    _loadDanmaku(page.cid);
-    _loadPlayerExtras(_bvid, page.cid);
+    _loadStream(_bvid, page.cid, _currentQn, seq: pSeq);
+    _loadDanmaku(
+      aid: _detail?.aid ?? 0,
+      cid: page.cid,
+      durationSec: page.duration,
+      seq: pSeq,
+    );
+    _loadPlayerExtras(_bvid, page.cid, seq: pSeq);
+  }
+
+  void _togglePipMode() {
+    if (_isFloatingMini) {
+      _restoreFromMiniPlayer();
+    } else {
+      setState(() {
+        _isPipMode = true;
+        _miniPlayerDismissed = false;
+        _lightsOff = false;
+      });
+    }
+  }
+
+  void _restoreFromMiniPlayer() {
+    setState(() {
+      _isPipMode = false;
+      _miniPlayerDismissed = true;
+    });
+    if (_mainScrollCtrl.hasClients && _mainScrollCtrl.offset > 0) {
+      if (BiliMotion.reduceMotion(context)) {
+        _mainScrollCtrl.jumpTo(0);
+      } else {
+        _mainScrollCtrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 240),
+          curve: BiliMotion.easeOut,
+        );
+      }
+    }
   }
 
   void _toast(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Inline Anchored Danmaku Style Popover (A)
+  // ---------------------------------------------------------------------------
+  void _removeDmStyleOverlay() {
+    _dmStyleOverlayEntry?.remove();
+    _dmStyleOverlayEntry = null;
+  }
+
+  void _toggleDmStylePopover() {
+    if (_dmStyleOverlayEntry != null) {
+      _removeDmStyleOverlay();
+      return;
+    }
+    final overlay = Overlay.of(context);
+    final entry = OverlayEntry(
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final isDark = theme.brightness == Brightness.dark;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _removeDmStyleOverlay,
+              ),
+            ),
+            CompositedTransformFollower(
+              link: _dmStyleLayerLink,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.topLeft,
+              followerAnchor: Alignment.bottomLeft,
+              offset: const Offset(0, -8),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  width: 288,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xF5212328) : Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isDark
+                          ? BiliTheme.darkDivider
+                          : BiliTheme.lightDivider,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black
+                            .withValues(alpha: isDark ? 0.45 : 0.14),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '字号',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          _styleOptionChip(
+                            label: '小',
+                            selected: _dmSendFontSize == 18,
+                            onTap: () {
+                              setState(() => _dmSendFontSize = 18);
+                              _dmStyleOverlayEntry?.markNeedsBuild();
+                            },
+                          ),
+                          const SizedBox(width: 8),
+                          _styleOptionChip(
+                            label: '标准',
+                            selected: _dmSendFontSize == 25,
+                            onTap: () {
+                              setState(() => _dmSendFontSize = 25);
+                              _dmStyleOverlayEntry?.markNeedsBuild();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        '模式',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _styleOptionChip(
+                            label: '滚动',
+                            selected: _dmSendMode == 1,
+                            onTap: () {
+                              setState(() => _dmSendMode = 1);
+                              _dmStyleOverlayEntry?.markNeedsBuild();
+                            },
+                          ),
+                          _styleOptionChip(
+                            label: '顶部',
+                            selected: _dmSendMode == 5,
+                            onTap: () {
+                              setState(() => _dmSendMode = 5);
+                              _dmStyleOverlayEntry?.markNeedsBuild();
+                            },
+                          ),
+                          _styleOptionChip(
+                            label: '底部',
+                            selected: _dmSendMode == 4,
+                            onTap: () {
+                              setState(() => _dmSendMode = 4);
+                              _dmStyleOverlayEntry?.markNeedsBuild();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        '颜色',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 9,
+                        runSpacing: 9,
+                        children: _biliDmColors.map((hex) {
+                          final selected = _dmSendColor == hex;
+                          return MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                setState(() => _dmSendColor = hex);
+                                _dmStyleOverlayEntry?.markNeedsBuild();
+                              },
+                              child: Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  color: Color(0xFF000000 | hex),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: selected
+                                        ? BiliTheme.biliBlue
+                                        : Colors.grey.withValues(alpha: 0.45),
+                                    width: selected ? 2.4 : 1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    _dmStyleOverlayEntry = entry;
+    overlay.insert(entry);
+  }
+
+  Widget _styleOptionChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected
+                ? BiliTheme.biliBlue
+                : (isDark ? BiliTheme.darkFill : BiliTheme.lightFill),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              color: selected
+                  ? Colors.white
+                  : Theme.of(context).colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lights-Off Scrim Helper (keeps BiliVideoPlayer bright!)
+  // ---------------------------------------------------------------------------
+  Widget _wrapLightsOffScrim({
+    required Widget child,
+    bool showLightsOnPill = false,
+  }) {
+    final dur = BiliMotion.resolveDuration(
+      context,
+      const Duration(milliseconds: 200),
+    );
+    return Stack(
+      children: [
+        child,
+        Positioned.fill(
+          child: IgnorePointer(
+            ignoring: !_lightsOff,
+            child: AnimatedOpacity(
+              opacity: _lightsOff ? 1.0 : 0.0,
+              duration: dur,
+              curve: BiliMotion.easeOut,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _lightsOff = false),
+                child: Container(
+                  color: const Color(0xD808090B),
+                  alignment: showLightsOnPill ? Alignment.topRight : null,
+                  padding: showLightsOnPill ? const EdgeInsets.all(16) : null,
+                  child: showLightsOnPill
+                      ? Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.18),
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.wb_sunny_outlined,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                              SizedBox(width: 6),
+                              Text(
+                                '点击任意暗处开灯',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMiniPlayerPlaceholder(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF141518) : const Color(0xFF18191C),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const BiliPipIcon(active: true, color: BiliTheme.biliBlue, size: 32),
+            const SizedBox(height: 10),
+            const Text(
+              '正在小窗播放中',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            BiliPressScale(
+              child: FilledButton(
+                onPressed: _restoreFromMiniPlayer,
+                style: FilledButton.styleFrom(
+                  backgroundColor: BiliTheme.biliBlue,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  minimumSize: const Size(0, 32),
+                ),
+                child: const Text('恢复大屏播放'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFloatingMiniWindow(BoxConstraints viewport) {
+    const double winW = 356;
+    const double headerH = 28;
+    const double videoH = 200;
+    const double winH = headerH + videoH;
+    final maxX = math.max(12.0, viewport.maxWidth - winW - 12);
+    final maxY = math.max(12.0, viewport.maxHeight - winH - 12);
+    final defaultPos = Offset(
+      (viewport.maxWidth - winW - 20).clamp(12.0, maxX),
+      (viewport.maxHeight - winH - 20).clamp(12.0, maxY),
+    );
+    final pos = _miniPlayerOffset == null
+        ? defaultPos
+        : Offset(
+            _miniPlayerOffset!.dx.clamp(12.0, maxX),
+            _miniPlayerOffset!.dy.clamp(12.0, maxY),
+          );
+
+    return Positioned(
+      left: pos.dx,
+      top: pos.dy,
+      width: winW,
+      height: winH,
+      child: RepaintBoundary(
+        child: Material(
+          color: Colors.transparent,
+          elevation: 14,
+          borderRadius: BorderRadius.circular(8),
+          shadowColor: Colors.black.withValues(alpha: 0.48),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF141518),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
+              child: Column(
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanUpdate: (details) {
+                      final cur = _miniPlayerOffset ?? defaultPos;
+                      setState(() {
+                        _miniPlayerOffset = Offset(
+                          (cur.dx + details.delta.dx).clamp(12.0, maxX),
+                          (cur.dy + details.delta.dy).clamp(12.0, maxY),
+                        );
+                      });
+                    },
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.grab,
+                      child: Container(
+                        height: headerH,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        color: const Color(0xFF1B1D22),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.drag_indicator_rounded,
+                              size: 14,
+                              color: Colors.white54,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                FormatUtils.safeText(
+                                  _detail?.title ?? widget.initialTitle,
+                                  '小窗播放',
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            Tooltip(
+                              message: '回到大屏',
+                              child: InkWell(
+                                onTap: _restoreFromMiniPlayer,
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.open_in_full_rounded,
+                                    size: 14,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Tooltip(
+                              message: '关闭小窗',
+                              child: InkWell(
+                                onTap: () => setState(() {
+                                  _isPipMode = false;
+                                  _miniPlayerDismissed = true;
+                                }),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 15,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: winW,
+                    height: videoH,
+                    child: _buildPlayer(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStagePlayerSlot(ThemeData theme) {
+    final child = _isFloatingMini
+        ? _buildMiniPlayerPlaceholder(theme)
+        : _buildPlayer();
+    return Container(
+      decoration: _lightsOff
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.72),
+                  blurRadius: 32,
+                  spreadRadius: 4,
+                ),
+              ],
+            )
+          : null,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: AspectRatio(
+          aspectRatio: 16 / 9,
+          child: child,
+        ),
+      ),
     );
   }
 
@@ -824,147 +1778,264 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       );
     }
 
+    final cinemaDur = BiliMotion.resolveDuration(
+      context,
+      const Duration(milliseconds: 200),
+    );
+
     return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: Text(
-          detail?.title ?? widget.initialTitle ?? _bvid,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+      backgroundColor: _lightsOff
+          ? const Color(0xFF0A0B0E)
+          : theme.scaffoldBackgroundColor,
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight),
+        child: Stack(
+          children: [
+            AppBar(
+              titleSpacing: 0,
+              title: Text(
+                FormatUtils.safeText(
+                  detail?.title ?? widget.initialTitle ?? _bvid,
+                  _bvid,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              actions: [
+                IconButton(
+                  tooltip: '复制视频链接',
+                  icon: const Icon(Icons.link_rounded, size: 20),
+                  onPressed: () {
+                    Clipboard.setData(
+                      ClipboardData(
+                        text: 'https://www.bilibili.com/video/$_bvid',
+                      ),
+                    );
+                    _toast('已复制视频链接');
+                  },
+                ),
+                const SizedBox(width: 8),
+              ],
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: !_lightsOff,
+                child: AnimatedOpacity(
+                  opacity: _lightsOff ? 1.0 : 0.0,
+                  duration: cinemaDur,
+                  curve: BiliMotion.easeOut,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _lightsOff = false),
+                    child: Container(color: const Color(0xD808090B)),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
-        actions: [
-          IconButton(
-            tooltip: '复制视频链接',
-            icon: const Icon(Icons.link_rounded, size: 20),
-            onPressed: () {
-              Clipboard.setData(
-                ClipboardData(text: 'https://www.bilibili.com/video/$_bvid'),
-              );
-              _toast('已复制视频链接');
-            },
-          ),
-          const SizedBox(width: 8),
-        ],
       ),
       body: _loadingDetail && detail == null
-          ? const Center(child: BiliTvLoadingIndicator(size: 46, label: '正在加载视频详情...'))
+          ? const Center(
+              child: BiliTvLoadingIndicator(size: 46, label: '正在加载视频详情...'),
+            )
           : _detailError != null && detail == null
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('视频信息加载失败：$_detailError'),
-                      const SizedBox(height: 12),
-                      FilledButton(
-                        onPressed: () => _loadVideo(_bvid),
-                        child: const Text('重试'),
-                      ),
-                    ],
-                  ),
+              ? BiliEmptyStateIllustration(
+                  type: BiliEmptyIllustrationType.networkError,
+                  message: _detailError!,
+                  actionLabel: '重试',
+                  onAction: () => _loadVideo(_bvid, fallbackAid: _fallbackAid),
                 )
               : LayoutBuilder(
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 980;
+                    Widget content;
+
                     if (!isWide) {
-                      return ListView(
-                        children: [
-                          AspectRatio(
-                            aspectRatio: 16 / 9,
-                            child: _buildPlayer(),
+                      content = Scrollbar(
+                        controller: _mainScrollCtrl,
+                        child: SingleChildScrollView(
+                          controller: _mainScrollCtrl,
+                          padding: const EdgeInsets.only(bottom: 24),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              AspectRatio(
+                                aspectRatio: 16 / 9,
+                                child: _isFloatingMini
+                                    ? _buildMiniPlayerPlaceholder(theme)
+                                    : _buildPlayer(),
+                              ),
+                              _wrapLightsOffScrim(
+                                showLightsOnPill: true,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                      ),
+                                      child: _buildDanmakuSendBar(theme),
+                                    ),
+                                    if (detail != null)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                        ),
+                                        child: _buildVideoMetaSection(
+                                          theme,
+                                          detail,
+                                        ),
+                                      ),
+                                    const SizedBox(height: 12),
+                                    SizedBox(
+                                      height: 580,
+                                      child: _buildSidePanel(theme, detail),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          _buildDanmakuSendBar(theme),
-                          if (detail != null) _buildVideoMetaSection(theme, detail),
-                          SizedBox(
-                            height: 540,
-                            child: _buildSidePanel(theme, detail),
-                          ),
-                        ],
+                        ),
                       );
-                    }
-                    // Official Bilibili Web Widescreen Theater Mode (T)
-                    if (_isWidescreen) {
+                    } else if (_isWidescreen) {
+                      // Official Bilibili Web Widescreen Theater Mode (T)
                       final maxStageHeight =
                           (constraints.maxHeight * 0.72).clamp(360.0, 680.0);
-                      return ListView(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxHeight: maxStageHeight,
-                              ),
-                              child: AspectRatio(
-                                aspectRatio: 16 / 9,
-                                child: _buildPlayer(),
-                              ),
-                            ),
-                          ),
-                          _buildDanmakuSendBar(theme),
-                          const SizedBox(height: 12),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                      content = Scrollbar(
+                        controller: _mainScrollCtrl,
+                        child: SingleChildScrollView(
+                          controller: _mainScrollCtrl,
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Expanded(
-                                flex: 7,
-                                child: detail != null
-                                    ? _buildVideoMetaSection(theme, detail)
-                                    : const SizedBox.shrink(),
-                              ),
-                              const SizedBox(width: 20),
-                              SizedBox(
-                                width: 400,
-                                height: 640,
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.surface,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: theme.dividerColor,
-                                    ),
+                              Center(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: maxStageHeight,
                                   ),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: _buildSidePanel(theme, detail),
+                                  child: _buildStagePlayerSlot(theme),
+                                ),
+                              ),
+                              _wrapLightsOffScrim(
+                                showLightsOnPill: true,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _buildDanmakuSendBar(theme),
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          flex: 7,
+                                          child: detail != null
+                                              ? _buildVideoMetaSection(
+                                                  theme,
+                                                  detail,
+                                                )
+                                              : const SizedBox.shrink(),
+                                        ),
+                                        const SizedBox(width: 20),
+                                        SizedBox(
+                                          width: 400,
+                                          height: 660,
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              color: theme.colorScheme.surface,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: theme.dividerColor,
+                                              ),
+                                            ),
+                                            clipBehavior: Clip.antiAlias,
+                                            child:
+                                                _buildSidePanel(theme, detail),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                      );
+                    } else {
+                      content = Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 7,
+                            child: Scrollbar(
+                              controller: _mainScrollCtrl,
+                              child: SingleChildScrollView(
+                                controller: _mainScrollCtrl,
+                                padding:
+                                    const EdgeInsets.fromLTRB(20, 12, 16, 28),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _buildStagePlayerSlot(theme),
+                                    _wrapLightsOffScrim(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          _buildDanmakuSendBar(theme),
+                                          if (detail != null)
+                                            _buildVideoMetaSection(
+                                              theme,
+                                              detail,
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 412,
+                            child: _wrapLightsOffScrim(
+                              showLightsOnPill: true,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.surface,
+                                  border: Border(
+                                    left: BorderSide(color: theme.dividerColor),
+                                  ),
+                                ),
+                                child: _buildSidePanel(theme, detail),
+                              ),
+                            ),
                           ),
                         ],
                       );
                     }
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+
+                    return Stack(
                       children: [
-                        Expanded(
-                          flex: 7,
-                          child: ListView(
-                            padding: const EdgeInsets.fromLTRB(20, 12, 16, 28),
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
-                                child: AspectRatio(
-                                  aspectRatio: 16 / 9,
-                                  child: _buildPlayer(),
-                                ),
-                              ),
-                              _buildDanmakuSendBar(theme),
-                              if (detail != null)
-                                _buildVideoMetaSection(theme, detail),
-                            ],
-                          ),
-                        ),
-                        SizedBox(
-                          width: 400,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surface,
-                              border: Border(
-                                left: BorderSide(color: theme.dividerColor),
-                              ),
+                        content,
+                        if (!_lightsOff)
+                          Positioned(
+                            right: 20,
+                            bottom: _isFloatingMini ? 258 : 24,
+                            child: BiliBackToTopButton(
+                              controller: _mainScrollCtrl,
                             ),
-                            child: _buildSidePanel(theme, detail),
                           ),
-                        ),
+                        if (_isFloatingMini)
+                          _buildFloatingMiniWindow(constraints),
                       ],
                     );
                   },
@@ -976,6 +2047,8 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     final resumeMs = _playerV2.lastPlayCid == _activeCid
         ? _playerV2.lastPlayTimeMs
         : 0;
+    final epInfo = _resolvePlayerEpisodes();
+
     return BiliVideoPlayer(
       key: _playerKey,
       mediaKey: '$_bvid-$_activeCid',
@@ -988,10 +2061,8 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       streamError: _streamError,
       qualities: _playInfo?.qualities ?? const [],
       currentQuality: _currentQn,
-      onQualityChanged: (qn) {
-        setState(() => _currentQn = qn);
-        _loadStream(_bvid, _activeCid, qn);
-      },
+      onQualityChanged: _onSelectQuality,
+      onQualityBlocked: _onQualityBlocked,
       availableCodecs:
           _playInfo?.availableCodecsForQuality(_currentQn) ?? const [],
       currentCodec: _selectedCodec,
@@ -1026,242 +2097,238 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       hasNextEpisode: _hasNextEpisode,
       onPrevEpisode: _goPrevEpisode,
       onNextEpisode: _goNextEpisode,
+      nextEpisodeTitle: _nextEpisodeTitle,
+      relatedVideos: _detail?.related ?? const [],
+      onSelectRelatedVideo: (v) => _switchVideo(v.bvid, aid: v.aid, cid: v.cid),
       onPositionTick: _onPositionTick,
       onVideoCompleted: _onVideoCompleted,
       isWidescreen: _isWidescreen,
       onToggleWidescreen: (w) => setState(() => _isWidescreen = w),
       isWebFullscreen: _isWebFullscreen,
-      onToggleWebFullscreen: (wf) => setState(() => _isWebFullscreen = wf),
+      onToggleWebFullscreen: (wf) => setState(() {
+        _isWebFullscreen = wf;
+        if (wf) _lightsOff = false;
+      }),
       isFullscreen: _isFullscreen,
-      onToggleFullscreen: (fs) => setState(() => _isFullscreen = fs),
-    );
-  }
-
-  static const List<int> _biliDmColors = [
-    0xFFFFFF,
-    0xFE0302,
-    0xFF7204,
-    0xFFFF00,
-    0x00CD00,
-    0x00AEEC,
-    0x39C5BB,
-    0xCC0273,
-    0xFF6699,
-    0x9B9B9B,
-  ];
-
-  Future<void> _showDanmakuStyleDialog() async {
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setLocal) => AlertDialog(
-          title: const Text('弹幕发送样式', style: TextStyle(fontSize: 16)),
-          content: SizedBox(
-            width: 320,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('弹幕模式', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ChoiceChip(
-                      label: const Text('滚动弹幕'),
-                      selected: _dmSendMode == 1,
-                      onSelected: (_) {
-                        setState(() => _dmSendMode = 1);
-                        setLocal(() {});
-                      },
-                    ),
-                    ChoiceChip(
-                      label: const Text('顶部弹幕'),
-                      selected: _dmSendMode == 5,
-                      onSelected: (_) {
-                        setState(() => _dmSendMode = 5);
-                        setLocal(() {});
-                      },
-                    ),
-                    ChoiceChip(
-                      label: const Text('底部弹幕'),
-                      selected: _dmSendMode == 4,
-                      onSelected: (_) {
-                        setState(() => _dmSendMode = 4);
-                        setLocal(() {});
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                const Text('字号', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ChoiceChip(
-                      label: const Text('小字号'),
-                      selected: _dmSendFontSize == 18,
-                      onSelected: (_) {
-                        setState(() => _dmSendFontSize = 18);
-                        setLocal(() {});
-                      },
-                    ),
-                    ChoiceChip(
-                      label: const Text('标准字号'),
-                      selected: _dmSendFontSize == 25,
-                      onSelected: (_) {
-                        setState(() => _dmSendFontSize = 25);
-                        setLocal(() {});
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                const Text('弹幕颜色', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: _biliDmColors.map((hex) {
-                    final selected = _dmSendColor == hex;
-                    return GestureDetector(
-                      onTap: () {
-                        setState(() => _dmSendColor = hex);
-                        setLocal(() {});
-                      },
-                      child: Container(
-                        width: 26,
-                        height: 26,
-                        decoration: BoxDecoration(
-                          color: Color(0xFF000000 | hex),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: selected
-                                ? BiliTheme.biliPink
-                                : Colors.grey.withValues(alpha: 0.45),
-                            width: selected ? 2.5 : 1,
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('确定'),
-            ),
-          ],
-        ),
-      ),
+      onToggleFullscreen: (fs) => setState(() {
+        _isFullscreen = fs;
+        if (fs) _lightsOff = false;
+      }),
+      isPipMode: _isFloatingMini,
+      onTogglePip: _togglePipMode,
+      lightsOff: _lightsOff,
+      onToggleLightsOff: () => setState(() {
+        _lightsOff = !_lightsOff;
+        if (_lightsOff) {
+          _isPipMode = false;
+        }
+      }),
+      highEnergyCurve: _highEnergyCurve,
+      episodes: epInfo.episodes,
+      currentEpisodeIndex: epInfo.currentIndex,
+      onSelectEpisode: epInfo.onSelect,
+      onSendDanmaku: _sendDanmakuFromPlayer,
+      onSendDanmakuEx: _sendDanmakuFromPlayerEx,
+      danmakuSendColor: _dmSendColor,
+      danmakuSendMode: _dmSendMode,
+      danmakuSendFontSize: _dmSendFontSize,
+      onDanmakuSendStyleChanged: (color, mode, fontSize) {
+        if (!mounted) return;
+        setState(() {
+          _dmSendColor = color;
+          _dmSendMode = mode;
+          _dmSendFontSize = fontSize;
+        });
+      },
+      onLikeDanmaku: _onLikeDanmaku,
+      onBlockDanmakuSender: _onBlockDanmakuSender,
+      tripleHoldProgressNotifier: _tripleHoldProgressNotifier,
+      onTripleShortcutStart: () => _tripleCtrl.startHold(fromKeyboard: true),
+      onTripleShortcutEnd: () =>
+          _tripleCtrl.endHold(isTapUp: false, fromKeyboard: true),
+      danmakuCount: _detail?.danmakuCount ?? _danmakus.length,
     );
   }
 
   Widget _buildDanmakuSendBar(ThemeData theme) {
     final isDark = theme.brightness == Brightness.dark;
     final statusText = _onlineTotal.isNotEmpty
-        ? '$_onlineTotal 人正在看 · 已装填 ${_danmakus.length} 条弹幕'
+        ? '$_onlineTotal 人正在看，已装填 ${_danmakus.length} 条弹幕'
         : '已装填 ${_danmakus.length} 条弹幕';
-    return Container(
-      margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
+
+    Widget buildUnifiedCapsule() {
+      return Row(
         children: [
-          Text(
-            statusText,
-            style: TextStyle(
-              fontSize: 12.5,
-              color: theme.colorScheme.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(width: 12),
-          // Authentic Bilibili 'A' Danmaku Style Picker Trigger
-          Tooltip(
-            message: '弹幕样式（模式 / 字号 / 颜色）',
-            child: InkWell(
-              onTap: _showDanmakuStyleDialog,
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.06)
-                      : Colors.black.withValues(alpha: 0.04),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: _dmSendColor == 0xFFFFFF
-                        ? theme.dividerColor
-                        : Color(0xFF000000 | _dmSendColor),
+          ValueListenableBuilder<DanmakuSettings>(
+            valueListenable: AppState.instance.danmakuNotifier,
+            builder: (context, dmSettings, _) {
+              return Tooltip(
+                message: dmSettings.enabled ? '关闭弹幕 (D)' : '开启弹幕 (D)',
+                child: BiliPressScale(
+                  semanticLabel: dmSettings.enabled ? '关闭弹幕' : '开启弹幕',
+                  onTap: () {
+                    AppState.instance.updateDanmakuSettings(
+                      dmSettings.copyWith(enabled: !dmSettings.enabled),
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
+                    ),
+                    child: BiliDanmakuToggleIcon(
+                      enabled: dmSettings.enabled,
+                      color: dmSettings.enabled
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.onSurfaceVariant,
+                      size: 20,
+                    ),
                   ),
                 ),
-                alignment: Alignment.center,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'A',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        height: 1.0,
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Container(
-                      width: 14,
-                      height: 3,
-                      decoration: BoxDecoration(
-                        color: _dmSendColor == 0xFFFFFF
-                            ? BiliTheme.biliPink
-                            : Color(0xFF000000 | _dmSendColor),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+              );
+            },
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: SizedBox(
+            child: Container(
               height: 34,
-              child: TextField(
-                controller: _danmakuInput,
-                onSubmitted: (_) => _onSendDanmaku(),
-                decoration: const InputDecoration(
-                  hintText: '发个友善的弹幕见证当下...',
-                  contentPadding: EdgeInsets.symmetric(horizontal: 12),
-                ),
+              decoration: BoxDecoration(
+                color: isDark ? BiliTheme.darkFill : BiliTheme.lightFill,
+                borderRadius: BorderRadius.circular(8),
               ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          BiliPressScale(
-            onTap: _onSendDanmaku,
-            child: FilledButton(
-              onPressed: _onSendDanmaku,
-              style: FilledButton.styleFrom(
-                backgroundColor: BiliTheme.biliBlue,
-                foregroundColor: Colors.white,
-                minimumSize: const Size(64, 34),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+              clipBehavior: Clip.antiAlias,
+              child: Row(
+                children: [
+                  CompositedTransformTarget(
+                    link: _dmStyleLayerLink,
+                    child: Tooltip(
+                      message: '弹幕样式（模式 / 字号 / 颜色）',
+                      child: InkWell(
+                        onTap: _toggleDmStylePopover,
+                        child: SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'A',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    height: 1.0,
+                                    color: theme.colorScheme.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Container(
+                                  width: 14,
+                                  height: 2.5,
+                                  decoration: BoxDecoration(
+                                    color: _dmSendColor == 0xFFFFFF
+                                        ? BiliTheme.biliBlue
+                                        : Color(0xFF000000 | _dmSendColor),
+                                    borderRadius: BorderRadius.circular(1.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 16,
+                    color: theme.dividerColor.withValues(alpha: 0.7),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _danmakuInput,
+                      focusNode: _danmakuFocus,
+                      onSubmitted: (_) => _onSendDanmakuBar(),
+                      style: const TextStyle(fontSize: 13),
+                      decoration: const InputDecoration(
+                        hintText: '发个友善的弹幕见证当下',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                  ),
+                  _BlueSendCapButton(
+                    loading: _sendingDanmaku,
+                    onTap: _onSendDanmakuBar,
+                  ),
+                ],
               ),
-              child: const Text('发送'),
             ),
           ),
         ],
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: isDark ? BiliTheme.darkCard : BiliTheme.lightCanvas,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: theme.dividerColor.withValues(alpha: 0.75),
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 540;
+          if (narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                buildUnifiedCapsule(),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 230),
+                child: Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(child: buildUnifiedCapsule()),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1269,103 +2336,177 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   Widget _buildVideoMetaSection(ThemeData theme, VideoDetail detail) {
     final primary = theme.colorScheme.primary;
     final isDark = theme.brightness == Brightness.dark;
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final pubTime = FormatUtils.formatFullDateTime(detail.pubdate);
+
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            detail.title,
+            FormatUtils.safeText(detail.title, detail.bvid),
             style: theme.textTheme.titleLarge,
           ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 14,
             runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              _metaItem(
-                Icons.play_arrow_outlined,
-                '${FormatUtils.formatCount(detail.viewCount)} 播放',
+              _metaWidgetItem(
+                BiliPlayCountIcon(color: muted, size: 15),
+                FormatUtils.formatCount(detail.viewCount),
                 theme,
               ),
-              _metaItem(
-                Icons.subtitles_outlined,
-                '${FormatUtils.formatCount(detail.danmakuCount)} 弹幕',
+              _metaWidgetItem(
+                BiliDanmakuCountIcon(color: muted, size: 15),
+                FormatUtils.formatCount(detail.danmakuCount),
                 theme,
               ),
-              _metaItem(
-                Icons.schedule_outlined,
-                FormatUtils.formatFullDateTime(detail.pubdate),
-                theme,
-              ),
-              _metaItem(Icons.tag_rounded, detail.bvid, theme),
+              if (pubTime.isNotEmpty)
+                _metaWidgetItem(
+                  Icon(Icons.schedule_outlined, size: 14, color: muted),
+                  pubTime,
+                  theme,
+                ),
+              if (detail.bvid.isNotEmpty)
+                _metaWidgetItem(
+                  Icon(Icons.tag_rounded, size: 14, color: muted),
+                  detail.bvid,
+                  theme,
+                ),
               if (detail.tname.isNotEmpty)
-                _metaItem(Icons.category_outlined, detail.tname, theme),
+                _metaWidgetItem(
+                  Icon(Icons.category_outlined, size: 14, color: muted),
+                  detail.tname,
+                  theme,
+                ),
             ],
           ),
-          const SizedBox(height: 14),
-          // Authentic Bilibili Action Bar with Hold-to-Triple Like + Emil Press Scale
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              BiliHoldTripleLikeButton(
-                liked: _liked,
-                countLabel: FormatUtils.formatCount(detail.likeCount + _likeDelta),
+          const SizedBox(height: 12),
+          // 1:1 Official Borderless Bilibili Action Toolbar
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final tripleItems = [
+                BiliTripleSyncButton(
+                  tripleController: _tripleCtrl,
+                  role: BiliTripleRole.like,
+                  isPrimaryTrigger: true,
+                  active: _liked,
+                  countLabel: FormatUtils.formatCount(
+                    (detail.likeCount + _likeDelta).clamp(0, 999999999),
+                  ),
+                  activeColor: primary,
+                  tooltip: '单击点赞 · 长按一键三连 (Q)',
+                  onTap: _onToggleLike,
+                  iconBuilder: (active, color, _) => BiliLikeVectorIcon(
+                    active: active,
+                    color: color,
+                    size: 25,
+                  ),
+                ),
+                BiliTripleSyncButton(
+                  tripleController: _tripleCtrl,
+                  role: BiliTripleRole.coin,
+                  active: _coins > 0,
+                  countLabel: FormatUtils.formatCount(
+                    (detail.coinCount + _coinDelta).clamp(0, 999999999),
+                  ),
+                  activeColor: primary,
+                  tooltip: '给 UP 主投币',
+                  onTap: _onCoinDialog,
+                  iconBuilder: (active, color, flip) => BiliCoinVectorIcon(
+                    active: active,
+                    color: color,
+                    size: 25,
+                    flipAngle: flip,
+                  ),
+                ),
+                BiliTripleSyncButton(
+                  tripleController: _tripleCtrl,
+                  role: BiliTripleRole.favorite,
+                  active: _favored,
+                  countLabel: FormatUtils.formatCount(
+                    (detail.favoriteCount + _favDelta).clamp(0, 999999999),
+                  ),
+                  activeColor: primary,
+                  tooltip: '收藏到收藏夹',
+                  onTap: _onFavoriteDialog,
+                  iconBuilder: (active, color, _) => BiliStarVectorIcon(
+                    active: active,
+                    color: color,
+                    size: 25,
+                  ),
+                ),
+                _BorderlessActionButton(
+                  label: FormatUtils.formatCount(detail.shareCount),
+                  tooltip: '复制分享链接',
+                  iconBuilder: (color) => BiliShareVectorIcon(
+                    color: color,
+                    size: 24,
+                  ),
+                  onTap: () {
+                    Clipboard.setData(
+                      ClipboardData(
+                        text: 'https://www.bilibili.com/video/${detail.bvid}',
+                      ),
+                    );
+                    _toast('视频链接已复制到剪贴板');
+                  },
+                ),
+              ];
+
+              final watchLaterBtn = _BorderlessActionButton(
+                label: _watchLaterAdded ? '已加入稍后再看' : '稍后再看',
+                active: _watchLaterAdded,
                 activeColor: primary,
-                onTapLike: _onToggleLike,
-                onTripleTriggered: _onTripleTriggered,
-              ),
-              _actionPill(
-                icon: Icons.monetization_on_outlined,
-                label: FormatUtils.formatCount(detail.coinCount + _coinDelta),
-                active: _coins > 0,
-                primary: primary,
-                isDark: isDark,
-                onTap: _onCoinDialog,
-              ),
-              _actionPill(
-                icon: _favored ? Icons.star_rounded : Icons.star_outline_rounded,
-                label: FormatUtils.formatCount(detail.favoriteCount),
-                active: _favored,
-                primary: primary,
-                isDark: isDark,
-                onTap: _onFavoriteDialog,
-              ),
-              _actionPill(
-                icon: Icons.watch_later_outlined,
-                label: '稍后再看',
-                active: false,
-                primary: primary,
-                isDark: isDark,
+                tooltip: '添加到稍后再看',
+                iconBuilder: (color) => BiliWatchLaterIcon(
+                  color: color,
+                  size: 23,
+                  added: _watchLaterAdded,
+                ),
                 onTap: () async {
                   if (!await _ensureLogin()) return;
                   try {
                     await VideoApi.addWatchLater(bvid: detail.bvid);
+                    if (mounted) {
+                      setState(() => _watchLaterAdded = true);
+                    }
                     _toast('已添加到稍后再看');
                   } catch (e) {
-                    _toast('添加失败：$e');
+                    _toast(FormatUtils.friendlyError(e, '添加稍后再看失败'));
                   }
                 },
-              ),
-              _actionPill(
-                icon: Icons.share_outlined,
-                label: FormatUtils.formatCount(detail.shareCount),
-                active: false,
-                primary: primary,
-                isDark: isDark,
-                onTap: () {
-                  Clipboard.setData(
-                    ClipboardData(
-                      text: 'https://www.bilibili.com/video/${detail.bvid}',
-                    ),
-                  );
-                  _toast('视频链接已复制到剪贴板');
-                },
-              ),
-            ],
+              );
+
+              if (constraints.maxWidth >= 520) {
+                return Row(
+                  children: [
+                    for (int i = 0; i < tripleItems.length; i++) ...[
+                      tripleItems[i],
+                      if (i + 1 < tripleItems.length) const SizedBox(width: 14),
+                    ],
+                    const Spacer(),
+                    watchLaterBtn,
+                  ],
+                );
+              }
+              return Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [...tripleItems, watchLaterBtn],
+              );
+            },
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+          Divider(
+            height: 1,
+            color: theme.dividerColor.withValues(alpha: 0.7),
+          ),
+          const SizedBox(height: 12),
           if (detail.desc.isNotEmpty)
             Container(
               width: double.infinity,
@@ -1375,7 +2516,10 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 borderRadius: BorderRadius.circular(8),
               ),
               child: AnimatedSize(
-                duration: const Duration(milliseconds: 200),
+                duration: BiliMotion.resolveDuration(
+                  context,
+                  const Duration(milliseconds: 200),
+                ),
                 curve: BiliMotion.easeOut,
                 alignment: Alignment.topLeft,
                 child: Column(
@@ -1415,13 +2559,10 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                     (tag) => ActionChip(
                       label: Text(tag, style: const TextStyle(fontSize: 12)),
                       visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => SearchPage(initialKeyword: tag),
-                          ),
-                        );
-                      },
+                      onPressed: () => AppNavigator.openSearch(
+                        context,
+                        initialKeyword: tag,
+                      ),
                     ),
                   )
                   .toList(),
@@ -1432,11 +2573,11 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     );
   }
 
-  Widget _metaItem(IconData icon, String text, ThemeData theme) {
+  Widget _metaWidgetItem(Widget iconWidget, String text, ThemeData theme) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
+        iconWidget,
         const SizedBox(width: 4),
         Text(
           text,
@@ -1450,64 +2591,35 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     );
   }
 
-  Widget _actionPill({
-    required IconData icon,
-    required String label,
-    required bool active,
-    required Color primary,
-    required bool isDark,
-    required VoidCallback onTap,
-  }) {
-    return BiliPressScale(
-      onTap: onTap,
-      child: Container(
-        height: 36,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: active
-              ? primary.withValues(alpha: 0.1)
-              : (isDark ? const Color(0xFF24262A) : const Color(0xFFF6F7F8)),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: active
-                ? primary
-                : (isDark ? const Color(0xFF33363B) : const Color(0xFFE3E5E7)),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 17,
-              color: active ? primary : null,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                color: active ? primary : null,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildSidePanel(ThemeData theme, VideoDetail? detail) {
+    final replyCount =
+        _commentTotal > 0 ? _commentTotal : (detail?.replyCount ?? 0);
     return Column(
       children: [
         TabBar(
           controller: _sideTabController,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+          labelStyle: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            fontFamily: BiliTheme.fontFamily,
+          ),
+          unselectedLabelStyle: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w400,
+            fontFamily: BiliTheme.fontFamily,
+          ),
           tabs: [
             const Tab(text: '简介与推荐'),
             Tab(
-              text:
-                  '评论 ${FormatUtils.formatCount(_commentTotal > 0 ? _commentTotal : (detail?.replyCount ?? 0))}',
+              text: replyCount > 0
+                  ? '评论 ${FormatUtils.formatCount(replyCount)}'
+                  : '评论',
+            ),
+            Tab(
+              text: _danmakus.isNotEmpty
+                  ? '弹幕列表 (${FormatUtils.formatCount(_danmakus.length)})'
+                  : '弹幕列表',
             ),
           ],
         ),
@@ -1517,11 +2629,272 @@ class _VideoDetailPageState extends State<VideoDetailPage>
             controller: _sideTabController,
             children: [
               _buildRelatedAndPartsTab(theme, detail),
-              _buildCommentsTab(theme, detail?.ownerMid ?? 0),
+              detail != null
+                  ? BiliCommentSection(
+                      key: ValueKey('video-comments-${detail.aid}'),
+                      oid: detail.aid,
+                      ownerMid: detail.ownerMid,
+                      ownerName: detail.ownerName,
+                      ownerFace: detail.ownerFace,
+                      totalHint: replyCount,
+                      onSeekTimestamp: (target) {
+                        _playerKey.currentState?.seekTo(target);
+                        _toast('已跳转至 ${FormatUtils.formatDurationObj(target)}');
+                      },
+                      onRequireLogin: _ensureLogin,
+                      onTotalChanged: (total) {
+                        if (mounted && total != _commentTotal) {
+                          setState(() => _commentTotal = total);
+                        }
+                      },
+                      onCommentPosted: () {
+                        if (mounted) {
+                          setState(() => _commentTotal = replyCount + 1);
+                        }
+                      },
+                    )
+                  : const Center(
+                      child: BiliTvLoadingIndicator(
+                        size: 36,
+                        label: '正在加载评论...',
+                      ),
+                    ),
+              _buildDanmakuListTab(theme),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildUpCard(ThemeData theme, VideoDetail detail) {
+    final isDark = theme.brightness == Brightness.dark;
+    final fansCount = (detail.ownerFans + _followDelta).clamp(0, 999999999);
+    final fansLabel = FormatUtils.formatCount(fansCount);
+    final signText = FormatUtils.safeText(detail.ownerSign, '');
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          BiliAvatar(
+            url: detail.ownerFace,
+            radius: 23,
+            onTap: () => AppNavigator.openSpace(
+              context,
+              detail.ownerMid,
+              uname: detail.ownerName,
+            ),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => AppNavigator.openSpace(
+                            context,
+                            detail.ownerMid,
+                            uname: detail.ownerName,
+                          ),
+                          child: Text(
+                            FormatUtils.safeText(detail.ownerName, '未知 UP 主'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () async {
+                          if (!await _ensureLogin() || !mounted) return;
+                          AppNavigator.openDirectChat(
+                            context,
+                            mid: detail.ownerMid,
+                            name: detail.ownerName,
+                            avatar: detail.ownerFace,
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              BiliMessageEnvelopeIcon(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                size: 13,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                '发消息',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (signText.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    signText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    // Official Pink-Outlined Charge Button (`⚡ 充电`)
+                    BiliPressScale(
+                      semanticLabel: '充电',
+                      onTap: () => _onChargeDialog(detail),
+                      child: Container(
+                        height: 30,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? BiliTheme.biliPink.withValues(alpha: 0.12)
+                              : BiliTheme.biliPinkSoft.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: BiliTheme.biliPink.withValues(alpha: 0.85),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            BiliChargeVectorIcon(
+                              color: BiliTheme.biliPink,
+                              size: 13,
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              '充电',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: BiliTheme.biliPink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    // Official `#00AEEC` Follow Pill / Muted Followed Dropdown
+                    Expanded(
+                      child: _following
+                          ? PopupMenuButton<String>(
+                              tooltip: '已关注操作',
+                              offset: const Offset(0, 34),
+                              onSelected: (val) {
+                                if (val == 'unfollow') {
+                                  _onSetFollow(false);
+                                }
+                              },
+                              itemBuilder: (ctx) => const [
+                                PopupMenuItem<String>(
+                                  value: 'unfollow',
+                                  height: 36,
+                                  child: Text(
+                                    '取消关注',
+                                    style: TextStyle(fontSize: 13),
+                                  ),
+                                ),
+                              ],
+                              child: Container(
+                                height: 30,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? BiliTheme.darkFill
+                                      : const Color(0xFFE3E5E7),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  '≡ 已关注 $fansLabel',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            )
+                          : BiliPressScale(
+                              semanticLabel: '关注 UP 主',
+                              onTap: () => _onSetFollow(true),
+                              child: Container(
+                                height: 30,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                decoration: BoxDecoration(
+                                  color: BiliTheme.biliBlue,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  '+ 关注 $fansLabel',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1530,869 +2903,789 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
 
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        // UP Card with Follow + Direct Message button
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            children: [
-              BiliAvatar(
-                url: detail.ownerFace,
-                radius: 22,
-                onTap: () => AppNavigator.openSpace(
-                  context,
-                  detail.ownerMid,
-                  uname: detail.ownerName,
-                ),
+    return Scrollbar(
+      controller: _relatedScrollCtrl,
+      child: ListView(
+        controller: _relatedScrollCtrl,
+        padding: const EdgeInsets.all(14),
+        children: [
+          _buildUpCard(theme, detail),
+
+          if (detail.pages.length > 1) ...[
+            const SizedBox(height: 16),
+            Text(
+              '视频选集 (${detail.pages.length})',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 220),
+              decoration: BoxDecoration(
+                color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
+                borderRadius: BorderRadius.circular(8),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: GestureDetector(
-                  onTap: () => AppNavigator.openSpace(
-                    context,
-                    detail.ownerMid,
-                    uname: detail.ownerName,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        detail.ownerName,
+              child: Scrollbar(
+                controller: _pagesScrollCtrl,
+                child: ListView.builder(
+                  controller: _pagesScrollCtrl,
+                  shrinkWrap: true,
+                  itemCount: detail.pages.length,
+                  itemBuilder: (context, index) {
+                    final p = detail.pages[index];
+                    final active = p.cid == _activeCid;
+                    return ListTile(
+                      dense: true,
+                      selected: active,
+                      selectedColor: primary,
+                      leading: Text(
+                        'P${p.page}',
+                        style: const TextStyle(
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      title: Text(
+                        p.part,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      trailing: Text(
+                        FormatUtils.formatDuration(p.duration),
                         style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
+                          fontSize: 11.5,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${FormatUtils.formatCount(detail.ownerFans)} 粉丝',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: theme.colorScheme.onSurfaceVariant,
+                      onTap: () => _switchPart(p),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+
+          if (detail.ugcSeason != null) ...[
+            const SizedBox(height: 16),
+            Text(
+              '合集 · ${detail.ugcSeason!.title}',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 220),
+              decoration: BoxDecoration(
+                color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Scrollbar(
+                controller: _seasonScrollCtrl,
+                child: ListView.builder(
+                  controller: _seasonScrollCtrl,
+                  shrinkWrap: true,
+                  itemCount: detail.ugcSeason!.episodes.length,
+                  itemBuilder: (context, index) {
+                    final ep = detail.ugcSeason!.episodes[index];
+                    final active = ep.bvid == detail.bvid;
+                    return ListTile(
+                      dense: true,
+                      selected: active,
+                      selectedColor: primary,
+                      title: Text(
+                        ep.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      trailing: Text(
+                        FormatUtils.formatDuration(ep.duration),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
-                    ],
+                      onTap: () {
+                        if (!active && ep.bvid.isNotEmpty) {
+                          _switchVideo(ep.bvid, aid: ep.aid, cid: ep.cid);
+                        }
+                      },
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 16),
+          const Text(
+            '接下来播放',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 10),
+          for (final rel in detail.related)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _RelatedVideoCard(
+                item: rel,
+                onTap: () => _switchVideo(rel.bvid, aid: rel.aid, cid: rel.cid),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3rd Sidebar Tab: Authentic 1:1 Bilibili `弹幕列表`
+  // ---------------------------------------------------------------------------
+  Widget _buildDanmakuListTab(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    final muted = theme.colorScheme.onSurfaceVariant;
+
+    Widget sortHeaderCell({
+      required String label,
+      required _DmSortField field,
+      double? width,
+      Alignment alignment = Alignment.centerLeft,
+    }) {
+      final active = _dmSortField == field;
+      final indicator = active ? (_dmSortAsc ? ' ▲' : ' ▼') : '';
+      final child = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _toggleDmSort(field),
+          child: Align(
+            alignment: alignment,
+            child: Text(
+              '$label$indicator',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                color: active ? BiliTheme.biliBlue : muted,
+              ),
+            ),
+          ),
+        ),
+      );
+      if (width != null) {
+        return SizedBox(width: width, child: child);
+      }
+      return Expanded(child: child);
+    }
+
+    return Column(
+      children: [
+        // Search filter bar
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 32,
+                  child: TextField(
+                    controller: _dmSearchCtrl,
+                    focusNode: _dmSearchFocus,
+                    style: const TextStyle(fontSize: 12.5),
+                    decoration: InputDecoration(
+                      hintText: '搜索弹幕内容',
+                      prefixIcon: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: BiliSearchVectorIcon(color: muted, size: 14),
+                      ),
+                      prefixIconConstraints: const BoxConstraints(
+                        minWidth: 30,
+                        minHeight: 30,
+                      ),
+                      suffixIcon: _dmSearchQuery.isNotEmpty
+                          ? IconButton(
+                              tooltip: '清空搜索',
+                              icon: const Icon(Icons.close_rounded, size: 14),
+                              padding: EdgeInsets.zero,
+                              onPressed: () {
+                                _dmSearchCtrl.clear();
+                                _onDmSearchChanged();
+                              },
+                            )
+                          : null,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                    ),
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: '给 UP 主发私信',
-                icon: const Icon(Icons.mail_outline_rounded, size: 19),
-                onPressed: () async {
-                  if (!await _ensureLogin() || !mounted) return;
-                  AppNavigator.openDirectChat(
-                    context,
-                    mid: detail.ownerMid,
-                    name: detail.ownerName,
-                    avatar: detail.ownerFace,
-                  );
-                },
-              ),
-              BiliPressScale(
-                onTap: _onToggleFollow,
-                child: FilledButton(
-                  onPressed: _onToggleFollow,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _following
-                        ? theme.colorScheme.surfaceContainerHighest
-                        : primary,
-                    foregroundColor: _following
-                        ? theme.colorScheme.onSurface
-                        : Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size(64, 32),
-                  ),
-                  child: Text(_following ? '已关注' : '+ 关注'),
+              const SizedBox(width: 8),
+              Text(
+                '${_filteredDanmakus.length} 条',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: muted,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ],
           ),
         ),
-
-        if (detail.pages.length > 1) ...[
-          const SizedBox(height: 16),
-          Text(
-            '视频选集 (${detail.pages.length})',
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            constraints: const BoxConstraints(maxHeight: 220),
-            decoration: BoxDecoration(
-              color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: detail.pages.length,
-              itemBuilder: (context, index) {
-                final p = detail.pages[index];
-                final active = p.cid == _activeCid;
-                return ListTile(
-                  dense: true,
-                  selected: active,
-                  selectedColor: primary,
-                  leading: Text('P${p.page}'),
-                  title: Text(
-                    p.part,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  trailing: Text(
-                    FormatUtils.formatDuration(p.duration),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  onTap: () => _switchPart(p),
-                );
-              },
-            ),
-          ),
-        ],
-
-        if (detail.ugcSeason != null) ...[
-          const SizedBox(height: 16),
-          Text(
-            '合集 · ${detail.ugcSeason!.title}',
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            constraints: const BoxConstraints(maxHeight: 220),
-            decoration: BoxDecoration(
-              color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: detail.ugcSeason!.episodes.length,
-              itemBuilder: (context, index) {
-                final ep = detail.ugcSeason!.episodes[index];
-                final active = ep.bvid == detail.bvid;
-                return ListTile(
-                  dense: true,
-                  selected: active,
-                  selectedColor: primary,
-                  title: Text(
-                    ep.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  trailing: Text(
-                    FormatUtils.formatDuration(ep.duration),
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                  onTap: () {
-                    if (!active && ep.bvid.isNotEmpty) {
-                      _loadVideo(ep.bvid, preferredCid: ep.cid);
-                    }
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-
-        const SizedBox(height: 16),
-        const Text(
-          '接下来播放',
-          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 10),
-        for (final rel in detail.related)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => _loadVideo(rel.bvid, preferredCid: rel.cid),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Stack(
-                    children: [
-                      BiliImage(
-                        url: rel.cover,
-                        width: 140,
-                        height: 80,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      Positioned(
-                        right: 4,
-                        bottom: 4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black54,
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                          child: Text(
-                            FormatUtils.formatDuration(rel.duration),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10.5,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          rel.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            height: 1.32,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          rel.ownerName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        Text(
-                          '${FormatUtils.formatCount(rel.viewCount)}播放 · ${FormatUtils.formatCount(rel.danmakuCount)}弹幕',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+        // Sortable header
+        Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
+          child: Row(
+            children: [
+              sortHeaderCell(label: '时间', field: _DmSortField.time, width: 54),
+              sortHeaderCell(label: '弹幕内容', field: _DmSortField.text),
+              sortHeaderCell(
+                label: '发送时间',
+                field: _DmSortField.ctime,
+                width: 84,
+                alignment: Alignment.centerRight,
               ),
-            ),
+            ],
           ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _filteredDanmakus.isEmpty
+              ? BiliEmptyStateIllustration(
+                  type: _dmSearchQuery.isNotEmpty
+                      ? BiliEmptyIllustrationType.searchEmpty
+                      : BiliEmptyIllustrationType.empty,
+                  size: 58,
+                  message: _dmSearchQuery.isNotEmpty
+                      ? '没有匹配的弹幕内容'
+                      : '当前视频暂无装填弹幕',
+                )
+              : Scrollbar(
+                  controller: _danmakuListScrollCtrl,
+                  child: ListView.builder(
+                    controller: _danmakuListScrollCtrl,
+                    itemExtent: 34,
+                    itemCount: _filteredDanmakus.length,
+                    itemBuilder: (context, index) {
+                      final item = _filteredDanmakus[index];
+                      final isLiked =
+                          item.dmid > 0 && _likedDmIds.contains(item.dmid);
+                      return _DanmakuListRow(
+                        item: item,
+                        liked: isLiked,
+                        onSeek: () {
+                          final target = Duration(
+                            milliseconds: (item.timeSec * 1000).round(),
+                          );
+                          _playerKey.currentState?.seekTo(target);
+                          _toast(
+                            '已跳转至 ${FormatUtils.formatDurationObj(target)}',
+                          );
+                        },
+                        onLike: () => _onLikeDanmaku(item),
+                        onCopy: () {
+                          Clipboard.setData(ClipboardData(text: item.text));
+                          _toast('已复制弹幕内容');
+                        },
+                        onBlock: () {
+                          if (item.midHash.isNotEmpty) {
+                            _onBlockDanmakuSender(item.midHash);
+                          } else {
+                            final cur = AppState.instance.danmakuSettings;
+                            if (!cur.blockedKeywords.contains(item.text)) {
+                              AppState.instance.updateDanmakuSettings(
+                                cur.copyWith(
+                                  blockedKeywords: [
+                                    ...cur.blockedKeywords,
+                                    item.text,
+                                  ],
+                                ),
+                              );
+                            }
+                            _toast('已屏蔽该弹幕关键词');
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+        ),
       ],
     );
   }
+}
 
-  Widget _buildCommentsTab(ThemeData theme, int videoOwnerMid) {
-    return Stack(
-      children: [
-        Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: const Text('最热', style: TextStyle(fontSize: 12)),
-                    selected: _commentMode == 3,
-                    onSelected: (_) {
-                      if (_commentMode != 3) {
-                        setState(() => _commentMode = 3);
-                        _loadComments(reset: true);
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: const Text('最新', style: TextStyle(fontSize: 12)),
-                    selected: _commentMode == 2,
-                    onSelected: (_) {
-                      if (_commentMode != 2) {
-                        setState(() => _commentMode = 2);
-                        _loadComments(reset: true);
-                      }
-                    },
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: '刷新评论',
-                    icon: const Icon(Icons.refresh, size: 18),
-                    onPressed: () => _loadComments(reset: true),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: _comments.isEmpty && _loadingComments
-                  ? const Center(child: CircularProgressIndicator())
-                  : _comments.isEmpty
-                      ? const Center(child: Text('暂无评论'))
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                          itemCount: _comments.length + (_commentsEnd ? 0 : 1),
-                          separatorBuilder: (_, _) => const Divider(height: 16),
-                          itemBuilder: (context, index) {
-                            if (index == _comments.length) {
-                              return Center(
-                                child: _loadingComments
-                                    ? const Padding(
-                                        padding: EdgeInsets.all(8),
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : TextButton(
-                                        onPressed: () => _loadComments(),
-                                        child: const Text('加载更多评论'),
-                                      ),
-                              );
-                            }
-                            final item = _comments[index];
-                            return _CommentTile(
-                              item: item,
-                              isVideoUp:
-                                  videoOwnerMid > 0 && item.mid == videoOwnerMid,
-                              onUpTap: () => AppNavigator.openSpace(
-                                context,
-                                item.mid,
-                                uname: item.uname,
-                              ),
-                              onLike: () async {
-                                if (!await _ensureLogin()) return;
-                                final next = !item.liked;
-                                try {
-                                  await VideoApi.likeComment(
-                                    oid: item.oid,
-                                    rpid: item.rpid,
-                                    like: next,
-                                  );
-                                  if (!mounted) return;
-                                  setState(() {
-                                    _comments[index] = item.copyWith(
-                                      liked: next,
-                                      likeCount:
-                                          item.likeCount + (next ? 1 : -1),
-                                    );
-                                  });
-                                } catch (e) {
-                                  _toast('点赞失败：$e');
-                                }
-                              },
-                              onOpenReplies: () => _showSubRepliesDialog(
-                                item,
-                                videoOwnerMid,
-                              ),
-                            );
-                          },
-                        ),
-            ),
-            // Comment input bar with @ Mention button
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: theme.dividerColor)),
-              ),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: '@ 提及好友或 UP 主',
-                    icon: const Icon(
-                      Icons.alternate_email_rounded,
-                      size: 19,
-                      color: BiliTheme.biliBlue,
-                    ),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    onPressed: _triggerAtButton,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: SizedBox(
-                      height: 36,
-                      child: TextField(
-                        controller: _commentInput,
-                        onSubmitted: (_) => _onPostComment(),
-                        decoration: const InputDecoration(
-                          hintText: '发一条友善的评论（输入 @ 可提及他人）...',
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  BiliPressScale(
-                    onTap: _onPostComment,
-                    child: FilledButton(
-                      onPressed: _onPostComment,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(56, 36),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      child: const Text('发布'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+// =============================================================================
+// SUB-WIDGETS: Borderless Toolbar Action, Blue Send Cap, Related Card, DM Row
+// =============================================================================
 
-        // Emil Origin-Aware @ Mention Autocomplete Popover
-        Positioned(
-          left: 12,
-          right: 12,
-          bottom: 58,
-          child: BiliOriginPopover(
-            visible: _showAtPicker && _atCandidates.isNotEmpty,
-            origin: Alignment.bottomLeft,
-            child: Material(
-              elevation: 8,
-              borderRadius: BorderRadius.circular(10),
-              color: theme.colorScheme.surface,
-              child: Container(
-                constraints: const BoxConstraints(maxHeight: 240),
+class _BorderlessActionButton extends StatefulWidget {
+  final String label;
+  final bool active;
+  final Color? activeColor;
+  final String? tooltip;
+  final Widget Function(Color color) iconBuilder;
+  final VoidCallback onTap;
+
+  const _BorderlessActionButton({
+    required this.label,
+    required this.iconBuilder,
+    required this.onTap,
+    this.active = false,
+    this.activeColor,
+    this.tooltip,
+  });
+
+  @override
+  State<_BorderlessActionButton> createState() =>
+      _BorderlessActionButtonState();
+}
+
+class _BorderlessActionButtonState extends State<_BorderlessActionButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final hoverBlue = theme.brightness == Brightness.dark
+        ? const Color(0xFF3CC4FF)
+        : BiliTheme.biliBlue;
+    final activeCol = widget.activeColor ?? theme.colorScheme.primary;
+    final color = widget.active
+        ? activeCol
+        : (_hovered ? hoverBlue : theme.colorScheme.onSurfaceVariant);
+
+    Widget btn = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: BiliPressScale(
+        semanticLabel: widget.tooltip ?? widget.label,
+        onTap: widget.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedContainer(
+                duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+                curve: BiliMotion.easeOut,
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: theme.dividerColor),
+                  shape: BoxShape.circle,
+                  color: widget.active
+                      ? activeCol.withValues(alpha: 0.10)
+                      : (_hovered
+                          ? hoverBlue.withValues(alpha: 0.09)
+                          : Colors.transparent),
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                alignment: Alignment.center,
+                child: widget.iconBuilder(color),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                  color: color,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
+      btn = Tooltip(
+        message: widget.tooltip!,
+        excludeFromSemantics: true,
+        child: btn,
+      );
+    }
+    return btn;
+  }
+}
+
+class _BlueSendCapButton extends StatefulWidget {
+  final bool loading;
+  final VoidCallback onTap;
+
+  const _BlueSendCapButton({required this.loading, required this.onTap});
+
+  @override
+  State<_BlueSendCapButton> createState() => _BlueSendCapButtonState();
+}
+
+class _BlueSendCapButtonState extends State<_BlueSendCapButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: widget.loading
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.loading ? null : widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOut,
+          width: 62,
+          height: 34,
+          color: widget.loading
+              ? BiliTheme.biliBlue.withValues(alpha: 0.6)
+              : (_hovered ? BiliTheme.biliBlueHover : BiliTheme.biliBlue),
+          alignment: Alignment.center,
+          child: Text(
+            widget.loading ? '...' : '发送',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RelatedVideoCard extends StatefulWidget {
+  final VideoItem item;
+  final VoidCallback onTap;
+
+  const _RelatedVideoCard({required this.item, required this.onTap});
+
+  @override
+  State<_RelatedVideoCard> createState() => _RelatedVideoCardState();
+}
+
+class _RelatedVideoCardState extends State<_RelatedVideoCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final reduce = BiliMotion.reduceMotion(context);
+    final rel = widget.item;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                width: 140,
+                height: 80,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                      child: Row(
-                        children: [
-                          Text(
-                            _atQuery.isEmpty
-                                ? '选择要 @ 的人'
-                                : '搜索 "@$_atQuery"',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: theme.colorScheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          GestureDetector(
-                            onTap: () => setState(() => _showAtPicker = false),
-                            child: const Icon(Icons.close, size: 15),
-                          ),
-                        ],
+                    AnimatedScale(
+                      scale: (_hovered && !reduce) ? 1.04 : 1.0,
+                      duration: BiliMotion.resolveDuration(
+                        context,
+                        BiliMotion.hover,
+                      ),
+                      curve: BiliMotion.easeOut,
+                      child: BiliImage(
+                        url: rel.cover,
+                        width: 140,
+                        height: 80,
+                        thumbType: BiliThumbType.smallThumb,
                       ),
                     ),
-                    const Divider(height: 1),
-                    Flexible(
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: _atCandidates.length,
-                        itemBuilder: (context, i) {
-                          final u = _atCandidates[i];
-                          return ListTile(
-                            dense: true,
-                            leading: BiliAvatar(url: u.face, radius: 14),
-                            title: Text(
-                              u.uname,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            subtitle: u.sign.isNotEmpty
-                                ? Text(
-                                    u.sign,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11),
-                                  )
-                                : null,
-                            onTap: () => _insertMention(u),
-                          );
-                        },
+                    Positioned(
+                      right: 4,
+                      bottom: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.62),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                        child: Text(
+                          FormatUtils.formatDuration(rel.duration),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    FormatUtils.safeText(rel.title, rel.bvid),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      height: 1.32,
+                      color: _hovered
+                          ? BiliTheme.biliBlue
+                          : theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    FormatUtils.safeText(rel.ownerName, '未知 UP 主'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: muted),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      BiliPlayCountIcon(color: muted, size: 12.5),
+                      const SizedBox(width: 3),
+                      Text(
+                        FormatUtils.formatCount(rel.viewCount),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      BiliDanmakuCountIcon(color: muted, size: 12.5),
+                      const SizedBox(width: 3),
+                      Text(
+                        FormatUtils.formatCount(rel.danmakuCount),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-      ],
-    );
-  }
-
-  Future<void> _showSubRepliesDialog(CommentItem root, int videoOwnerMid) async {
-    await showDialog(
-      context: context,
-      builder: (_) =>
-          _SubRepliesDialog(root: root, videoOwnerMid: videoOwnerMid),
+      ),
     );
   }
 }
 
-class _CommentTile extends StatelessWidget {
-  final CommentItem item;
-  final bool isVideoUp;
-  final VoidCallback onUpTap;
+class _DanmakuListRow extends StatefulWidget {
+  final DanmakuItem item;
+  final bool liked;
+  final VoidCallback onSeek;
   final VoidCallback onLike;
-  final VoidCallback onOpenReplies;
+  final VoidCallback onCopy;
+  final VoidCallback onBlock;
 
-  const _CommentTile({
+  const _DanmakuListRow({
     required this.item,
-    this.isVideoUp = false,
-    required this.onUpTap,
+    required this.liked,
+    required this.onSeek,
     required this.onLike,
-    required this.onOpenReplies,
+    required this.onCopy,
+    required this.onBlock,
   });
 
-  List<InlineSpan> _buildMentionSpans(String text, TextStyle base) {
-    final regex = RegExp(r'(@[^\s@:：,，。!！?？]+)');
-    final spans = <InlineSpan>[];
-    int lastEnd = 0;
-    for (final m in regex.allMatches(text)) {
-      if (m.start > lastEnd) {
-        spans.add(TextSpan(text: text.substring(lastEnd, m.start), style: base));
-      }
-      spans.add(
-        TextSpan(
-          text: m.group(0),
-          style: base.copyWith(
-            color: BiliTheme.biliBlue,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-      );
-      lastEnd = m.end;
-    }
-    if (lastEnd < text.length) {
-      spans.add(TextSpan(text: text.substring(lastEnd), style: base));
-    }
-    return spans;
+  @override
+  State<_DanmakuListRow> createState() => _DanmakuListRowState();
+}
+
+class _DanmakuListRowState extends State<_DanmakuListRow> {
+  bool _hovered = false;
+
+  String _formatCtime(int unixSec) {
+    if (unixSec <= 0) return '--';
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSec * 1000);
+    final mm = dt.month.toString().padLeft(2, '0');
+    final dd = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mi = dt.minute.toString().padLeft(2, '0');
+    return '$mm-$dd $hh:$mi';
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final msgStyle = TextStyle(
-      fontSize: 13.5,
-      height: 1.45,
-      color: theme.colorScheme.onSurface,
-    );
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final item = widget.item;
+    final rgb = item.color & 0xFFFFFF;
+    final isColored = rgb != 0xFFFFFF && rgb != 0;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        BiliAvatar(url: item.avatar, radius: 17, onTap: onUpTap),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onSeek,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          color: _hovered
+              ? (isDark
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : BiliTheme.lightBg)
+              : Colors.transparent,
+          child: Row(
             children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: GestureDetector(
-                      onTap: onUpTap,
-                      child: Text(
-                        item.uname,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: item.isVip
-                              ? BiliTheme.biliPink
-                              : theme.colorScheme.onSurface,
-                        ),
-                      ),
-                    ),
+              SizedBox(
+                width: 54,
+                child: Text(
+                  FormatUtils.formatDuration(item.timeSec.floor()),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _hovered ? BiliTheme.biliBlue : muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                  const SizedBox(width: 5),
-                  BiliLevelBadge(level: item.level),
-                  if (isVideoUp) ...[
-                    const SizedBox(width: 5),
-                    const BiliUpTag(filled: true),
-                  ],
-                  if (item.upLiked) ...[
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: BiliTheme.biliPink.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                      child: const Text(
-                        'UP主觉得很赞',
-                        style: TextStyle(fontSize: 10, color: BiliTheme.biliPink),
-                      ),
-                    ),
-                  ],
-                ],
+                ),
               ),
-              const SizedBox(height: 5),
-              SelectableText.rich(
-                TextSpan(children: _buildMentionSpans(item.message, msgStyle)),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Text(
-                    FormatUtils.formatTimestamp(item.ctime),
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  if (item.location.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      item.location,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                  const Spacer(),
-                  BiliPressScale(
-                    onTap: onLike,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            item.liked
-                                ? Icons.thumb_up_rounded
-                                : Icons.thumb_up_outlined,
-                            size: 14,
-                            color: item.liked
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            FormatUtils.formatCount(item.likeCount),
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                              color: item.liked
-                                  ? theme.colorScheme.primary
-                                  : theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (item.previewReplies.isNotEmpty || item.replyCount > 0) ...[
-                const SizedBox(height: 6),
+              if (isColored) ...[
                 Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(8),
+                  width: 6,
+                  height: 6,
+                  margin: const EdgeInsets.only(right: 5),
                   decoration: BoxDecoration(
-                    color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final sub in item.previewReplies.take(2))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: RichText(
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            text: TextSpan(
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: theme.colorScheme.onSurface,
-                              ),
-                              children: [
-                                TextSpan(
-                                  text: '${sub.uname}：',
-                                  style: const TextStyle(
-                                    color: BiliTheme.biliBlue,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                ..._buildMentionSpans(
-                                  sub.message,
-                                  TextStyle(
-                                    fontSize: 12.5,
-                                    color: theme.colorScheme.onSurface,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      if (item.replyCount > 0)
-                        GestureDetector(
-                          onTap: onOpenReplies,
-                          child: Text(
-                            '共 ${item.replyCount} 条回复 >',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: BiliTheme.biliBlue,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                    ],
+                    color: Color(0xFF000000 | rgb),
+                    shape: BoxShape.circle,
                   ),
                 ),
               ],
+              Expanded(
+                child: Tooltip(
+                  message: item.text,
+                  waitDuration: const Duration(milliseconds: 500),
+                  child: Text(
+                    item.text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: item.isSelf
+                          ? BiliTheme.biliPink
+                          : theme.colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (_hovered)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Tooltip(
+                      message: '点赞弹幕',
+                      child: InkWell(
+                        onTap: widget.onLike,
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              BiliLikeVectorIcon(
+                                active: widget.liked,
+                                color: widget.liked
+                                    ? BiliTheme.biliPink
+                                    : muted,
+                                size: 13,
+                              ),
+                              if (item.likeCount > 0) ...[
+                                const SizedBox(width: 2),
+                                Text(
+                                  FormatUtils.formatCount(item.likeCount),
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: widget.liked
+                                        ? BiliTheme.biliPink
+                                        : muted,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: '复制弹幕',
+                      child: InkWell(
+                        onTap: widget.onCopy,
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.copy_rounded,
+                            size: 13,
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: '屏蔽该发送者',
+                      child: InkWell(
+                        onTap: widget.onBlock,
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.block_rounded,
+                            size: 13,
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                SizedBox(
+                  width: 84,
+                  child: Text(
+                    _formatCtime(item.ctime),
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: muted,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
             ],
           ),
-        ),
-      ],
-    );
-  }
-}
-
-class _SubRepliesDialog extends StatefulWidget {
-  final CommentItem root;
-  final int videoOwnerMid;
-
-  const _SubRepliesDialog({required this.root, required this.videoOwnerMid});
-
-  @override
-  State<_SubRepliesDialog> createState() => _SubRepliesDialogState();
-}
-
-class _SubRepliesDialogState extends State<_SubRepliesDialog> {
-  final List<CommentItem> _items = [];
-  bool _loading = true;
-  int _page = 1;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    setState(() => _loading = true);
-    try {
-      final list = await VideoApi.fetchSubReplies(
-        oid: widget.root.oid,
-        rootRpid: widget.root.rpid,
-        page: _page,
-      );
-      if (mounted) {
-        setState(() {
-          _items.addAll(list);
-          _page++;
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: SizedBox(
-        width: 520,
-        height: 560,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
-              child: Row(
-                children: [
-                  Text(
-                    '评论详情 (${widget.root.replyCount} 条回复)',
-                    style: const TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 19),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  _CommentTile(
-                    item: widget.root,
-                    isVideoUp: widget.videoOwnerMid > 0 &&
-                        widget.root.mid == widget.videoOwnerMid,
-                    onUpTap: () => AppNavigator.openSpace(
-                      context,
-                      widget.root.mid,
-                      uname: widget.root.uname,
-                    ),
-                    onLike: () {},
-                    onOpenReplies: () {},
-                  ),
-                  const Divider(height: 24),
-                  for (final sub in _items) ...[
-                    _CommentTile(
-                      item: sub,
-                      isVideoUp: widget.videoOwnerMid > 0 &&
-                          sub.mid == widget.videoOwnerMid,
-                      onUpTap: () => AppNavigator.openSpace(
-                        context,
-                        sub.mid,
-                        uname: sub.uname,
-                      ),
-                      onLike: () {},
-                      onOpenReplies: () {},
-                    ),
-                    const Divider(height: 16),
-                  ],
-                  if (_loading)
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(12),
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  else
-                    Center(
-                      child: TextButton(
-                        onPressed: _load,
-                        child: const Text('加载更多回复'),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
         ),
       ),
     );

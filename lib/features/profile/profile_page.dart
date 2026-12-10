@@ -9,6 +9,8 @@ import '../../core/utils/format_utils.dart';
 import '../../models/user_models.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_badges.dart';
+import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
 import '../auth/qr_login_dialog.dart';
 import 'skin_center_dialog.dart';
@@ -39,10 +41,10 @@ class _ProfilePageState extends State<ProfilePage>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return ListenableBuilder(
-      listenable: AppState.instance,
-      builder: (context, _) {
-        final user = AppState.instance.currentUser;
+    return ValueListenableBuilder<BiliUser?>(
+      valueListenable: AppState.instance.authNotifier,
+      builder: (context, user, _) {
+        final mid = user?.mid ?? 0;
         return Column(
           children: [
             // User Header Card
@@ -52,13 +54,19 @@ class _ProfilePageState extends State<ProfilePage>
               child: user == null
                   ? Row(
                       children: [
-                        CircleAvatar(
-                          radius: 28,
-                          backgroundColor:
-                              BiliTheme.biliPink.withValues(alpha: 0.14),
-                          child: const Icon(
-                            Icons.person_outline,
-                            size: 30,
+                        Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: BiliTheme.biliPink.withValues(alpha: 0.12),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: BiliTheme.biliPink.withValues(alpha: 0.25),
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: const BiliTvMark(
+                            size: 27,
                             color: BiliTheme.biliPink,
                           ),
                         ),
@@ -69,6 +77,8 @@ class _ProfilePageState extends State<ProfilePage>
                             children: [
                               Text(
                                 '未登录哔哩哔哩账号',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 17,
                                   fontWeight: FontWeight.w700,
@@ -77,11 +87,14 @@ class _ProfilePageState extends State<ProfilePage>
                               SizedBox(height: 3),
                               Text(
                                 '扫码登录后即可同步观看历史、收藏夹、稍后再看、关注与大会员画质',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 12.5),
                               ),
                             ],
                           ),
                         ),
+                        const SizedBox(width: 12),
                         FilledButton.icon(
                           onPressed: () => QrLoginDialog.show(context),
                           icon: const Icon(Icons.qr_code_scanner, size: 18),
@@ -90,6 +103,7 @@ class _ProfilePageState extends State<ProfilePage>
                       ],
                     )
                   : Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         BiliAvatar(
                           url: user.face,
@@ -107,14 +121,21 @@ class _ProfilePageState extends State<ProfilePage>
                             children: [
                               Row(
                                 children: [
-                                  Text(
-                                    user.uname,
-                                    style: TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                      color: user.isVip
-                                          ? BiliTheme.biliPink
-                                          : null,
+                                  Flexible(
+                                    child: Text(
+                                      FormatUtils.safeText(
+                                        user.uname,
+                                        '用户 ${user.mid}',
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w700,
+                                        color: user.isVip
+                                            ? BiliTheme.biliPink
+                                            : null,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 8),
@@ -127,12 +148,16 @@ class _ProfilePageState extends State<ProfilePage>
                               ),
                               const SizedBox(height: 6),
                               Wrap(
-                                spacing: 18,
+                                spacing: 16,
+                                runSpacing: 4,
                                 children: [
                                   Text(
-                                    '硬币 ${user.money.toStringAsFixed(0)}',
+                                    '硬币 ${FormatUtils.formatCoinBalance(user.money)}',
                                     style: TextStyle(
                                       fontSize: 12.5,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
@@ -140,6 +165,9 @@ class _ProfilePageState extends State<ProfilePage>
                                     '关注 ${FormatUtils.formatCount(user.following)}',
                                     style: TextStyle(
                                       fontSize: 12.5,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
@@ -147,6 +175,9 @@ class _ProfilePageState extends State<ProfilePage>
                                     '粉丝 ${FormatUtils.formatCount(user.follower)}',
                                     style: TextStyle(
                                       fontSize: 12.5,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
@@ -154,6 +185,9 @@ class _ProfilePageState extends State<ProfilePage>
                                     '动态 ${FormatUtils.formatCount(user.dynamicCount)}',
                                     style: TextStyle(
                                       fontSize: 12.5,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
@@ -162,27 +196,39 @@ class _ProfilePageState extends State<ProfilePage>
                             ],
                           ),
                         ),
-                        OutlinedButton.icon(
-                          onPressed: () => SkinCenterDialog.show(context),
-                          icon: const Icon(Icons.checkroom_outlined, size: 16),
-                          label: const Text('个性皮肤'),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton(
-                          onPressed: () => AppNavigator.openSpace(
-                            context,
-                            user.mid,
-                            uname: user.uname,
+                        const SizedBox(width: 12),
+                        Flexible(
+                          flex: 0,
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.end,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: () => SkinCenterDialog.show(context),
+                                icon: BiliHangerIcon(
+                                  color: theme.colorScheme.onSurface,
+                                  size: 17,
+                                ),
+                                label: const Text('个性皮肤'),
+                              ),
+                              OutlinedButton(
+                                onPressed: () => AppNavigator.openSpace(
+                                  context,
+                                  user.mid,
+                                  uname: user.uname,
+                                ),
+                                child: const Text('个人空间'),
+                              ),
+                              TextButton.icon(
+                                onPressed: () async {
+                                  await AppState.instance.logout();
+                                },
+                                icon: const Icon(Icons.logout, size: 17),
+                                label: const Text('退出登录'),
+                              ),
+                            ],
                           ),
-                          child: const Text('个人空间'),
-                        ),
-                        const SizedBox(width: 8),
-                        TextButton.icon(
-                          onPressed: () async {
-                            await AppState.instance.logout();
-                          },
-                          icon: const Icon(Icons.logout, size: 17),
-                          label: const Text('退出登录'),
                         ),
                       ],
                     ),
@@ -208,12 +254,12 @@ class _ProfilePageState extends State<ProfilePage>
             Expanded(
               child: TabBarView(
                 controller: _tabController,
-                children: const [
-                  _HistoryTab(),
-                  _WatchLaterTab(),
-                  _FavoritesTab(),
-                  _FollowingsTab(),
-                  _SettingsTab(),
+                children: [
+                  _HistoryTab(key: ValueKey('history_$mid')),
+                  _WatchLaterTab(key: ValueKey('watch_later_$mid')),
+                  _FavoritesTab(key: ValueKey('favorites_$mid')),
+                  _FollowingsTab(key: ValueKey('followings_$mid')),
+                  const _SettingsTab(),
                 ],
               ),
             ),
@@ -231,25 +277,34 @@ class _LoginRequiredHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('请先登录查看$label', style: const TextStyle(fontSize: 15)),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: () => QrLoginDialog.show(context),
-            icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('扫码登录'),
-          ),
-        ],
-      ),
+    return BiliEmptyStateIllustration(
+      type: BiliEmptyIllustrationType.loginRequired,
+      message: '请先登录查看$label',
+      actionLabel: '扫码登录',
+      onAction: () => QrLoginDialog.show(context),
+    );
+  }
+}
+
+class _TabErrorView extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+
+  const _TabErrorView({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return BiliEmptyStateIllustration(
+      type: BiliEmptyIllustrationType.networkError,
+      message: '加载失败：$message',
+      actionLabel: '重试',
+      onAction: onRetry,
     );
   }
 }
 
 class _HistoryTab extends StatefulWidget {
-  const _HistoryTab();
+  const _HistoryTab({super.key});
 
   @override
   State<_HistoryTab> createState() => _HistoryTabState();
@@ -257,11 +312,15 @@ class _HistoryTab extends StatefulWidget {
 
 class _HistoryTabState extends State<_HistoryTab>
     with AutomaticKeepAliveClientMixin {
+  final ScrollController _scrollController = ScrollController();
   final List<VideoItem> _items = [];
+  int _lastMid = 0;
   int _max = 0;
   int _viewAt = 0;
   bool _hasMore = true;
   bool _loading = false;
+  bool _loadingMore = false;
+  String? _error;
 
   @override
   bool get wantKeepAlive => true;
@@ -269,43 +328,71 @@ class _HistoryTabState extends State<_HistoryTab>
   @override
   void initState() {
     super.initState();
+    _lastMid = AppState.instance.currentMid;
     if (AppState.instance.isLoggedIn) _load(reset: true);
-    AppState.instance.addListener(_onAuth);
+    AppState.instance.authNotifier.addListener(_onAuth);
   }
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAuth);
+    AppState.instance.authNotifier.removeListener(_onAuth);
+    _scrollController.dispose();
     super.dispose();
   }
 
   void _onAuth() {
-    if (AppState.instance.isLoggedIn && _items.isEmpty) _load(reset: true);
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    setState(() {
+      _items.clear();
+      _max = 0;
+      _viewAt = 0;
+      _hasMore = true;
+      _loading = false;
+      _loadingMore = false;
+      _error = null;
+    });
+    if (nextMid > 0) _load(reset: true);
   }
 
   Future<void> _load({bool reset = false}) async {
-    if (!AppState.instance.isLoggedIn || _loading) return;
+    if (!AppState.instance.isLoggedIn) return;
+    if (reset && _loading) return;
+    if (!reset && (_loading || _loadingMore || !_hasMore)) return;
+
+    final midAtCall = AppState.instance.currentMid;
     setState(() {
-      _loading = true;
       if (reset) {
+        _loading = true;
+        _loadingMore = false;
+        _error = null;
         _items.clear();
         _max = 0;
         _viewAt = 0;
         _hasMore = true;
+      } else {
+        _loadingMore = true;
       }
     });
     try {
       final res = await UserApi.fetchHistory(max: _max, viewAt: _viewAt);
-      if (!mounted) return;
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
       setState(() {
         _items.addAll(res.items);
         _max = res.max;
         _viewAt = res.viewAt;
         _hasMore = res.hasMore;
         _loading = false;
+        _loadingMore = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+    } catch (e) {
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        if (reset) _error = FormatUtils.friendlyError(e);
+      });
     }
   }
 
@@ -316,72 +403,108 @@ class _HistoryTabState extends State<_HistoryTab>
       return const _LoginRequiredHint(label: '观看历史');
     }
     if (_items.isEmpty && _loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const BiliVideoSkeletonGrid(
+        itemCount: 12,
+        padding: EdgeInsets.all(16),
+      );
     }
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
-        return CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.all(16),
-              sliver: SliverGrid(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) {
-                    final v = _items[index];
-                    return VideoCard(
-                      video: v,
-                      showProgress: true,
-                      onTap: () => AppNavigator.openVideo(
-                        context,
-                        bvid: v.bvid,
-                        aid: v.aid,
-                        cid: v.cid,
-                        title: v.title,
-                        cover: v.cover,
+    if (_error != null && _items.isEmpty) {
+      return _TabErrorView(
+        message: _error!,
+        onRetry: () => _load(reset: true),
+      );
+    }
+    if (_items.isEmpty) {
+      return const BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '暂无观看历史',
+      );
+    }
+
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+
+    return Stack(
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
+            return Scrollbar(
+              controller: _scrollController,
+              child: CustomScrollView(
+                controller: _scrollController,
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.all(16),
+                    sliver: SliverGrid(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          final v = _items[index];
+                          return VideoCard(
+                            video: v,
+                            showProgress: true,
+                            onTap: () => AppNavigator.openVideo(
+                              context,
+                              bvid: v.bvid,
+                              aid: v.aid,
+                              cid: v.cid,
+                              title: v.title,
+                              cover: v.cover,
+                            ),
+                            onUpTap: () => AppNavigator.openSpace(
+                              context,
+                              v.ownerMid,
+                              uname: v.ownerName,
+                            ),
+                          );
+                        },
+                        childCount: _items.length,
                       ),
-                      onUpTap: () => AppNavigator.openSpace(
-                        context,
-                        v.ownerMid,
-                        uname: v.ownerName,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 18,
+                        crossAxisSpacing: 16,
+                        childAspectRatio: calcVideoCardAspectRatio(
+                          constraints.maxWidth,
+                          cols,
+                          horizontalPadding: 32.0,
+                          textScale: textScale,
+                        ),
                       ),
-                    );
-                  },
-                  childCount: _items.length,
-                ),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: cols,
-                  mainAxisSpacing: 18,
-                  crossAxisSpacing: 16,
-                  childAspectRatio: calcVideoCardAspectRatio(
-                    constraints.maxWidth,
-                    cols,
-                  ),
-                ),
-              ),
-            ),
-            if (_hasMore)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 24),
-                  child: Center(
-                    child: TextButton.icon(
-                      onPressed: () => _load(),
-                      icon: const Icon(Icons.expand_more),
-                      label: const Text('加载更早历史'),
                     ),
                   ),
-                ),
+                  if (_hasMore)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 24),
+                        child: Center(
+                          child: _loadingMore
+                              ? const BiliTvLoadingIndicator(size: 26)
+                              : TextButton.icon(
+                                  onPressed: () => _load(),
+                                  icon: const Icon(Icons.expand_more),
+                                  label: const Text('加载更早历史'),
+                                ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
-          ],
-        );
-      },
+            );
+          },
+        ),
+        Positioned(
+          right: 20,
+          bottom: 20,
+          child: BiliBackToTopButton(controller: _scrollController),
+        ),
+      ],
     );
   }
 }
 
 class _WatchLaterTab extends StatefulWidget {
-  const _WatchLaterTab();
+  const _WatchLaterTab({super.key});
 
   @override
   State<_WatchLaterTab> createState() => _WatchLaterTabState();
@@ -389,8 +512,11 @@ class _WatchLaterTab extends StatefulWidget {
 
 class _WatchLaterTabState extends State<_WatchLaterTab>
     with AutomaticKeepAliveClientMixin {
+  final ScrollController _scrollController = ScrollController();
   List<VideoItem> _items = [];
+  int _lastMid = 0;
   bool _loading = false;
+  String? _error;
 
   @override
   bool get wantKeepAlive => true;
@@ -398,33 +524,50 @@ class _WatchLaterTabState extends State<_WatchLaterTab>
   @override
   void initState() {
     super.initState();
+    _lastMid = AppState.instance.currentMid;
     if (AppState.instance.isLoggedIn) _load();
-    AppState.instance.addListener(_onAuth);
+    AppState.instance.authNotifier.addListener(_onAuth);
   }
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAuth);
+    AppState.instance.authNotifier.removeListener(_onAuth);
+    _scrollController.dispose();
     super.dispose();
   }
 
   void _onAuth() {
-    if (AppState.instance.isLoggedIn && _items.isEmpty) _load();
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    setState(() {
+      _items = [];
+      _loading = false;
+      _error = null;
+    });
+    if (nextMid > 0) _load();
   }
 
   Future<void> _load() async {
     if (!AppState.instance.isLoggedIn) return;
-    setState(() => _loading = true);
+    final midAtCall = AppState.instance.currentMid;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final list = await UserApi.fetchWatchLater();
-      if (mounted) {
-        setState(() {
-          _items = list;
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _items = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _loading = false;
+        _error = FormatUtils.friendlyError(e);
+      });
     }
   }
 
@@ -434,51 +577,83 @@ class _WatchLaterTabState extends State<_WatchLaterTab>
     if (!AppState.instance.isLoggedIn) {
       return const _LoginRequiredHint(label: '稍后再看');
     }
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_items.isEmpty) return const Center(child: Text('稍后再看列表为空'));
+    if (_loading) {
+      return const BiliVideoSkeletonGrid(
+        itemCount: 12,
+        padding: EdgeInsets.all(16),
+      );
+    }
+    if (_error != null && _items.isEmpty) {
+      return _TabErrorView(message: _error!, onRetry: _load);
+    }
+    if (_items.isEmpty) {
+      return const BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '稍后再看列表为空',
+        subtitle: '在视频卡片右上角点击「稍后再看」即可添加',
+      );
+    }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
-        return GridView.builder(
-          padding: const EdgeInsets.all(16),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: cols,
-            mainAxisSpacing: 18,
-            crossAxisSpacing: 16,
-            childAspectRatio: calcVideoCardAspectRatio(
-              constraints.maxWidth,
-              cols,
-            ),
-          ),
-          itemCount: _items.length,
-          itemBuilder: (context, index) {
-            final v = _items[index];
-            return VideoCard(
-              video: v,
-              onTap: () => AppNavigator.openVideo(
-                context,
-                bvid: v.bvid,
-                aid: v.aid,
-                cid: v.cid,
-                title: v.title,
-                cover: v.cover,
-              ),
-              onUpTap: () => AppNavigator.openSpace(
-                context,
-                v.ownerMid,
-                uname: v.ownerName,
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+
+    return Stack(
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
+            return Scrollbar(
+              controller: _scrollController,
+              child: GridView.builder(
+                controller: _scrollController,
+                padding: const EdgeInsets.all(16),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
+                  mainAxisSpacing: 18,
+                  crossAxisSpacing: 16,
+                  childAspectRatio: calcVideoCardAspectRatio(
+                    constraints.maxWidth,
+                    cols,
+                    horizontalPadding: 32.0,
+                    textScale: textScale,
+                  ),
+                ),
+                itemCount: _items.length,
+                itemBuilder: (context, index) {
+                  final v = _items[index];
+                  return VideoCard(
+                    video: v,
+                    onTap: () => AppNavigator.openVideo(
+                      context,
+                      bvid: v.bvid,
+                      aid: v.aid,
+                      cid: v.cid,
+                      title: v.title,
+                      cover: v.cover,
+                    ),
+                    onUpTap: () => AppNavigator.openSpace(
+                      context,
+                      v.ownerMid,
+                      uname: v.ownerName,
+                    ),
+                  );
+                },
               ),
             );
           },
-        );
-      },
+        ),
+        Positioned(
+          right: 20,
+          bottom: 20,
+          child: BiliBackToTopButton(controller: _scrollController),
+        ),
+      ],
     );
   }
 }
 
 class _FavoritesTab extends StatefulWidget {
-  const _FavoritesTab();
+  const _FavoritesTab({super.key});
 
   @override
   State<_FavoritesTab> createState() => _FavoritesTabState();
@@ -486,10 +661,14 @@ class _FavoritesTab extends StatefulWidget {
 
 class _FavoritesTabState extends State<_FavoritesTab>
     with AutomaticKeepAliveClientMixin {
+  final ScrollController _folderScrollController = ScrollController();
+  final ScrollController _gridScrollController = ScrollController();
   List<FavFolder> _folders = [];
   int? _activeFolderId;
   List<VideoItem> _items = [];
+  int _lastMid = 0;
   bool _loading = false;
+  String? _error;
 
   @override
   bool get wantKeepAlive => true;
@@ -497,27 +676,44 @@ class _FavoritesTabState extends State<_FavoritesTab>
   @override
   void initState() {
     super.initState();
+    _lastMid = AppState.instance.currentMid;
     if (AppState.instance.isLoggedIn) _loadFolders();
-    AppState.instance.addListener(_onAuth);
+    AppState.instance.authNotifier.addListener(_onAuth);
   }
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAuth);
+    AppState.instance.authNotifier.removeListener(_onAuth);
+    _folderScrollController.dispose();
+    _gridScrollController.dispose();
     super.dispose();
   }
 
   void _onAuth() {
-    if (AppState.instance.isLoggedIn && _folders.isEmpty) _loadFolders();
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    setState(() {
+      _folders = [];
+      _activeFolderId = null;
+      _items = [];
+      _loading = false;
+      _error = null;
+    });
+    if (nextMid > 0) _loadFolders();
   }
 
   Future<void> _loadFolders() async {
     final user = AppState.instance.currentUser;
     if (user == null) return;
-    setState(() => _loading = true);
+    final midAtCall = user.mid;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final folders = await UserApi.fetchFavFolders(user.mid);
-      if (!mounted) return;
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
       setState(() {
         _folders = folders;
         _activeFolderId = folders.isNotEmpty ? folders.first.id : null;
@@ -527,23 +723,34 @@ class _FavoritesTabState extends State<_FavoritesTab>
       } else {
         setState(() => _loading = false);
       }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+    } catch (e) {
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _loading = false;
+        _error = FormatUtils.friendlyError(e);
+      });
     }
   }
 
   Future<void> _loadFolderItems(int mediaId) async {
-    setState(() => _loading = true);
+    final midAtCall = AppState.instance.currentMid;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final res = await UserApi.fetchFavFolderItems(mediaId: mediaId);
-      if (mounted) {
-        setState(() {
-          _items = res.items;
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _items = res.items;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _loading = false;
+        _error = FormatUtils.friendlyError(e);
+      });
     }
   }
 
@@ -554,12 +761,16 @@ class _FavoritesTabState extends State<_FavoritesTab>
       return const _LoginRequiredHint(label: '我的收藏');
     }
 
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+
     return Column(
       children: [
         if (_folders.isNotEmpty)
           SizedBox(
             height: 50,
             child: ListView.separated(
+              controller: _folderScrollController,
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               itemCount: _folders.length,
@@ -582,47 +793,83 @@ class _FavoritesTabState extends State<_FavoritesTab>
           ),
         Expanded(
           child: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : _items.isEmpty
-                  ? const Center(child: Text('该收藏夹暂无视频'))
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final cols =
-                            calcVideoGridCrossAxisCount(constraints.maxWidth);
-                        return GridView.builder(
-                          padding: const EdgeInsets.all(16),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: cols,
-                            mainAxisSpacing: 18,
-                            crossAxisSpacing: 16,
-                            childAspectRatio: calcVideoCardAspectRatio(
-                              constraints.maxWidth,
-                              cols,
-                            ),
-                          ),
-                          itemCount: _items.length,
-                          itemBuilder: (context, index) {
-                            final v = _items[index];
-                            return VideoCard(
-                              video: v,
-                              onTap: () => AppNavigator.openVideo(
-                                context,
-                                bvid: v.bvid,
-                                aid: v.aid,
-                                title: v.title,
-                                cover: v.cover,
-                              ),
-                              onUpTap: () => AppNavigator.openSpace(
-                                context,
-                                v.ownerMid,
-                                uname: v.ownerName,
-                              ),
-                            );
-                          },
-                        );
+              ? const BiliVideoSkeletonGrid(
+                  itemCount: 12,
+                  padding: EdgeInsets.all(16),
+                )
+              : _error != null && _items.isEmpty
+                  ? _TabErrorView(
+                      message: _error!,
+                      onRetry: () {
+                        if (_activeFolderId != null) {
+                          _loadFolderItems(_activeFolderId!);
+                        } else {
+                          _loadFolders();
+                        }
                       },
-                    ),
+                    )
+                  : _items.isEmpty
+                      ? const BiliEmptyStateIllustration(
+                          type: BiliEmptyIllustrationType.empty,
+                          message: '该收藏夹暂无视频',
+                        )
+                      : Stack(
+                          children: [
+                            LayoutBuilder(
+                              builder: (context, constraints) {
+                                final cols = calcVideoGridCrossAxisCount(
+                                  constraints.maxWidth,
+                                );
+                                return Scrollbar(
+                                  controller: _gridScrollController,
+                                  child: GridView.builder(
+                                    controller: _gridScrollController,
+                                    padding: const EdgeInsets.all(16),
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: cols,
+                                      mainAxisSpacing: 18,
+                                      crossAxisSpacing: 16,
+                                      childAspectRatio:
+                                          calcVideoCardAspectRatio(
+                                        constraints.maxWidth,
+                                        cols,
+                                        horizontalPadding: 32.0,
+                                        textScale: textScale,
+                                      ),
+                                    ),
+                                    itemCount: _items.length,
+                                    itemBuilder: (context, index) {
+                                      final v = _items[index];
+                                      return VideoCard(
+                                        video: v,
+                                        onTap: () => AppNavigator.openVideo(
+                                          context,
+                                          bvid: v.bvid,
+                                          aid: v.aid,
+                                          title: v.title,
+                                          cover: v.cover,
+                                        ),
+                                        onUpTap: () => AppNavigator.openSpace(
+                                          context,
+                                          v.ownerMid,
+                                          uname: v.ownerName,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                );
+                              },
+                            ),
+                            Positioned(
+                              right: 20,
+                              bottom: 20,
+                              child: BiliBackToTopButton(
+                                controller: _gridScrollController,
+                              ),
+                            ),
+                          ],
+                        ),
         ),
       ],
     );
@@ -630,7 +877,7 @@ class _FavoritesTabState extends State<_FavoritesTab>
 }
 
 class _FollowingsTab extends StatefulWidget {
-  const _FollowingsTab();
+  const _FollowingsTab({super.key});
 
   @override
   State<_FollowingsTab> createState() => _FollowingsTabState();
@@ -638,8 +885,11 @@ class _FollowingsTab extends StatefulWidget {
 
 class _FollowingsTabState extends State<_FollowingsTab>
     with AutomaticKeepAliveClientMixin {
+  final ScrollController _scrollController = ScrollController();
   List<BiliRelationUser> _users = [];
+  int _lastMid = 0;
   bool _loading = false;
+  String? _error;
 
   @override
   bool get wantKeepAlive => true;
@@ -647,34 +897,51 @@ class _FollowingsTabState extends State<_FollowingsTab>
   @override
   void initState() {
     super.initState();
+    _lastMid = AppState.instance.currentMid;
     if (AppState.instance.isLoggedIn) _load();
-    AppState.instance.addListener(_onAuth);
+    AppState.instance.authNotifier.addListener(_onAuth);
   }
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAuth);
+    AppState.instance.authNotifier.removeListener(_onAuth);
+    _scrollController.dispose();
     super.dispose();
   }
 
   void _onAuth() {
-    if (AppState.instance.isLoggedIn && _users.isEmpty) _load();
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    setState(() {
+      _users = [];
+      _loading = false;
+      _error = null;
+    });
+    if (nextMid > 0) _load();
   }
 
   Future<void> _load() async {
     final user = AppState.instance.currentUser;
     if (user == null) return;
-    setState(() => _loading = true);
+    final midAtCall = user.mid;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final list = await UserApi.fetchFollowings(mid: user.mid);
-      if (mounted) {
-        setState(() {
-          _users = list;
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _users = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      setState(() {
+        _loading = false;
+        _error = FormatUtils.friendlyError(e);
+      });
     }
   }
 
@@ -684,143 +951,198 @@ class _FollowingsTabState extends State<_FollowingsTab>
     if (!AppState.instance.isLoggedIn) {
       return const _LoginRequiredHint(label: '关注列表');
     }
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_users.isEmpty) return const Center(child: Text('暂无关注的 UP 主'));
+    if (_loading) {
+      return const BiliListSkeleton(
+        itemCount: 6,
+        padding: EdgeInsets.all(16),
+        avatarSize: 44,
+      );
+    }
+    if (_error != null && _users.isEmpty) {
+      return _TabErrorView(message: _error!, onRetry: _load);
+    }
+    if (_users.isEmpty) {
+      return const BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '暂无关注的 UP 主',
+      );
+    }
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: _users.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final u = _users[index];
-        return Card(
-          child: ListTile(
-            leading: BiliAvatar(url: u.face, radius: 22),
-            title: Text(u.uname, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text(
-              u.sign.isEmpty ? '这个人很懒，什么都没有写' : u.sign,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+    return Scrollbar(
+      controller: _scrollController,
+      child: ListView.separated(
+        controller: _scrollController,
+        padding: const EdgeInsets.all(16),
+        itemCount: _users.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemBuilder: (context, index) {
+          final u = _users[index];
+          return Card(
+            child: ListTile(
+              leading: BiliAvatar(url: u.face, radius: 22),
+              title: Text(
+                FormatUtils.safeText(u.uname, 'UP 主'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                FormatUtils.safeText(u.sign, '这个人很懒，什么都没有写'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () =>
+                  AppNavigator.openSpace(context, u.mid, uname: u.uname),
             ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => AppNavigator.openSpace(context, u.mid, uname: u.uname),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
 
-class _SettingsTab extends StatelessWidget {
+class _SettingsTab extends StatefulWidget {
   const _SettingsTab();
+
+  @override
+  State<_SettingsTab> createState() => _SettingsTabState();
+}
+
+class _SettingsTabState extends State<_SettingsTab> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: AppState.instance,
+      listenable: Listenable.merge([
+        AppState.instance.themeNotifier,
+        AppState.instance.danmakuNotifier,
+        AppState.instance,
+      ]),
       builder: (context, _) {
+        final theme = Theme.of(context);
         final state = AppState.instance;
         final dm = state.danmakuSettings;
 
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
-            child: ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                Card(
-                  child: Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.checkroom_outlined),
-                        title: const Text('主题皮肤与个性装扮'),
-                        subtitle: Text('当前皮肤：${state.skin.name}（${state.skin.subtitle}）'),
-                        trailing: FilledButton.tonal(
-                          onPressed: () => SkinCenterDialog.show(context),
-                          child: const Text('切换皮肤'),
-                        ),
-                      ),
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.format_size_rounded),
-                        title: const Text('界面字号缩放'),
-                        subtitle: const Text('调节全局标题与正文字号大小'),
-                        trailing: SegmentedButton<double>(
-                          segments: const [
-                            ButtonSegment(value: 0.94, label: Text('紧凑')),
-                            ButtonSegment(value: 1.0, label: Text('标准')),
-                            ButtonSegment(value: 1.08, label: Text('舒适')),
-                          ],
-                          selected: {
-                            state.fontScale < 0.97
-                                ? 0.94
-                                : (state.fontScale > 1.04 ? 1.08 : 1.0),
-                          },
-                          onSelectionChanged: (set) =>
-                              state.setFontScale(set.first),
-                        ),
-                      ),
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.high_quality_outlined),
-                        title: const Text('默认偏好画质'),
-                        subtitle: const Text('实际画质受当前登录账号权限及片源支持决定'),
-                        trailing: DropdownButton<int>(
-                          value: state.defaultQuality,
-                          underline: const SizedBox(),
-                          items: const [120, 116, 112, 80, 64, 32]
-                              .map(
-                                (qn) => DropdownMenuItem(
-                                  value: qn,
-                                  child: Text(
-                                    BiliConstants.qualityLabels[qn] ?? '$qn',
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) state.setDefaultQuality(v);
-                          },
-                        ),
-                      ),
-                      const Divider(height: 1),
-                      SwitchListTile(
-                        secondary: const Icon(Icons.subtitles_outlined),
-                        title: const Text('默认开启弹幕'),
-                        value: dm.enabled,
-                        onChanged: (v) => state.updateDanmakuSettings(
-                          dm.copyWith(enabled: v),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
+        return Scrollbar(
+          controller: _scrollController,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: ListView(
+                controller: _scrollController,
+                padding: const EdgeInsets.all(20),
+                children: [
+                  Card(
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '播放器快捷键说明',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
+                        ListTile(
+                          leading: BiliHangerIcon(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            size: 21,
+                          ),
+                          title: const Text('主题皮肤与个性装扮'),
+                          subtitle: Text(
+                            '当前皮肤：${state.skin.name}（${state.skin.subtitle}）',
+                          ),
+                          trailing: FilledButton.tonal(
+                            onPressed: () => SkinCenterDialog.show(context),
+                            child: const Text('切换皮肤'),
                           ),
                         ),
-                        const SizedBox(height: 10),
-                        const Text('• Space：播放 / 暂停'),
-                        const Text('• ← / →：快退 / 快进 5 秒'),
-                        const Text('• ↑ / ↓：调节音量 ±5%'),
-                        const Text('• F / 双击画面：进入或退出全屏，Esc 退出全屏'),
-                        const Text('• D：开关弹幕，M：静音切换'),
-                        const Text('• Ctrl + K：快速聚焦全局搜索'),
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.format_size_rounded),
+                          title: const Text('界面字号缩放'),
+                          subtitle: const Text('调节全局标题与正文字号大小'),
+                          trailing: SegmentedButton<double>(
+                            segments: const [
+                              ButtonSegment(value: 0.94, label: Text('紧凑')),
+                              ButtonSegment(value: 1.0, label: Text('标准')),
+                              ButtonSegment(value: 1.08, label: Text('舒适')),
+                            ],
+                            selected: {
+                              state.fontScale < 0.97
+                                  ? 0.94
+                                  : (state.fontScale > 1.04 ? 1.08 : 1.0),
+                            },
+                            onSelectionChanged: (set) =>
+                                state.setFontScale(set.first),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.high_quality_outlined),
+                          title: const Text('默认偏好画质'),
+                          subtitle: const Text('实际画质受当前登录账号权限及片源支持决定'),
+                          trailing: DropdownButton<int>(
+                            value: state.defaultQuality,
+                            underline: const SizedBox(),
+                            items: const [120, 116, 112, 80, 64, 32]
+                                .map(
+                                  (qn) => DropdownMenuItem(
+                                    value: qn,
+                                    child: Text(
+                                      BiliConstants.qualityLabels[qn] ?? '$qn',
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) state.setDefaultQuality(v);
+                            },
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: BiliDanmakuToggleIcon(
+                            enabled: dm.enabled,
+                            color: theme.colorScheme.onSurfaceVariant,
+                            size: 20,
+                          ),
+                          title: const Text('默认开启弹幕'),
+                          value: dm.enabled,
+                          onChanged: (v) => state.updateDanmakuSettings(
+                            dm.copyWith(enabled: v),
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 16),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '播放器快捷键说明',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          const Text('• Space：播放 / 暂停'),
+                          const Text('• ← / →：快退 / 快进 5 秒'),
+                          const Text('• ↑ / ↓：调节音量 ±5%'),
+                          const Text('• F / 双击画面：进入或退出全屏，Esc 退出全屏'),
+                          const Text('• D：开关弹幕，M：静音切换'),
+                          const Text('• Ctrl + K：快速聚焦全局搜索'),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );

@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:xml/xml.dart';
 import '../constants/bili_constants.dart';
@@ -190,7 +192,9 @@ class VideoApi {
         'cid': cid,
         'qn': qn,
         'fnval': 4048,
+        'fnver': 0,
         'fourk': 1,
+        'try_look': 1,
       },
     );
     final data = json['result'] is Map
@@ -208,13 +212,44 @@ class VideoApi {
         .map((e) => e.toString())
         .toList();
 
+    // Parse official support_formats metadata for accurate 登录 / 大会员 / 限免 badges
+    final formatMeta = <int, Map<String, dynamic>>{};
+    for (final sf in (data['support_formats'] as List? ?? const [])) {
+      if (sf is Map) {
+        final q = (sf['quality'] as num?)?.toInt() ?? 0;
+        if (q > 0) {
+          formatMeta[q] = Map<String, dynamic>.from(sf);
+        }
+      }
+    }
+
     final qualities = <VideoQualityOption>[];
     for (int i = 0; i < acceptQ.length; i++) {
       final q = acceptQ[i];
+      final meta = formatMeta[q];
       final desc = i < acceptDesc.length
           ? acceptDesc[i]
-          : (BiliConstants.qualityLabels[q] ?? '${q}P');
-      qualities.add(VideoQualityOption(qn: q, description: desc));
+          : (meta?['new_description']?.toString() ??
+              BiliConstants.qualityLabels[q] ??
+              '${q}P');
+      final needLogin = meta != null
+          ? (meta['need_login'] == true || q == 80 && formatMeta.isEmpty)
+          : q >= 80;
+      final needVip = meta != null
+          ? (meta['need_vip'] == true)
+          : (q >= 112 || q == 74);
+      final superText = meta?['superscript']?.toString() ?? '';
+      qualities.add(
+        VideoQualityOption(
+          qn: q,
+          description: desc,
+          needLogin: needLogin && !needVip,
+          needVip: needVip,
+          displayDesc: meta?['display_desc']?.toString() ?? '',
+          superscript: superText,
+          isFreeTrial: superText.contains('限免'),
+        ),
+      );
     }
 
     final dashVideos = <DashMediaStream>[];
@@ -271,9 +306,11 @@ class VideoApi {
     );
   }
 
-  /// Fetches live room stream URL (HLS or FLV).
-  static Future<({String streamUrl, String title, int online, String areaName})>
-      fetchLivePlayInfo(int roomId) async {
+  /// Fetches complete live room info, all quality tiers, and all CDN backup lines.
+  static Future<LivePlayInfo> fetchLivePlayDetail(
+    int roomId, {
+    int qn = 10000,
+  }) async {
     const liveHeaders = {
       'Referer': 'https://live.bilibili.com/',
       'Origin': 'https://live.bilibili.com',
@@ -281,6 +318,9 @@ class VideoApi {
     String title = '';
     int online = 0;
     String areaName = '';
+    int realRoomId = roomId;
+    int uid = 0;
+    int liveStatus = 1;
 
     try {
       final infoJson = await _client.getJson(
@@ -290,9 +330,12 @@ class VideoApi {
       );
       final infoData = infoJson['data'];
       if (infoData is Map) {
+        realRoomId = (infoData['room_id'] as num?)?.toInt() ?? roomId;
+        uid = (infoData['uid'] as num?)?.toInt() ?? 0;
         title = infoData['title']?.toString() ?? '';
         online = (infoData['online'] as num?)?.toInt() ?? 0;
         areaName = infoData['area_name']?.toString() ?? '';
+        liveStatus = (infoData['live_status'] as num?)?.toInt() ?? 1;
       }
     } catch (_) {}
 
@@ -300,20 +343,49 @@ class VideoApi {
       '${BiliConstants.liveApiBase}/xlive/web-room/v2/index/getRoomPlayInfo',
       headers: liveHeaders,
       params: {
-        'room_id': roomId,
+        'room_id': realRoomId,
         'protocol': '0,1',
         'format': '0,1,2',
         'codec': '0,1',
-        'qn': 10000,
+        'qn': qn,
         'platform': 'web',
         'ptype': 8,
       },
     );
 
-    String streamUrl = '';
-    final streams = playJson['data']?['playurl_info']?['playurl']?['stream'];
+    final playData = playJson['data'] is Map
+        ? Map<String, dynamic>.from(playJson['data'] as Map)
+        : const <String, dynamic>{};
+    if (uid <= 0) {
+      uid = (playData['uid'] as num?)?.toInt() ?? 0;
+    }
+    if (realRoomId <= 0) {
+      realRoomId = (playData['room_id'] as num?)?.toInt() ?? roomId;
+    }
+
+    final playurlInfo = playData['playurl_info'] is Map
+        ? playData['playurl_info'] as Map
+        : const {};
+    final playurl = playurlInfo['playurl'] is Map
+        ? playurlInfo['playurl'] as Map
+        : const {};
+
+    // Parse quality descriptions (g_qn_desc)
+    final qnDescMap = <int, String>{};
+    for (final item in (playurl['g_qn_desc'] as List? ?? const [])) {
+      if (item is Map) {
+        final q = (item['qn'] as num?)?.toInt() ?? 0;
+        final desc = item['desc']?.toString() ?? '';
+        if (q > 0 && desc.isNotEmpty) qnDescMap[q] = desc;
+      }
+    }
+
+    final urls = <String>[];
+    final acceptQns = <int>[];
+    int currentQn = qn;
+
+    final streams = playurl['stream'];
     if (streams is List) {
-      // Prefer http_hls (fmp4/ts) or http_stream (flv)
       for (final s in streams) {
         if (s is! Map) continue;
         final formats = s['format'] as List? ?? const [];
@@ -322,46 +394,261 @@ class VideoApi {
           final codecs = f['codec'] as List? ?? const [];
           for (final c in codecs) {
             if (c is! Map) continue;
+            if (acceptQns.isEmpty) {
+              currentQn = (c['current_qn'] as num?)?.toInt() ?? currentQn;
+              for (final aq in (c['accept_qn'] as List? ?? const [])) {
+                if (aq is num) acceptQns.add(aq.toInt());
+              }
+            }
             final baseUrl = c['base_url']?.toString() ?? '';
             final urlInfos = c['url_info'] as List? ?? const [];
-            if (baseUrl.isNotEmpty && urlInfos.isNotEmpty && urlInfos.first is Map) {
-              final host = urlInfos.first['host']?.toString() ?? '';
-              final extra = urlInfos.first['extra']?.toString() ?? '';
-              if (host.isNotEmpty) {
-                streamUrl = '$host$baseUrl$extra';
-                break;
+            for (final ui in urlInfos) {
+              if (ui is! Map) continue;
+              final host = ui['host']?.toString() ?? '';
+              final extra = ui['extra']?.toString() ?? '';
+              if (baseUrl.isNotEmpty && host.isNotEmpty) {
+                final full = '$host$baseUrl$extra';
+                if (!urls.contains(full)) urls.add(full);
               }
             }
           }
-          if (streamUrl.isNotEmpty) break;
         }
-        if (streamUrl.isNotEmpty) break;
       }
     }
 
-    if (streamUrl.isEmpty) {
+    if (urls.isEmpty) {
       try {
         final h5Json = await _client.getJson(
           '${BiliConstants.liveApiBase}/room/v1/Room/playUrl',
           headers: liveHeaders,
-          params: {'cid': roomId, 'platform': 'h5', 'quality': 4},
+          params: {'cid': realRoomId, 'platform': 'h5', 'quality': 4},
         );
         final durl = h5Json['data']?['durl'];
-        if (durl is List && durl.isNotEmpty && durl.first is Map) {
-          streamUrl = durl.first['url']?.toString() ?? '';
+        if (durl is List) {
+          for (final d in durl) {
+            if (d is Map) {
+              final u = d['url']?.toString() ?? '';
+              if (u.isNotEmpty && !urls.contains(u)) urls.add(u);
+            }
+          }
         }
       } catch (_) {}
     }
 
-    return (
-      streamUrl: streamUrl,
+    final qualities = acceptQns
+        .map(
+          (q) => LiveQualityOption(
+            qn: q,
+            description: qnDescMap[q] ??
+                switch (q) {
+                  10000 => '原画',
+                  400 => '蓝光',
+                  250 => '超清',
+                  150 => '高清',
+                  80 => '流畅',
+                  _ => '画质 $q',
+                },
+          ),
+        )
+        .toList();
+
+    return LivePlayInfo(
+      roomId: roomId,
+      realRoomId: realRoomId,
+      uid: uid,
+      streamUrl: urls.isNotEmpty ? urls.first : '',
+      backupUrls: urls.length > 1 ? urls.sublist(1) : const [],
+      currentQn: currentQn,
+      qualities: qualities,
       title: title,
       online: online,
       areaName: areaName,
+      liveStatus: liveStatus,
     );
   }
 
-  /// Fetches real Bilibili XML danmaku for a video CID, trying `/x/v1/dm/list.so` first then `comment.bilibili.com`.
+  /// Fetches live room WebSocket connection hosts & auth token (`getDanmuInfo`).
+  static Future<({String token, List<String> wsUrls})> fetchLiveDanmuInfo(
+    int realRoomId,
+  ) async {
+    const fallback = (
+      token: '',
+      wsUrls: ['wss://broadcastlv.chat.bilibili.com:443/sub'],
+    );
+    if (realRoomId <= 0) return fallback;
+    try {
+      final json = await _client.getJson(
+        '${BiliConstants.liveApiBase}/xlive/web-room/v1/index/getDanmuInfo',
+        signWbi: true,
+        headers: const {
+          'Referer': 'https://live.bilibili.com/',
+          'Origin': 'https://live.bilibili.com',
+        },
+        params: {'id': realRoomId, 'type': 0},
+      );
+      final data = json['data'];
+      if (data is! Map) return fallback;
+      final token = data['token']?.toString() ?? '';
+      final urls = <String>[];
+      for (final h in (data['host_list'] as List? ?? const [])) {
+        if (h is Map) {
+          final host = h['host']?.toString() ?? '';
+          final wssPort = (h['wss_port'] as num?)?.toInt() ?? 443;
+          if (host.isNotEmpty) {
+            urls.add('wss://$host:$wssPort/sub');
+          }
+        }
+      }
+      if (urls.isEmpty) {
+        urls.add('wss://broadcastlv.chat.bilibili.com:443/sub');
+      }
+      return (token: token, wsUrls: urls);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  /// Backward-compatible live room stream URL helper.
+  static Future<({String streamUrl, String title, int online, String areaName})>
+      fetchLivePlayInfo(int roomId) async {
+    final detail = await fetchLivePlayDetail(roomId);
+    return (
+      streamUrl: detail.streamUrl,
+      title: detail.title,
+      online: detail.online,
+      areaName: detail.areaName,
+    );
+  }
+
+  /// Fetches official Protobuf segmented danmaku (`/x/v2/dm/web/seg.so`) with REAL
+  /// 1..10 Smart Cloud Shield weights, `dmid`, `ctime`, `midHash`, and high-density coverage!
+  /// Falls back transparently to XML `list.so` when protobuf segments are unavailable.
+  static Future<List<DanmakuItem>> fetchDanmakuSegments({
+    required int aid,
+    required int cid,
+    int durationSec = 0,
+  }) async {
+    if (cid <= 0) return const [];
+    final segmentCount = durationSec > 0
+        ? ((durationSec / 360.0).ceil()).clamp(1, 8)
+        : 2;
+
+    try {
+      final rawSegments = await Future.wait(
+        List.generate(segmentCount, (i) async {
+          try {
+            final res = await _client.dio.get<List<int>>(
+              '${BiliConstants.apiBase}/x/v2/dm/web/seg.so',
+              queryParameters: {
+                'type': 1,
+                'oid': cid,
+                if (aid > 0) 'pid': aid,
+                'segment_index': i + 1,
+              },
+              options: Options(
+                responseType: ResponseType.bytes,
+                headers: {'Referer': BiliConstants.referer},
+                receiveTimeout: const Duration(seconds: 6),
+              ),
+            );
+            final data = res.data;
+            if (data != null && data.length > 4) return data;
+          } catch (_) {}
+          return const <int>[];
+        }),
+      );
+
+      final nonEmpty = rawSegments.where((b) => b.isNotEmpty).toList();
+      if (nonEmpty.isNotEmpty) {
+        final parsed = await Isolate.run(
+          () => _parseDanmakuProtoSegmentsIsolate(nonEmpty),
+        );
+        if (parsed.isNotEmpty) return parsed;
+      }
+    } catch (_) {}
+
+    return fetchDanmakuXml(cid);
+  }
+
+  /// Likes or unlikes an individual on-screen danmaku (`/x/v2/dm/thumbup/add`).
+  static Future<void> likeDanmaku({
+    required int cid,
+    required int dmid,
+    required bool like,
+  }) async {
+    if (cid <= 0 || dmid <= 0) return;
+    await _client.postForm(
+      '${BiliConstants.apiBase}/x/v2/dm/thumbup/add',
+      data: {
+        'oid': cid,
+        'dmid': dmid,
+        'op': like ? 1 : 2,
+        'platform': 'web_player',
+      },
+    );
+  }
+
+  static List<BiliEmotePackage>? _emoteCache;
+
+  /// Fetches real image-backed Bilibili comment sticker packages (小黄脸 / tv小电视 / 热词系列).
+  static Future<List<BiliEmotePackage>> fetchCommentEmotes() async {
+    if (_emoteCache != null && _emoteCache!.isNotEmpty) {
+      return _emoteCache!;
+    }
+    final endpoints = [
+      '${BiliConstants.apiBase}/x/emote/user/panel/web',
+      '${BiliConstants.apiBase}/x/emote/setting/panel',
+    ];
+    for (final ep in endpoints) {
+      try {
+        final json = await _client.getJson(
+          ep,
+          params: {'business': 'reply'},
+        );
+        final rawPkgs = json['data']?['packages'] as List? ?? const [];
+        final pkgs = <BiliEmotePackage>[];
+        for (final p in rawPkgs) {
+          if (p is! Map) continue;
+          final name = p['text']?.toString().trim() ?? '';
+          final rawEmotes = p['emote'] as List? ?? const [];
+          if (name.isEmpty || rawEmotes.isEmpty) continue;
+          final items = <BiliEmoteItem>[];
+          for (final e in rawEmotes) {
+            if (e is! Map) continue;
+            final txt = e['text']?.toString() ?? '';
+            final url = FormatUtils.normalizeUrl(e['url']?.toString());
+            if (txt.isEmpty) continue;
+            items.add(
+              BiliEmoteItem(
+                text: txt,
+                url: url,
+                alias: e['meta'] is Map
+                    ? (e['meta']['alias']?.toString() ?? '')
+                    : '',
+              ),
+            );
+          }
+          if (items.isNotEmpty) {
+            pkgs.add(
+              BiliEmotePackage(
+                id: (p['id'] as num?)?.toInt() ?? pkgs.length,
+                name: name,
+                iconUrl: FormatUtils.normalizeUrl(p['url']?.toString()),
+                emotes: items,
+              ),
+            );
+          }
+        }
+        if (pkgs.isNotEmpty) {
+          _emoteCache = pkgs;
+          return pkgs;
+        }
+      } catch (_) {}
+    }
+    return const [];
+  }
+
+  /// Fetches real Bilibili XML danmaku for a video CID, decoding & parsing off the UI thread.
   static Future<List<DanmakuItem>> fetchDanmakuXml(int cid) async {
     if (cid <= 0) return const [];
     final urls = [
@@ -379,32 +666,8 @@ class VideoApi {
         );
         final bytes = res.data;
         if (bytes == null || bytes.isEmpty) continue;
-        final xmlText = _decodeDanmakuBytes(bytes);
-        final doc = XmlDocument.parse(xmlText);
-        final items = <DanmakuItem>[];
-
-        for (final node in doc.findAllElements('d')) {
-          final pAttr = node.getAttribute('p');
-          final text = node.innerText.trim();
-          if (pAttr == null || text.isEmpty) continue;
-          final parts = pAttr.split(',');
-          if (parts.length < 4) continue;
-          final timeSec = double.tryParse(parts[0]) ?? 0;
-          final mode = int.tryParse(parts[1]) ?? 1;
-          final fontSize = double.tryParse(parts[2]) ?? 25;
-          final colorVal = int.tryParse(parts[3]) ?? 0xFFFFFF;
-          items.add(
-            DanmakuItem(
-              timeSec: timeSec,
-              mode: mode,
-              fontSize: fontSize,
-              color: 0xFF000000 | (colorVal & 0xFFFFFF),
-              text: text,
-            ),
-          );
-        }
+        final items = await Isolate.run(() => _parseDanmakuBytesIsolate(bytes));
         if (items.isNotEmpty) {
-          items.sort((a, b) => a.timeSec.compareTo(b.timeSec));
           return items;
         }
       } catch (_) {}
@@ -412,21 +675,64 @@ class VideoApi {
     return const [];
   }
 
-  static String _decodeDanmakuBytes(List<int> bytes) {
-    // Try plain UTF-8 first if it already looks like XML
-    if (bytes.length > 5 && bytes[0] == 0x3C) {
-      return utf8.decode(bytes, allowMalformed: true);
+  /// Fetches Bilibili's official High-Energy Progress Bar (高能进度条 / PBP) density curve.
+  /// Returns normalized values in [0.0, 1.0] (up to 120 buckets), or empty list if unavailable.
+  static Future<List<double>> fetchHighEnergyCurve({
+    required String bvid,
+    required int cid,
+  }) async {
+    if (cid <= 0) return const [];
+    try {
+      final res = await _client.dio.get<dynamic>(
+        'https://bvc.bilivideo.com/pbp/data',
+        queryParameters: {
+          'cid': cid,
+          if (bvid.isNotEmpty) 'bvid': bvid,
+        },
+        options: Options(
+          headers: {'Referer': BiliConstants.referer},
+          receiveTimeout: const Duration(seconds: 5),
+        ),
+      );
+      final raw =
+          res.data is String ? jsonDecode(res.data as String) : res.data;
+      if (raw is! Map) return const [];
+      final events = raw['events'];
+      if (events is! Map) return const [];
+      final rawPoints = events['default'];
+      if (rawPoints is! List || rawPoints.length < 4) return const [];
+
+      final vals = <double>[];
+      double maxVal = 0;
+      for (final e in rawPoints) {
+        if (e is num) {
+          final v = e.toDouble().clamp(0.0, double.infinity);
+          vals.add(v);
+          if (v > maxVal) maxVal = v;
+        }
+      }
+      if (vals.length < 4 || maxVal <= 0) return const [];
+
+      // Downsample cleanly to at most 100 buckets for buttery 60fps spline painting
+      const targetBuckets = 100;
+      if (vals.length <= targetBuckets) {
+        return vals.map((v) => (v / maxVal).clamp(0.0, 1.0)).toList();
+      }
+      final result = <double>[];
+      final step = vals.length / targetBuckets;
+      for (int i = 0; i < targetBuckets; i++) {
+        final start = (i * step).floor();
+        final end = ((i + 1) * step).ceil().clamp(start + 1, vals.length);
+        double peak = 0;
+        for (int j = start; j < end; j++) {
+          if (vals[j] > peak) peak = vals[j];
+        }
+        result.add((peak / maxVal).clamp(0.0, 1.0));
+      }
+      return result;
+    } catch (_) {
+      return const [];
     }
-    try {
-      return utf8.decode(ZLibCodec(raw: true).decode(bytes), allowMalformed: true);
-    } catch (_) {}
-    try {
-      return utf8.decode(zlib.decode(bytes), allowMalformed: true);
-    } catch (_) {}
-    try {
-      return utf8.decode(gzip.decode(bytes), allowMalformed: true);
-    } catch (_) {}
-    return utf8.decode(bytes, allowMalformed: true);
   }
 
   static Future<void> sendDanmaku({
@@ -455,7 +761,36 @@ class VideoApi {
     );
   }
 
-  /// Fetches paginated comments (mode: 3 = hot, 2 = latest), returning full 20-item pages.
+  static List<CommentItem> _extractPinnedComments(Map<String, dynamic> data) {
+    final pinned = <CommentItem>[];
+    final seen = <int>{};
+    void addRaw(dynamic raw) {
+      if (raw is Map) {
+        final item = CommentItem.fromJson(
+          Map<String, dynamic>.from(raw),
+          isPinned: true,
+        );
+        if (item.rpid > 0 && seen.add(item.rpid)) {
+          pinned.add(item);
+        }
+      }
+    }
+
+    if (data['top'] is Map) {
+      final top = data['top'] as Map;
+      addRaw(top['upper']);
+      addRaw(top['admin']);
+    }
+    if (data['top_replies'] is List) {
+      for (final raw in data['top_replies'] as List) {
+        addRaw(raw);
+      }
+    }
+    return pinned;
+  }
+
+  /// Fetches paginated comments (mode: 3 = hot, 2 = latest), preserving UP pinned comments
+  /// on page 1 and avoiding cross-endpoint duplicate fallback on subsequent pages.
   static Future<({
     List<CommentItem> replies,
     int total,
@@ -468,8 +803,9 @@ class VideoApi {
     int next = 0,
     String offset = '',
   }) async {
+    final isFirstPage = next <= 0 && offset.isEmpty;
     final isLoggedIn = await _client.hasLoginCookie();
-    if (isLoggedIn) {
+    if (isLoggedIn && (isFirstPage || offset.isNotEmpty)) {
       try {
         final paginationStr = jsonEncode({'offset': offset});
         final json = await _client.getJson(
@@ -490,27 +826,33 @@ class VideoApi {
         final pagReply = cursor['pagination_reply'] is Map
             ? Map<String, dynamic>.from(cursor['pagination_reply'])
             : const <String, dynamic>{};
+        final pinned = isFirstPage ? _extractPinnedComments(data) : <CommentItem>[];
+        final pinnedIds = pinned.map((e) => e.rpid).toSet();
         final rawReplies = data['replies'] as List? ?? const [];
-        final replies = rawReplies
+        final normalReplies = rawReplies
             .whereType<Map>()
             .map((e) => CommentItem.fromJson(Map<String, dynamic>.from(e)))
+            .where((e) => !pinnedIds.contains(e.rpid))
             .toList();
-        final total = (cursor['all_count'] as num?)?.toInt() ?? replies.length;
+        final merged = [...pinned, ...normalReplies];
+        final total = (cursor['all_count'] as num?)?.toInt() ?? merged.length;
         final nextOffset = pagReply['next_offset']?.toString() ?? '';
         final isEnd = cursor['is_end'] == true || nextOffset.isEmpty;
-        if (replies.length >= 5 || total <= 5 || isEnd) {
+        if (!isFirstPage || merged.length >= 5 || total <= 5 || isEnd) {
           return (
-            replies: replies,
+            replies: merged,
             total: total,
             nextPage: next + 1,
             nextOffset: nextOffset,
             isEnd: isEnd,
           );
         }
-      } catch (_) {}
+      } catch (_) {
+        if (!isFirstPage) rethrow;
+      }
     }
 
-    // Reliable full 20-reply/page endpoint (works cleanly for both guests & logged-in users)
+    // Reliable full 20-reply/page endpoint (works cleanly for guests or page-1 fallback)
     final page = next <= 0 ? 1 : next;
     final json = await _client.getJson(
       '${BiliConstants.apiBase}/x/v2/reply',
@@ -526,17 +868,21 @@ class VideoApi {
     final pageInfo = data['page'] is Map
         ? Map<String, dynamic>.from(data['page'])
         : const <String, dynamic>{};
+    final pinned = page == 1 ? _extractPinnedComments(data) : <CommentItem>[];
+    final pinnedIds = pinned.map((e) => e.rpid).toSet();
     final rawReplies = data['replies'] as List? ?? const [];
-    final replies = rawReplies
+    final normalReplies = rawReplies
         .whereType<Map>()
         .map((e) => CommentItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((e) => !pinnedIds.contains(e.rpid))
         .toList();
+    final merged = [...pinned, ...normalReplies];
     return (
-      replies: replies,
-      total: (pageInfo['count'] as num?)?.toInt() ?? replies.length,
+      replies: merged,
+      total: (pageInfo['count'] as num?)?.toInt() ?? merged.length,
       nextPage: page + 1,
       nextOffset: '',
-      isEnd: replies.length < 20,
+      isEnd: normalReplies.length < 20,
     );
   }
 
@@ -592,6 +938,56 @@ class VideoApi {
         'rpid': rpid,
         'action': like ? 1 : 0,
       },
+    );
+  }
+
+  static Future<void> dislikeComment({
+    required int oid,
+    required int rpid,
+    required bool dislike,
+  }) async {
+    await _client.postForm(
+      '${BiliConstants.apiBase}/x/v2/reply/hate',
+      data: {
+        'type': 1,
+        'oid': oid,
+        'rpid': rpid,
+        'action': dislike ? 1 : 0,
+      },
+    );
+  }
+
+  static Future<void> deleteComment({
+    required int oid,
+    required int rpid,
+  }) async {
+    await _client.postForm(
+      '${BiliConstants.apiBase}/x/v2/reply/del',
+      data: {
+        'type': 1,
+        'oid': oid,
+        'rpid': rpid,
+      },
+    );
+  }
+
+  /// Atomic official Bilibili One-Click Triple endpoint (点赞 + 投2币 + 收藏).
+  static Future<({bool like, bool coin, bool fav, int multiply})> tripleLike({
+    required String bvid,
+  }) async {
+    final json = await _client.postForm(
+      '${BiliConstants.apiBase}/x/web-interface/archive/like/triple',
+      data: {'bvid': bvid},
+    );
+    final data = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : const <String, dynamic>{};
+    return (
+      like: data['like'] == true,
+      coin: data['coin'] == true,
+      fav: data['fav'] == true,
+      multiply: (data['multiply'] as num?)?.toInt() ??
+          (data['coin'] == true ? 2 : 0),
     );
   }
 
@@ -915,5 +1311,214 @@ class VideoApi {
         },
       );
     } catch (_) {}
+  }
+}
+
+/// Top-level isolate worker for decompressing and parsing Bilibili XML danmaku off the UI thread.
+List<DanmakuItem> _parseDanmakuBytesIsolate(List<int> bytes) {
+  String xmlText;
+  if (bytes.length > 5 && bytes[0] == 0x3C) {
+    xmlText = utf8.decode(bytes, allowMalformed: true);
+  } else {
+    String? decoded;
+    try {
+      decoded = utf8.decode(ZLibCodec(raw: true).decode(bytes), allowMalformed: true);
+    } catch (_) {}
+    if (decoded == null) {
+      try {
+        decoded = utf8.decode(zlib.decode(bytes), allowMalformed: true);
+      } catch (_) {}
+    }
+    if (decoded == null) {
+      try {
+        decoded = utf8.decode(gzip.decode(bytes), allowMalformed: true);
+      } catch (_) {}
+    }
+    xmlText = decoded ?? utf8.decode(bytes, allowMalformed: true);
+  }
+
+  final doc = XmlDocument.parse(xmlText);
+  final items = <DanmakuItem>[];
+
+  for (final node in doc.findAllElements('d')) {
+    final pAttr = node.getAttribute('p');
+    final text = node.innerText.trim();
+    if (pAttr == null || text.isEmpty) continue;
+    final parts = pAttr.split(',');
+    if (parts.length < 4) continue;
+    final timeSec = double.tryParse(parts[0]) ?? 0;
+    final mode = int.tryParse(parts[1]) ?? 1;
+    final fontSize = double.tryParse(parts[2]) ?? 25;
+    final colorVal = int.tryParse(parts[3]) ?? 0xFFFFFF;
+    final ctime = parts.length > 4 ? (int.tryParse(parts[4]) ?? 0) : 0;
+    final pool = parts.length > 5 ? (int.tryParse(parts[5]) ?? 0) : 0;
+    final midHash = parts.length > 6 ? parts[6] : '';
+    final dmid = parts.length > 7 ? (int.tryParse(parts[7]) ?? 0) : 0;
+    final weight = parts.length > 8 ? (int.tryParse(parts[8]) ?? 5) : 5;
+    items.add(
+      DanmakuItem(
+        timeSec: timeSec,
+        mode: mode,
+        fontSize: fontSize,
+        color: 0xFF000000 | (colorVal & 0xFFFFFF),
+        text: text,
+        weight: weight,
+        dmid: dmid,
+        ctime: ctime,
+        pool: pool,
+        midHash: midHash,
+      ),
+    );
+  }
+
+  items.sort((a, b) => a.timeSec.compareTo(b.timeSec));
+  return items;
+}
+
+/// Top-level pure-Dart Protobuf decoder for official Bilibili `DmSegMobileReply`
+/// (`bilibili.community.service.dm.v1`) running off the UI thread.
+List<DanmakuItem> _parseDanmakuProtoSegmentsIsolate(List<List<int>> segments) {
+  final items = <DanmakuItem>[];
+  final seenIds = <int>{};
+
+  for (final raw in segments) {
+    final buf = raw is Uint8List ? raw : Uint8List.fromList(raw);
+    final reader = _ProtoReader(buf);
+    while (!reader.isEnd) {
+      final tag = reader.readVarint();
+      if (tag <= 0) break;
+      final fieldNum = tag >> 3;
+      final wireType = tag & 7;
+      if (fieldNum == 1 && wireType == 2) {
+        final len = reader.readVarint();
+        final elemBytes = reader.readBytes(len);
+        if (elemBytes != null) {
+          final item = _parseDanmakuElem(elemBytes);
+          if (item != null && (item.dmid == 0 || seenIds.add(item.dmid))) {
+            items.add(item);
+          }
+        }
+      } else {
+        if (!reader.skipField(wireType)) break;
+      }
+    }
+  }
+
+  items.sort((a, b) => a.timeSec.compareTo(b.timeSec));
+  return items;
+}
+
+DanmakuItem? _parseDanmakuElem(Uint8List bytes) {
+  final r = _ProtoReader(bytes);
+  int dmid = 0;
+  int progressMs = 0;
+  int mode = 1;
+  int fontSize = 25;
+  int colorVal = 0xFFFFFF;
+  String midHash = '';
+  String content = '';
+  int ctime = 0;
+  int weight = 5;
+  int pool = 0;
+
+  while (!r.isEnd) {
+    final tag = r.readVarint();
+    if (tag <= 0) break;
+    final fieldNum = tag >> 3;
+    final wireType = tag & 7;
+    switch (fieldNum) {
+      case 1 when wireType == 0:
+        dmid = r.readVarint();
+      case 2 when wireType == 0:
+        progressMs = r.readVarint();
+      case 3 when wireType == 0:
+        mode = r.readVarint();
+      case 4 when wireType == 0:
+        fontSize = r.readVarint();
+      case 5 when wireType == 0:
+        colorVal = r.readVarint();
+      case 6 when wireType == 2:
+        final b = r.readBytes(r.readVarint());
+        if (b != null) midHash = utf8.decode(b, allowMalformed: true);
+      case 7 when wireType == 2:
+        final b = r.readBytes(r.readVarint());
+        if (b != null) content = utf8.decode(b, allowMalformed: true).trim();
+      case 8 when wireType == 0:
+        ctime = r.readVarint();
+      case 9 when wireType == 0:
+        weight = r.readVarint().clamp(0, 10);
+      case 11 when wireType == 0:
+        pool = r.readVarint();
+      default:
+        if (!r.skipField(wireType)) return null;
+    }
+  }
+
+  if (content.isEmpty) return null;
+  return DanmakuItem(
+    timeSec: progressMs / 1000.0,
+    mode: mode <= 0 ? 1 : mode,
+    fontSize: fontSize <= 0 ? 25.0 : fontSize.toDouble(),
+    color: 0xFF000000 | (colorVal & 0xFFFFFF),
+    text: content,
+    weight: weight,
+    dmid: dmid,
+    ctime: ctime,
+    pool: pool,
+    midHash: midHash,
+  );
+}
+
+class _ProtoReader {
+  final Uint8List _buf;
+  int _pos = 0;
+
+  _ProtoReader(this._buf);
+
+  bool get isEnd => _pos >= _buf.length;
+
+  int readVarint() {
+    int result = 0;
+    int shift = 0;
+    while (_pos < _buf.length) {
+      final b = _buf[_pos++];
+      result |= (b & 0x7F) << shift;
+      if ((b & 0x80) == 0) return result;
+      shift += 7;
+      if (shift > 63) return -1;
+    }
+    return -1;
+  }
+
+  Uint8List? readBytes(int length) {
+    if (length < 0 || _pos + length > _buf.length) {
+      _pos = _buf.length;
+      return null;
+    }
+    final slice = Uint8List.sublistView(_buf, _pos, _pos + length);
+    _pos += length;
+    return slice;
+  }
+
+  bool skipField(int wireType) {
+    switch (wireType) {
+      case 0:
+        return readVarint() >= 0;
+      case 1:
+        if (_pos + 8 > _buf.length) return false;
+        _pos += 8;
+        return true;
+      case 2:
+        final len = readVarint();
+        if (len < 0 || _pos + len > _buf.length) return false;
+        _pos += len;
+        return true;
+      case 5:
+        if (_pos + 4 > _buf.length) return false;
+        _pos += 4;
+        return true;
+      default:
+        return false;
+    }
   }
 }

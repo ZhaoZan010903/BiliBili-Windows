@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import '../../core/api/dynamic_api.dart';
 import '../../core/state/app_state.dart';
-import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/dynamic_models.dart';
+import '../../models/user_models.dart';
+import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_skeleton.dart';
 import '../auth/qr_login_dialog.dart';
 
 class DynamicsPage extends StatefulWidget {
@@ -16,7 +18,13 @@ class DynamicsPage extends StatefulWidget {
 }
 
 class _DynamicsPageState extends State<DynamicsPage> {
+  final ScrollController _upStripScrollController = ScrollController();
+  final ScrollController _feedScrollController = ScrollController();
+
   String _type = 'all'; // all, video, article
+  int? _selectedAuthorMid;
+  int _lastMid = 0;
+  int _loadSeq = 0;
   final List<DynamicItem> _items = [];
   String _offset = '';
   bool _hasMore = true;
@@ -26,7 +34,8 @@ class _DynamicsPageState extends State<DynamicsPage> {
   @override
   void initState() {
     super.initState();
-    AppState.instance.addListener(_onAuthChanged);
+    _lastMid = AppState.instance.currentMid;
+    AppState.instance.authNotifier.addListener(_onAuthChanged);
     if (AppState.instance.isLoggedIn) {
       _loadDynamics(reset: true);
     }
@@ -34,27 +43,41 @@ class _DynamicsPageState extends State<DynamicsPage> {
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAuthChanged);
+    AppState.instance.authNotifier.removeListener(_onAuthChanged);
+    _upStripScrollController.dispose();
+    _feedScrollController.dispose();
     super.dispose();
   }
 
   void _onAuthChanged() {
-    if (AppState.instance.isLoggedIn && _items.isEmpty && !_loading) {
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    _loadSeq++;
+    setState(() {
+      _items.clear();
+      _selectedAuthorMid = null;
+      _offset = '';
+      _hasMore = true;
+      _loading = false;
+      _error = null;
+    });
+    if (nextMid > 0) {
       _loadDynamics(reset: true);
-    } else if (!AppState.instance.isLoggedIn && _items.isNotEmpty) {
-      setState(() => _items.clear());
     }
   }
 
   Future<void> _loadDynamics({bool reset = false}) async {
-    if (!AppState.instance.isLoggedIn || _loading) return;
-    if (!reset && !_hasMore) return;
+    if (!AppState.instance.isLoggedIn) return;
+    if (!reset && (_loading || !_hasMore)) return;
 
+    final seq = ++_loadSeq;
     setState(() {
       _loading = true;
       _error = null;
       if (reset) {
         _items.clear();
+        _selectedAuthorMid = null;
         _offset = '';
         _hasMore = true;
       }
@@ -65,52 +88,61 @@ class _DynamicsPageState extends State<DynamicsPage> {
         type: _type,
         offset: _offset,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
-        _items.addAll(res.items);
+        final existing = _items.map((e) => e.idStr).toSet();
+        final dedup =
+            res.items.where((e) => existing.add(e.idStr)).toList();
+        _items.addAll(dedup);
         _offset = res.offset;
-        _hasMore = res.hasMore;
+        _hasMore = res.hasMore && (reset || dedup.isNotEmpty);
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        _error = FormatUtils.friendlyError(e);
       });
     }
   }
 
+  List<({int mid, String name, String face})> _extractAuthors() {
+    final seen = <int>{};
+    final authors = <({int mid, String name, String face})>[];
+    for (final item in _items) {
+      if (item.authorMid > 0 && seen.add(item.authorMid)) {
+        authors.add((
+          mid: item.authorMid,
+          name: FormatUtils.safeText(item.authorName, 'UP 主'),
+          face: item.authorFace,
+        ));
+      }
+    }
+    return authors;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: AppState.instance,
-      builder: (context, _) {
-        if (!AppState.instance.isLoggedIn) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(
-                  Icons.dynamic_feed_rounded,
-                  size: 56,
-                  color: BiliTheme.biliPink,
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  '登录后即可同步查看关注 UP 主的最新动态',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () => QrLoginDialog.show(context),
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('扫码登录哔哩哔哩'),
-                ),
-              ],
-            ),
+    final theme = Theme.of(context);
+    return ValueListenableBuilder<BiliUser?>(
+      valueListenable: AppState.instance.authNotifier,
+      builder: (context, user, _) {
+        if (user == null) {
+          return BiliEmptyStateIllustration(
+            type: BiliEmptyIllustrationType.loginRequired,
+            message: '登录后即可同步查看关注 UP 主的最新动态',
+            actionLabel: '扫码登录哔哩哔哩',
+            onAction: () => QrLoginDialog.show(context),
           );
         }
+
+        final authors = _extractAuthors();
+        final visibleItems = _selectedAuthorMid == null
+            ? _items
+            : _items
+                .where((it) => it.authorMid == _selectedAuthorMid)
+                .toList(growable: false);
 
         return Column(
           children: [
@@ -154,63 +186,223 @@ class _DynamicsPageState extends State<DynamicsPage> {
                   const Spacer(),
                   IconButton(
                     tooltip: '刷新动态',
-                    icon: const Icon(Icons.refresh),
+                    icon: BiliRefreshVectorIcon(
+                      color: theme.colorScheme.onSurface,
+                      size: 17,
+                    ),
                     onPressed: () => _loadDynamics(reset: true),
                   ),
                 ],
               ),
             ),
-            Expanded(
-              child: _items.isEmpty && _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null && _items.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('加载失败：$_error'),
-                              const SizedBox(height: 12),
-                              FilledButton(
-                                onPressed: () => _loadDynamics(reset: true),
-                                child: const Text('重试'),
-                              ),
-                            ],
-                          ),
-                        )
-                      : Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 780),
-                            child: ListView.separated(
-                              padding: const EdgeInsets.all(16),
-                              itemCount: _items.length + (_hasMore ? 1 : 0),
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 12),
-                              itemBuilder: (context, index) {
-                                if (index == _items.length) {
-                                  return Center(
-                                    child: _loading
-                                        ? const Padding(
-                                            padding: EdgeInsets.all(12),
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
-                                        : TextButton.icon(
-                                            onPressed: () => _loadDynamics(),
-                                            icon: const Icon(Icons.expand_more),
-                                            label: const Text('加载更多动态'),
-                                          ),
-                                  );
-                                }
-                                return _DynamicCard(item: _items[index]);
-                              },
+            if (authors.isNotEmpty)
+              Container(
+                height: 74,
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: theme.dividerColor.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ),
+                child: Scrollbar(
+                  controller: _upStripScrollController,
+                  child: ListView.separated(
+                    controller: _upStripScrollController,
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    itemCount: authors.length + 1,
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        final selected = _selectedAuthorMid == null;
+                        return _UpStripItem(
+                          label: '全部动态',
+                          selected: selected,
+                          onTap: () =>
+                              setState(() => _selectedAuthorMid = null),
+                          avatar: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: selected
+                                  ? theme.colorScheme.primary
+                                      .withValues(alpha: 0.14)
+                                  : theme.colorScheme.surfaceContainerHighest,
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              Icons.all_inclusive_rounded,
+                              size: 18,
+                              color: selected
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.onSurfaceVariant,
                             ),
                           ),
-                        ),
+                        );
+                      }
+                      final a = authors[index - 1];
+                      final selected = _selectedAuthorMid == a.mid;
+                      return _UpStripItem(
+                        label: a.name,
+                        selected: selected,
+                        onTap: () => setState(() {
+                          _selectedAuthorMid = selected ? null : a.mid;
+                        }),
+                        avatar: BiliAvatar(url: a.face, radius: 17),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            Expanded(
+              child: Stack(
+                children: [
+                  _items.isEmpty && _loading
+                      ? Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 780),
+                            child: const BiliListSkeleton(
+                              itemCount: 5,
+                              padding: EdgeInsets.all(20),
+                              avatarSize: 40,
+                            ),
+                          ),
+                        )
+                      : _error != null && _items.isEmpty
+                          ? BiliEmptyStateIllustration(
+                              type: BiliEmptyIllustrationType.networkError,
+                              message: '加载失败：$_error',
+                              actionLabel: '重试',
+                              onAction: () => _loadDynamics(reset: true),
+                            )
+                          : visibleItems.isEmpty
+                              ? const BiliEmptyStateIllustration(
+                                  type: BiliEmptyIllustrationType.empty,
+                                  message: '暂无动态内容',
+                                )
+                              : Scrollbar(
+                                  controller: _feedScrollController,
+                                  child: Center(
+                                    child: ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 780),
+                                      child: ListView.separated(
+                                        controller: _feedScrollController,
+                                        padding: const EdgeInsets.all(16),
+                                        itemCount: visibleItems.length +
+                                            (_hasMore &&
+                                                    _selectedAuthorMid == null
+                                                ? 1
+                                                : 0),
+                                        separatorBuilder: (_, _) =>
+                                            const SizedBox(height: 12),
+                                        itemBuilder: (context, index) {
+                                          if (index == visibleItems.length) {
+                                            return Center(
+                                              child: _loading
+                                                  ? const Padding(
+                                                      padding:
+                                                          EdgeInsets.all(12),
+                                                      child:
+                                                          BiliTvLoadingIndicator(
+                                                        size: 28,
+                                                      ),
+                                                    )
+                                                  : TextButton.icon(
+                                                      onPressed: () =>
+                                                          _loadDynamics(),
+                                                      icon: const Icon(
+                                                        Icons.expand_more,
+                                                      ),
+                                                      label:
+                                                          const Text('加载更多动态'),
+                                                    ),
+                                            );
+                                          }
+                                          return _DynamicCard(
+                                            item: visibleItems[index],
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                  Positioned(
+                    right: 20,
+                    bottom: 20,
+                    child:
+                        BiliBackToTopButton(controller: _feedScrollController),
+                  ),
+                ],
+              ),
             ),
           ],
         );
       },
+    );
+  }
+}
+
+class _UpStripItem extends StatelessWidget {
+  final Widget avatar;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _UpStripItem({
+    required this.avatar,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 60,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected ? primary : Colors.transparent,
+                    width: 1.8,
+                  ),
+                ),
+                child: avatar,
+              ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color:
+                      selected ? primary : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -224,6 +416,15 @@ class _DynamicCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final video = item.video;
+    final statSegments = <String>[
+      if (video != null && video.playText.trim().isNotEmpty)
+        '${video.playText.trim()} 播放',
+      if (video != null && video.danmakuText.trim().isNotEmpty)
+        '${video.danmakuText.trim()} 弹幕',
+    ];
+    final pubMeta = '${item.pubTime} ${item.pubAction}'.trim();
+
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -244,27 +445,36 @@ class _DynamicCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  GestureDetector(
-                    onTap: () => AppNavigator.openSpace(
-                      context,
-                      item.authorMid,
-                      uname: item.authorName,
-                    ),
-                    child: Text(
-                      item.authorName,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => AppNavigator.openSpace(
+                        context,
+                        item.authorMid,
+                        uname: item.authorName,
+                      ),
+                      child: Text(
+                        FormatUtils.safeText(item.authorName, 'UP 主'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
                       ),
                     ),
                   ),
-                  Text(
-                    '${item.pubTime} ${item.pubAction}'.trim(),
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: theme.colorScheme.onSurfaceVariant,
+                  if (pubMeta.isNotEmpty)
+                    Text(
+                      pubMeta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -277,22 +487,22 @@ class _DynamicCard extends StatelessWidget {
             style: const TextStyle(fontSize: 14, height: 1.5),
           ),
         ],
-        if (item.video != null) ...[
+        if (video != null) ...[
           const SizedBox(height: 10),
           InkWell(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(8),
             onTap: () => AppNavigator.openVideo(
               context,
-              bvid: item.video!.bvid,
-              aid: item.video!.aid,
-              title: item.video!.title,
-              cover: item.video!.cover,
+              bvid: video.bvid,
+              aid: video.aid,
+              title: video.title,
+              cover: video.cover,
             ),
             child: Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: theme.scaffoldBackgroundColor,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -300,12 +510,13 @@ class _DynamicCard extends StatelessWidget {
                   Stack(
                     children: [
                       BiliImage(
-                        url: item.video!.cover,
+                        url: video.cover,
                         width: 192,
                         height: 116,
-                        borderRadius: BorderRadius.circular(8),
+                        thumbType: BiliThumbType.cover,
+                        borderRadius: BorderRadius.circular(6),
                       ),
-                      if (item.video!.durationText.isNotEmpty)
+                      if (video.durationText.isNotEmpty)
                         Positioned(
                           right: 6,
                           bottom: 6,
@@ -319,10 +530,11 @@ class _DynamicCard extends StatelessWidget {
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
-                              item.video!.durationText,
+                              video.durationText,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
                             ),
                           ),
@@ -335,7 +547,7 @@ class _DynamicCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          item.video!.title,
+                          video.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -343,14 +555,21 @@ class _DynamicCard extends StatelessWidget {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          '${item.video!.playText} 播放 · ${item.video!.danmakuText} 弹幕',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: theme.colorScheme.onSurfaceVariant,
+                        if (statSegments.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            statSegments.join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -370,7 +589,8 @@ class _DynamicCard extends StatelessWidget {
                 url: url,
                 width: size,
                 height: size * 0.75,
-                borderRadius: BorderRadius.circular(8),
+                thumbType: BiliThumbType.photo,
+                borderRadius: BorderRadius.circular(6),
               );
             }).toList(),
           ),
@@ -390,11 +610,33 @@ class _DynamicCard extends StatelessWidget {
           const SizedBox(height: 12),
           Row(
             children: [
-              _statPill(Icons.repeat_rounded, item.forwardCount, theme),
+              _statPill(
+                BiliShareVectorIcon(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  size: 15,
+                ),
+                item.forwardCount,
+                theme,
+              ),
               const SizedBox(width: 24),
-              _statPill(Icons.comment_outlined, item.commentCount, theme),
+              _statPill(
+                BiliCommentVectorIcon(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  size: 15,
+                ),
+                item.commentCount,
+                theme,
+              ),
               const SizedBox(width: 24),
-              _statPill(Icons.thumb_up_outlined, item.likeCount, theme),
+              _statPill(
+                BiliLikeVectorIcon(
+                  active: false,
+                  color: theme.colorScheme.onSurfaceVariant,
+                  size: 15,
+                ),
+                item.likeCount,
+                theme,
+              ),
             ],
           ),
         ],
@@ -408,16 +650,17 @@ class _DynamicCard extends StatelessWidget {
     );
   }
 
-  Widget _statPill(IconData icon, int count, ThemeData theme) {
+  Widget _statPill(Widget icon, int count, ThemeData theme) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
-        const SizedBox(width: 4),
+        icon,
+        const SizedBox(width: 5),
         Text(
           FormatUtils.formatCount(count),
           style: TextStyle(
             fontSize: 12,
+            fontFeatures: const [FontFeature.tabularFigures()],
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),

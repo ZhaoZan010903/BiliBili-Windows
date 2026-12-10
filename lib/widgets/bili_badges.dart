@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import '../core/theme/bili_motion.dart';
 import '../core/theme/bili_theme.dart';
+import '../core/utils/format_utils.dart';
 
-/// Official Bilibili LV0-LV6 color-coded level badge.
+/// Official Bilibili LV0-LV6 color-coded vector shield badge.
+/// LV6 renders the signature red-orange gradient shield with golden lightning accent!
 class BiliLevelBadge extends StatelessWidget {
   final int level;
 
@@ -16,53 +19,133 @@ class BiliLevelBadge extends StatelessWidget {
       3 => const Color(0xFF92D1E5),
       4 => const Color(0xFFFFB37C),
       5 => const Color(0xFFFF6C00),
-      _ => const Color(0xFFFF0000),
+      _ => const Color(0xFFFF3333),
     };
   }
 
   @override
   Widget build(BuildContext context) {
-    final c = colorForLevel(level);
+    final safeLevel = level.clamp(0, 6);
+    final isLv6 = safeLevel >= 6;
+    final c = colorForLevel(safeLevel);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(
-        color: c,
-        borderRadius: BorderRadius.circular(4),
+      padding: EdgeInsets.symmetric(
+        horizontal: isLv6 ? 5 : 4.5,
+        vertical: 1.5,
       ),
-      child: Text(
-        'LV$level',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 9.5,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.2,
-          height: 1.2,
-        ),
+      decoration: BoxDecoration(
+        color: isLv6 ? null : c,
+        gradient: isLv6
+            ? const LinearGradient(
+                colors: [Color(0xFFFF4D2D), Color(0xFFFF1E56)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              )
+            : null,
+        borderRadius: BorderRadius.circular(3.5),
+        boxShadow: isLv6
+            ? [
+                BoxShadow(
+                  color: const Color(0xFFFF2E4D).withValues(alpha: 0.28),
+                  blurRadius: 3,
+                  offset: const Offset(0, 1),
+                ),
+              ]
+            : null,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'LV',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.96),
+              fontSize: 8.5,
+              fontWeight: FontWeight.w900,
+              fontStyle: FontStyle.italic,
+              letterSpacing: -0.2,
+              height: 1.1,
+            ),
+          ),
+          Text(
+            '$safeLevel',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w900,
+              height: 1.1,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (isLv6) ...[
+            const SizedBox(width: 2),
+            CustomPaint(
+              size: const Size(7, 9),
+              painter: const _Lv6BoltPainter(),
+            ),
+          ],
+        ],
       ),
     );
   }
 }
 
-/// Official Bilibili VIP pill badge.
+class _Lv6BoltPainter extends CustomPainter {
+  const _Lv6BoltPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final path = Path()
+      ..moveTo(w * 0.65, 0)
+      ..lineTo(w * 0.12, h * 0.56)
+      ..lineTo(w * 0.50, h * 0.56)
+      ..lineTo(w * 0.35, h)
+      ..lineTo(w * 0.90, h * 0.42)
+      ..lineTo(w * 0.52, h * 0.42)
+      ..close();
+    canvas.drawPath(path, Paint()..color = const Color(0xFFFFE57F));
+  }
+
+  @override
+  bool shouldRepaint(covariant _Lv6BoltPainter oldDelegate) => false;
+}
+
+/// Official Bilibili pink-to-rose linear gradient VIP pill badge.
 class BiliVipBadge extends StatelessWidget {
   final String label;
+  final double maxWidth;
 
-  const BiliVipBadge({super.key, this.label = '大会员'});
+  const BiliVipBadge({
+    super.key,
+    this.label = '大会员',
+    this.maxWidth = 104,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final text = FormatUtils.safeText(label, '大会员');
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
       decoration: BoxDecoration(
-        color: BiliTheme.biliPink,
-        borderRadius: BorderRadius.circular(4),
+        gradient: const LinearGradient(
+          colors: [Color(0xFFFF6699), Color(0xFFFB7299), Color(0xFFFF4D88)],
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+        ),
+        borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
-        label.isEmpty ? '大会员' : label,
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: const TextStyle(
           color: Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
           height: 1.25,
         ),
       ),
@@ -70,7 +153,7 @@ class BiliVipBadge extends StatelessWidget {
   }
 }
 
-/// Authentic hollow/filled UP tag seen on bilibili.com video cards & comments.
+/// Authentic hollow/filled compact UP micro-badge seen on bilibili.com cards & comments.
 class BiliUpTag extends StatelessWidget {
   final bool filled;
   final Color? color;
@@ -92,14 +175,66 @@ class BiliUpTag extends StatelessWidget {
         border: filled
             ? null
             : Border.all(color: base.withValues(alpha: 0.85), width: 1.0),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(3.5),
       ),
       child: Text(
         'UP',
+        maxLines: 1,
         style: TextStyle(
           fontSize: 8.5,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
           color: filled ? Colors.white : base,
+          letterSpacing: 0.1,
+          height: 1.15,
+        ),
+      ),
+    );
+  }
+}
+
+/// Official Bilibili outlined pink `置顶` comment badge.
+class BiliPinnedTag extends StatelessWidget {
+  const BiliPinnedTag({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+      decoration: BoxDecoration(
+        border: Border.all(color: BiliTheme.biliPink, width: 1.0),
+        borderRadius: BorderRadius.circular(3.5),
+      ),
+      child: const Text(
+        '置顶',
+        style: TextStyle(
+          color: BiliTheme.biliPink,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+          height: 1.15,
+        ),
+      ),
+    );
+  }
+}
+
+/// Official Bilibili `热评` hot comment highlight badge.
+class BiliHotCommentTag extends StatelessWidget {
+  const BiliHotCommentTag({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF6699).withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(3.5),
+      ),
+      child: const Text(
+        '热评',
+        style: TextStyle(
+          color: BiliTheme.biliPink,
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
           height: 1.15,
         ),
       ),
@@ -128,47 +263,76 @@ class BiliTvMark extends StatefulWidget {
 class _BiliTvMarkState extends State<BiliTvMark>
     with SingleTickerProviderStateMixin {
   late final AnimationController _blinkCtrl;
+  Timer? _mountBlinkTimer;
 
   @override
   void initState() {
     super.initState();
     _blinkCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 240),
     );
-    Future.delayed(const Duration(milliseconds: 450), () {
-      if (mounted) _blinkCtrl.forward(from: 0);
+    _mountBlinkTimer = Timer(const Duration(milliseconds: 450), () {
+      if (mounted && !BiliMotion.reduceMotion(context)) {
+        _blinkCtrl.forward(from: 0);
+      }
     });
   }
 
   @override
   void dispose() {
+    _mountBlinkTimer?.cancel();
     _blinkCtrl.dispose();
     super.dispose();
   }
 
   void _triggerBlink() {
-    _blinkCtrl.forward(from: 0);
+    if (!BiliMotion.reduceMotion(context)) {
+      _blinkCtrl.forward(from: 0);
+    }
     widget.onTap?.call();
   }
 
   @override
   Widget build(BuildContext context) {
     final reduce = BiliMotion.reduceMotion(context);
-    final child = AnimatedBuilder(
-      animation: _blinkCtrl,
-      builder: (context, _) {
-        final blink = reduce ? 0.0 : math.sin(_blinkCtrl.value * math.pi);
-        return CustomPaint(
-          size: Size(widget.size * 1.14, widget.size),
-          painter: _BiliTvMarkPainter(color: widget.color, blink: blink),
-        );
-      },
+    final child = RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _blinkCtrl,
+        builder: (context, _) {
+          final blink = reduce ? 0.0 : math.sin(_blinkCtrl.value * math.pi);
+          return CustomPaint(
+            size: Size(widget.size * 1.14, widget.size),
+            painter: _BiliTvMarkPainter(color: widget.color, blink: blink),
+          );
+        },
+      ),
     );
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(onTap: _triggerBlink, child: child),
+    if (widget.onTap == null) {
+      return ExcludeSemantics(child: child);
+    }
+
+    return Semantics(
+      button: true,
+      label: '返回首页',
+      onTap: _triggerBlink,
+      child: FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              _triggerBlink();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _triggerBlink,
+          child: child,
+        ),
+      ),
     );
   }
 }
@@ -191,7 +355,6 @@ class _BiliTvMarkPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
-    // Angled antennas
     canvas.drawLine(
       Offset(w * 0.24, h * 0.11),
       Offset(w * 0.40, h * 0.27),
@@ -203,14 +366,12 @@ class _BiliTvMarkPainter extends CustomPainter {
       stroke,
     );
 
-    // Rounded TV chassis
     final body = RRect.fromRectAndRadius(
       Rect.fromLTWH(w * 0.09, h * 0.27, w * 0.82, h * 0.59),
       Radius.circular(h * 0.18),
     );
     canvas.drawRRect(body, stroke);
 
-    // Subtle feet
     canvas.drawLine(
       Offset(w * 0.26, h * 0.87),
       Offset(w * 0.22, h * 0.94),
@@ -222,7 +383,6 @@ class _BiliTvMarkPainter extends CustomPainter {
       stroke,
     );
 
-    // Expressive eyes with smooth vector blink interpolation
     final eyePaint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
@@ -243,7 +403,6 @@ class _BiliTvMarkPainter extends CustomPainter {
       eyePaint,
     );
 
-    // Signature cute cat-smile wave
     final mouthPath = Path()
       ..moveTo(w * 0.42, h * 0.68)
       ..quadraticBezierTo(w * 0.46, h * 0.73, w * 0.50, h * 0.68)
@@ -263,7 +422,7 @@ class _BiliTvMarkPainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.blink != blink;
 }
 
-/// Official-style BILIBILI brand header logo mark (small-TV + bold BILIBILI wordmark).
+/// Official-style `bilibili` brand header logo mark (small-TV + custom rounded-stroke `bilibili` vector wordmark).
 class BiliBrandLogo extends StatelessWidget {
   final Color color;
   final double iconSize;
@@ -280,24 +439,118 @@ class BiliBrandLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    final wordmarkHeight = (iconSize * 0.74).clamp(16.0, 26.0);
+    final content = Row(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         if (showTvIcon) ...[
           BiliTvMark(size: iconSize, color: color, onTap: onTap),
           const SizedBox(width: 8),
         ],
-        Text(
-          'BILIBILI',
-          style: TextStyle(
-            color: color,
-            fontSize: 18,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 1.1,
-            height: 1.0,
-          ),
+        CustomPaint(
+          size: Size(wordmarkHeight * 3.65, wordmarkHeight),
+          painter: _BiliWordmarkPainter(color: color),
         ),
       ],
     );
+
+    if (onTap != null && !showTvIcon) {
+      return Semantics(
+        button: true,
+        label: '返回首页',
+        onTap: onTap,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                onTap?.call();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: content,
+          ),
+        ),
+      );
+    }
+    return content;
   }
+}
+
+/// Custom rounded geometric vector `bilibili` wordmark matching official bilibili.com branding.
+class _BiliWordmarkPainter extends CustomPainter {
+  final Color color;
+  const _BiliWordmarkPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final h = size.height;
+    final sw = h * 0.145;
+    final p = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = sw
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final dot = Paint()..color = color;
+
+    double x = sw * 0.7;
+    final top = h * 0.12;
+    final mid = h * 0.44;
+    final bot = h * 0.86;
+    final bowlW = h * 0.44;
+    final gap = h * 0.20;
+
+    void drawB() {
+      canvas.drawLine(Offset(x, top), Offset(x, bot), p);
+      final bowl = Path()
+        ..moveTo(x, mid)
+        ..lineTo(x + bowlW * 0.45, mid)
+        ..cubicTo(
+          x + bowlW * 1.15,
+          mid,
+          x + bowlW * 1.15,
+          bot,
+          x + bowlW * 0.45,
+          bot,
+        )
+        ..lineTo(x, bot);
+      canvas.drawPath(bowl, p);
+      x += bowlW + gap * 1.08;
+    }
+
+    void drawI() {
+      canvas.drawCircle(Offset(x, h * 0.21), sw * 0.56, dot);
+      canvas.drawLine(Offset(x, mid), Offset(x, bot), p);
+      x += gap * 1.15;
+    }
+
+    void drawL() {
+      final path = Path()
+        ..moveTo(x, top)
+        ..lineTo(x, bot - h * 0.08)
+        ..quadraticBezierTo(x, bot, x + h * 0.10, bot);
+      canvas.drawPath(path, p);
+      x += gap * 1.38;
+    }
+
+    // b i l i b i l i
+    drawB();
+    drawI();
+    drawL();
+    drawI();
+    drawB();
+    drawI();
+    drawL();
+    drawI();
+  }
+
+  @override
+  bool shouldRepaint(covariant _BiliWordmarkPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

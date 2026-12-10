@@ -1,0 +1,3845 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import '../core/api/search_api.dart';
+import '../core/api/user_api.dart';
+import '../core/api/video_api.dart';
+import '../core/state/app_state.dart';
+import '../core/theme/bili_motion.dart';
+import '../core/theme/bili_theme.dart';
+import '../core/utils/app_navigator.dart';
+import '../core/utils/bili_image.dart';
+import '../core/utils/format_utils.dart';
+import '../features/auth/qr_login_dialog.dart';
+import '../models/user_models.dart';
+import '../models/video_models.dart';
+import 'bili_badges.dart';
+import 'bili_icons.dart';
+import 'bili_skeleton.dart';
+
+/// Official Bilibili comment emoji quick-picker tokens.
+const List<({String token, String label})> _kQuickEmotes = [
+  (token: '[doge]', label: 'doge'),
+  (token: '[妙啊]', label: '妙啊'),
+  (token: '[笑哭]', label: '笑哭'),
+  (token: '[支持]', label: '支持'),
+  (token: '[打call]', label: '打call'),
+  (token: '[吃瓜]', label: '吃瓜'),
+  (token: '[热词系列_三连]', label: '一键三连'),
+  (token: '[思考]', label: '思考'),
+  (token: '[tv_点赞]', label: 'tv点赞'),
+  (token: '[tv_流泪]', label: 'tv流泪'),
+];
+
+/// Built-in Bilibili classic kaomoji (`颜文字`) tab — always available online & offline.
+const List<BiliEmoteItem> _kKaomojiEmotes = [
+  BiliEmoteItem(text: '(⌒▽⌒)'),
+  BiliEmoteItem(text: '(￣▽￣)'),
+  BiliEmoteItem(text: '(=・ω・=)'),
+  BiliEmoteItem(text: '(｀・ω・´)'),
+  BiliEmoteItem(text: '(〜￣△￣)〜'),
+  BiliEmoteItem(text: '(╯°□°）╯︵ ┻━┻'),
+  BiliEmoteItem(text: '(｡･ω･｡)'),
+  BiliEmoteItem(text: 'o(*￣︶￣*)o'),
+  BiliEmoteItem(text: '(つд⊂)'),
+  BiliEmoteItem(text: '(゜-゜)つロ'),
+  BiliEmoteItem(text: '(￣ε(#￣)☆╰╮o(￣▽￣///)'),
+  BiliEmoteItem(text: '(ಥ_ಥ)'),
+];
+
+const Color _kVipPink = Color(0xFFFB7299);
+const Color _kLinkBlue = Color(0xFF008AC5);
+const Color _kPublishDisabledBlue = Color(0xFF7FD6F5);
+
+/// Reusable 1:1 Bilibili Desktop Comment System supporting both full desktop
+/// sidebars ([VideoDetailPage]) and compact slide-out drawers ([ShortVideoPage]).
+class BiliCommentSection extends StatefulWidget {
+  final int oid;
+  final int ownerMid;
+  final String ownerName;
+  final String ownerFace;
+  final int totalHint;
+  final bool compact;
+  final ValueChanged<Duration>? onSeekTimestamp;
+  final Future<bool> Function()? onRequireLogin;
+  final ValueChanged<int>? onTotalChanged;
+  final VoidCallback? onCommentPosted;
+  final VoidCallback? onClose;
+  final String? headerTitle;
+
+  const BiliCommentSection({
+    super.key,
+    required this.oid,
+    this.ownerMid = 0,
+    this.ownerName = '',
+    this.ownerFace = '',
+    this.totalHint = 0,
+    this.compact = false,
+    this.onSeekTimestamp,
+    this.onRequireLogin,
+    this.onTotalChanged,
+    this.onCommentPosted,
+    this.onClose,
+    this.headerTitle,
+  });
+
+  @override
+  State<BiliCommentSection> createState() => _BiliCommentSectionState();
+}
+
+class _BiliCommentSectionState extends State<BiliCommentSection> {
+  static final Map<int, List<BiliRelationUser>> _followingsCache = {};
+  static List<BiliEmotePackage>? _emotePackagesCache;
+  static final RegExp _atTriggerRegex = RegExp(r'(^|\s)@([^\s@]{0,20})$');
+
+  final ScrollController _listScrollCtrl = ScrollController();
+  final ScrollController _atListScrollCtrl = ScrollController();
+  final ScrollController _emojiGridScrollCtrl = ScrollController();
+  final ScrollController _emojiTabScrollCtrl = ScrollController();
+  final TextEditingController _inputCtrl = TextEditingController();
+  final FocusNode _inputFocus = FocusNode();
+
+  final List<CommentItem> _comments = [];
+  int _mode = 3; // 3 = hot, 2 = latest
+  int _total = 0;
+  int _nextPage = 0;
+  String _nextOffset = '';
+  bool _isEnd = false;
+  bool _loading = false;
+  bool _posting = false;
+  String? _error;
+  int _loadSeq = 0;
+
+  // Reply target: if replying to a top-level comment, root == parent == target.rpid.
+  // If replying to a sub-reply, root == rootComment.rpid, parent == sub.rpid.
+  CommentItem? _replyTarget;
+  int? _replyRootRpid;
+
+  // Smart @ mention & real image-backed Bilibili emoji popovers
+  bool _showAtPicker = false;
+  bool _showEmojiPicker = false;
+  String _atQuery = '';
+  List<BiliRelationUser> _atCandidates = [];
+  Timer? _atDebounce;
+  bool _composerFocused = false;
+  bool _loadingEmotes = false;
+  bool _emoteFetchAttempted = false;
+  int _selectedEmotePkgIdx = 0;
+  List<BiliEmotePackage> _fallbackEmotes = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _total = widget.totalHint;
+    _inputCtrl.addListener(_onInputChanged);
+    _inputFocus.addListener(_onFocusChanged);
+    _listScrollCtrl.addListener(_onListScroll);
+    if (widget.oid > 0) {
+      _loadComments(reset: true);
+    }
+    _ensureFollowingsCached();
+  }
+
+  @override
+  void didUpdateWidget(covariant BiliCommentSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.oid != widget.oid) {
+      _replyTarget = null;
+      _replyRootRpid = null;
+      _showAtPicker = false;
+      _showEmojiPicker = false;
+      _total = widget.totalHint;
+      _comments.clear();
+      _error = null;
+      if (widget.oid > 0) {
+        _loadComments(reset: true);
+      }
+    } else if (_total == 0 && widget.totalHint > 0) {
+      _total = widget.totalHint;
+    }
+  }
+
+  @override
+  void dispose() {
+    _atDebounce?.cancel();
+    _inputCtrl.removeListener(_onInputChanged);
+    _inputFocus.removeListener(_onFocusChanged);
+    _listScrollCtrl.removeListener(_onListScroll);
+    _listScrollCtrl.dispose();
+    _atListScrollCtrl.dispose();
+    _emojiGridScrollCtrl.dispose();
+    _emojiTabScrollCtrl.dispose();
+    _inputCtrl.dispose();
+    _inputFocus.dispose();
+    super.dispose();
+  }
+
+  List<BiliEmotePackage> _buildOfflineEmotePackages() {
+    final yellowFace = _kQuickEmotes
+        .where((e) => !e.token.startsWith('[tv_') && !e.token.startsWith('[热词'))
+        .map((e) => BiliEmoteItem(text: e.token, alias: e.label))
+        .toList();
+    final tvEmotes = [
+      ..._kQuickEmotes
+          .where((e) => e.token.startsWith('[tv_'))
+          .map((e) => BiliEmoteItem(text: e.token, alias: e.label)),
+      const BiliEmoteItem(text: '[tv_发怒]', alias: 'tv发怒'),
+      const BiliEmoteItem(text: '[tv_笑哭]', alias: 'tv笑哭'),
+      const BiliEmoteItem(text: '[tv_白眼]', alias: 'tv白眼'),
+      const BiliEmoteItem(text: '[tv_斜眼笑]', alias: 'tv斜眼笑'),
+    ];
+    final hotWords = [
+      ..._kQuickEmotes
+          .where((e) => e.token.startsWith('[热词'))
+          .map((e) => BiliEmoteItem(text: e.token, alias: e.label)),
+      const BiliEmoteItem(text: '[热词系列_好家伙]', alias: '好家伙'),
+      const BiliEmoteItem(text: '[热词系列_知识增加]', alias: '知识增加'),
+      const BiliEmoteItem(text: '[热词系列_下次一定]', alias: '下次一定'),
+    ];
+    return [
+      BiliEmotePackage(id: -10, name: '小黄脸', emotes: yellowFace),
+      BiliEmotePackage(id: -11, name: 'tv_小电视', emotes: tvEmotes),
+      BiliEmotePackage(id: -12, name: '热词系列', emotes: hotWords),
+      const BiliEmotePackage(id: -13, name: '颜文字', emotes: _kKaomojiEmotes),
+    ];
+  }
+
+  List<BiliEmotePackage> get _activeEmotePackages {
+    if (_emotePackagesCache != null && _emotePackagesCache!.isNotEmpty) {
+      return _emotePackagesCache!;
+    }
+    if (_fallbackEmotes.isNotEmpty) return _fallbackEmotes;
+    return const [];
+  }
+
+  Future<void> _ensureEmotesLoaded() async {
+    if (_emotePackagesCache != null && _emotePackagesCache!.isNotEmpty) return;
+    if (_loadingEmotes || _emoteFetchAttempted) return;
+    setState(() {
+      _loadingEmotes = true;
+      _emoteFetchAttempted = true;
+    });
+    try {
+      final fetched = await VideoApi.fetchCommentEmotes();
+      if (!mounted) return;
+      if (fetched.isNotEmpty) {
+        final pkgs = List<BiliEmotePackage>.from(fetched);
+        final hasKaomoji = pkgs.any((p) => p.name.contains('颜文字'));
+        if (!hasKaomoji) {
+          pkgs.add(
+            const BiliEmotePackage(
+              id: -1,
+              name: '颜文字',
+              emotes: _kKaomojiEmotes,
+            ),
+          );
+        }
+        _emotePackagesCache = pkgs;
+        setState(() {
+          _loadingEmotes = false;
+          _selectedEmotePkgIdx =
+              _selectedEmotePkgIdx.clamp(0, pkgs.length - 1);
+        });
+      } else {
+        final fallback = _buildOfflineEmotePackages();
+        setState(() {
+          _fallbackEmotes = fallback;
+          _loadingEmotes = false;
+          _selectedEmotePkgIdx = 0;
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      final fallback = _buildOfflineEmotePackages();
+      setState(() {
+        _fallbackEmotes = fallback;
+        _loadingEmotes = false;
+        _selectedEmotePkgIdx = 0;
+      });
+    }
+  }
+
+  void _onFocusChanged() {
+    if (!mounted) return;
+    if (_composerFocused != _inputFocus.hasFocus) {
+      setState(() => _composerFocused = _inputFocus.hasFocus);
+    }
+  }
+
+  void _onListScroll() {
+    if (_loading || _isEnd || !_listScrollCtrl.hasClients) return;
+    final pos = _listScrollCtrl.position;
+    if (pos.pixels >= pos.maxScrollExtent - 180) {
+      _loadComments();
+    }
+  }
+
+  Future<bool> _ensureLogin() async {
+    if (AppState.instance.isLoggedIn) return true;
+    if (widget.onRequireLogin != null) {
+      final ok = await widget.onRequireLogin!.call();
+      if (ok) _ensureFollowingsCached();
+      return ok;
+    }
+    final ok = await QrLoginDialog.show(context);
+    if (ok == true) _ensureFollowingsCached();
+    return ok == true;
+  }
+
+  Future<void> _ensureFollowingsCached() async {
+    final me = AppState.instance.currentUser;
+    if (me == null || me.mid <= 0) return;
+    if (_followingsCache.containsKey(me.mid)) return;
+    try {
+      final list = await UserApi.fetchFollowings(mid: me.mid, pageSize: 50);
+      _followingsCache[me.mid] = list;
+    } catch (_) {}
+  }
+
+  List<BiliRelationUser> get _cachedFollowings {
+    final mid = AppState.instance.currentMid;
+    if (mid <= 0) return const [];
+    return _followingsCache[mid] ?? const [];
+  }
+
+  Future<void> _loadComments({bool reset = false}) async {
+    if (widget.oid <= 0) return;
+    if (!reset && (_loading || _isEnd)) return;
+
+    final seq = ++_loadSeq;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (reset) {
+        _comments.clear();
+        _nextPage = 0;
+        _nextOffset = '';
+        _isEnd = false;
+      }
+    });
+
+    try {
+      final res = await VideoApi.fetchComments(
+        oid: widget.oid,
+        mode: _mode,
+        next: reset ? 0 : _nextPage,
+        offset: reset ? '' : _nextOffset,
+      );
+      if (!mounted || seq != _loadSeq) return;
+      final existing = _comments.map((e) => e.rpid).toSet();
+      final fresh =
+          res.replies.where((e) => !existing.contains(e.rpid)).toList();
+      setState(() {
+        _comments.addAll(fresh);
+        _total = res.total;
+        _nextPage = res.nextPage;
+        _nextOffset = res.nextOffset;
+        _isEnd = res.isEnd;
+        _loading = false;
+      });
+      widget.onTotalChanged?.call(res.total);
+    } catch (e) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _loading = false;
+        _error = FormatUtils.friendlyError(e, '评论加载失败，请稍后重试');
+      });
+    }
+  }
+
+  void _onInputChanged() {
+    final text = _inputCtrl.text;
+    final sel = _inputCtrl.selection.baseOffset;
+    if (sel < 0 || sel > text.length) {
+      if (_showAtPicker) setState(() => _showAtPicker = false);
+      return;
+    }
+    final beforeCursor = text.substring(0, sel);
+    final match = _atTriggerRegex.firstMatch(beforeCursor);
+    if (match == null) {
+      if (_showAtPicker) setState(() => _showAtPicker = false);
+      return;
+    }
+    final query = match.group(2) ?? '';
+    _updateAtCandidates(query);
+  }
+
+  void _updateAtCandidates(String query) {
+    final pool = <int, BiliRelationUser>{};
+    if (widget.ownerMid > 0 && widget.ownerName.isNotEmpty) {
+      pool[widget.ownerMid] = BiliRelationUser(
+        mid: widget.ownerMid,
+        uname: widget.ownerName,
+        face: widget.ownerFace,
+        sign: '本视频 UP 主',
+      );
+    }
+    for (final c in _comments) {
+      if (c.mid > 0) {
+        pool.putIfAbsent(
+          c.mid,
+          () => BiliRelationUser(
+            mid: c.mid,
+            uname: c.uname,
+            face: c.avatar,
+            sign: '评论区用户',
+          ),
+        );
+      }
+      for (final sub in c.previewReplies) {
+        if (sub.mid > 0) {
+          pool.putIfAbsent(
+            sub.mid,
+            () => BiliRelationUser(
+              mid: sub.mid,
+              uname: sub.uname,
+              face: sub.avatar,
+              sign: '评论区用户',
+            ),
+          );
+        }
+      }
+    }
+    for (final u in _cachedFollowings) {
+      if (u.mid > 0) pool.putIfAbsent(u.mid, () => u);
+    }
+
+    final lower = query.toLowerCase();
+    final local = pool.values
+        .where((u) => lower.isEmpty || u.uname.toLowerCase().contains(lower))
+        .take(12)
+        .toList();
+
+    setState(() {
+      _atQuery = query;
+      _showAtPicker = true;
+      _showEmojiPicker = false;
+      _atCandidates = local;
+    });
+
+    _atDebounce?.cancel();
+    if (query.isNotEmpty) {
+      _atDebounce = Timer(const Duration(milliseconds: 280), () async {
+        try {
+          final remote = await SearchApi.searchUsers(keyword: query);
+          if (!mounted || !_showAtPicker || _atQuery != query) return;
+          final merged = <int, BiliRelationUser>{
+            for (final u in local) u.mid: u,
+            for (final u in remote.take(8)) u.mid: u,
+          };
+          setState(() => _atCandidates = merged.values.take(12).toList());
+        } catch (_) {}
+      });
+    }
+  }
+
+  void _insertMention(BiliRelationUser user) {
+    final text = _inputCtrl.text;
+    final sel = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+    final before = text.substring(0, sel);
+    final after = text.substring(sel);
+    final match = _atTriggerRegex.firstMatch(before);
+    late final String replacedBefore;
+    if (match != null) {
+      final lead = match.group(1) ?? '';
+      final tokenStart = match.start + lead.length;
+      replacedBefore = '${before.substring(0, tokenStart)}@${user.uname} ';
+    } else {
+      final needsSpace =
+          before.isNotEmpty && !RegExp(r'\s$').hasMatch(before);
+      replacedBefore = '$before${needsSpace ? ' ' : ''}@${user.uname} ';
+    }
+    final nextText = '$replacedBefore$after';
+    _inputCtrl.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: replacedBefore.length),
+    );
+    setState(() => _showAtPicker = false);
+    _inputFocus.requestFocus();
+  }
+
+  void _triggerToolbarAt() {
+    if (_showAtPicker) {
+      setState(() => _showAtPicker = false);
+      return;
+    }
+    final text = _inputCtrl.text;
+    final rawSel = _inputCtrl.selection.baseOffset;
+    final insertAt = (rawSel >= 0 && rawSel <= text.length)
+        ? rawSel
+        : text.length;
+    final before = text.substring(0, insertAt);
+    final after = text.substring(insertAt);
+    final needsSpace =
+        before.isNotEmpty && !RegExp(r'\s$').hasMatch(before);
+    final insertToken = needsSpace ? ' @' : '@';
+    final nextText = '$before$insertToken$after';
+    _inputCtrl.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(
+        offset: insertAt + insertToken.length,
+      ),
+    );
+    _inputFocus.requestFocus();
+    _updateAtCandidates('');
+  }
+
+  void _insertEmoteToken(String token) {
+    final text = _inputCtrl.text;
+    final rawSel = _inputCtrl.selection.baseOffset;
+    final insertAt = (rawSel >= 0 && rawSel <= text.length)
+        ? rawSel
+        : text.length;
+    final nextText =
+        '${text.substring(0, insertAt)}$token${text.substring(insertAt)}';
+    _inputCtrl.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: insertAt + token.length),
+    );
+    setState(() => _showEmojiPicker = false);
+    _inputFocus.requestFocus();
+  }
+
+  void _startReply(CommentItem target, {int? rootRpid}) {
+    setState(() {
+      _replyTarget = target;
+      _replyRootRpid = rootRpid ?? target.rpid;
+      _showAtPicker = false;
+      _showEmojiPicker = false;
+    });
+    _inputFocus.requestFocus();
+  }
+
+  void _clearReplyTarget() {
+    setState(() {
+      _replyTarget = null;
+      _replyRootRpid = null;
+    });
+  }
+
+  void _dismissPopovers() {
+    if (_showAtPicker || _showEmojiPicker) {
+      setState(() {
+        _showAtPicker = false;
+        _showEmojiPicker = false;
+      });
+    }
+  }
+
+  Future<void> _submitComment() async {
+    final raw = _inputCtrl.text.trim();
+    if (raw.isEmpty || _posting || widget.oid <= 0) return;
+    if (!await _ensureLogin()) return;
+
+    final target = _replyTarget;
+    final rootId = _replyRootRpid;
+    // Bilibili expects "回复 @用户名 :正文" when replying to a sub-reply
+    final isReplyingSub =
+        target != null && rootId != null && target.rpid != rootId;
+    final message = isReplyingSub ? '回复 @${target.uname} :$raw' : raw;
+
+    setState(() => _posting = true);
+    try {
+      await VideoApi.postComment(
+        oid: widget.oid,
+        message: message,
+        rootRpid: rootId,
+        parentRpid: target?.rpid,
+      );
+      if (!mounted) return;
+      _inputCtrl.clear();
+      setState(() {
+        _posting = false;
+        _replyTarget = null;
+        _replyRootRpid = null;
+        _showAtPicker = false;
+        _showEmojiPicker = false;
+      });
+      _toast('评论发布成功');
+      widget.onCommentPosted?.call();
+      await _loadComments(reset: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _posting = false);
+      _toast(FormatUtils.friendlyError(e, '评论发布失败，请稍后重试'));
+    }
+  }
+
+  CommentItem? _findByRpid(int rpid) {
+    for (final c in _comments) {
+      if (c.rpid == rpid) return c;
+      for (final sub in c.previewReplies) {
+        if (sub.rpid == rpid) return sub;
+      }
+    }
+    return null;
+  }
+
+  void _replaceByRpid(int rpid, CommentItem Function(CommentItem) transform) {
+    for (int i = 0; i < _comments.length; i++) {
+      final c = _comments[i];
+      if (c.rpid == rpid) {
+        _comments[i] = transform(c);
+        return;
+      }
+      final subIdx = c.previewReplies.indexWhere((s) => s.rpid == rpid);
+      if (subIdx >= 0) {
+        final nextSubs = List<CommentItem>.from(c.previewReplies);
+        nextSubs[subIdx] = transform(nextSubs[subIdx]);
+        _comments[i] = c.copyWith(previewReplies: nextSubs);
+        return;
+      }
+    }
+  }
+
+  void _removeByRpid(int rpid) {
+    final topIdx = _comments.indexWhere((c) => c.rpid == rpid);
+    if (topIdx >= 0) {
+      _comments.removeAt(topIdx);
+      if (_total > 0) _total--;
+      widget.onTotalChanged?.call(_total);
+      return;
+    }
+    for (int i = 0; i < _comments.length; i++) {
+      final c = _comments[i];
+      final subIdx = c.previewReplies.indexWhere((s) => s.rpid == rpid);
+      if (subIdx >= 0) {
+        final nextSubs = List<CommentItem>.from(c.previewReplies)
+          ..removeAt(subIdx);
+        _comments[i] = c.copyWith(
+          previewReplies: nextSubs,
+          replyCount: (c.replyCount - 1).clamp(0, 9999999),
+        );
+        if (_total > 0) _total--;
+        widget.onTotalChanged?.call(_total);
+        return;
+      }
+    }
+  }
+
+  Future<void> _onLikeComment(CommentItem item) async {
+    if (!await _ensureLogin()) return;
+    final rpid = item.rpid;
+    final current = _findByRpid(rpid) ?? item;
+    final nextLiked = !current.liked;
+    final prevLiked = current.liked;
+    final prevDisliked = current.disliked;
+    final prevCount = current.likeCount;
+
+    setState(() {
+      _replaceByRpid(
+        rpid,
+        (c) => c.copyWith(
+          liked: nextLiked,
+          disliked: nextLiked ? false : c.disliked,
+          likeCount: (c.likeCount + (nextLiked ? 1 : -1)).clamp(0, 999999999),
+        ),
+      );
+    });
+
+    try {
+      await VideoApi.likeComment(
+        oid: current.oid > 0 ? current.oid : widget.oid,
+        rpid: rpid,
+        like: nextLiked,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _replaceByRpid(
+          rpid,
+          (c) => c.copyWith(
+            liked: prevLiked,
+            disliked: prevDisliked,
+            likeCount: prevCount,
+          ),
+        );
+      });
+      _toast(FormatUtils.friendlyError(e, '点赞失败，请稍后重试'));
+    }
+  }
+
+  Future<void> _onDislikeComment(CommentItem item) async {
+    if (!await _ensureLogin()) return;
+    final rpid = item.rpid;
+    final current = _findByRpid(rpid) ?? item;
+    final nextDisliked = !current.disliked;
+    final prevLiked = current.liked;
+    final prevDisliked = current.disliked;
+    final prevCount = current.likeCount;
+
+    setState(() {
+      _replaceByRpid(
+        rpid,
+        (c) => c.copyWith(
+          disliked: nextDisliked,
+          liked: nextDisliked ? false : c.liked,
+          likeCount: (nextDisliked && c.liked)
+              ? (c.likeCount - 1).clamp(0, 999999999)
+              : c.likeCount,
+        ),
+      );
+    });
+
+    try {
+      await VideoApi.dislikeComment(
+        oid: current.oid > 0 ? current.oid : widget.oid,
+        rpid: rpid,
+        dislike: nextDisliked,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _replaceByRpid(
+          rpid,
+          (c) => c.copyWith(
+            liked: prevLiked,
+            disliked: prevDisliked,
+            likeCount: prevCount,
+          ),
+        );
+      });
+      _toast(FormatUtils.friendlyError(e, '操作失败，请稍后重试'));
+    }
+  }
+
+  Future<void> _onDeleteComment(CommentItem item) async {
+    final confirmed = await showBiliDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除评论'),
+        content: const Text('确定要删除这条评论吗？删除后将无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await VideoApi.deleteComment(
+        oid: item.oid > 0 ? item.oid : widget.oid,
+        rpid: item.rpid,
+      );
+      if (!mounted) return;
+      setState(() => _removeByRpid(item.rpid));
+      _toast('已删除评论');
+    } catch (e) {
+      _toast(FormatUtils.friendlyError(e, '删除失败，请稍后重试'));
+    }
+  }
+
+  Future<void> _openSubRepliesDialog(CommentItem root) async {
+    await showBiliDialog<void>(
+      context: context,
+      builder: (_) => _SubRepliesDialog(
+        root: root,
+        oid: root.oid > 0 ? root.oid : widget.oid,
+        ownerMid: widget.ownerMid,
+        onSeekTimestamp: widget.onSeekTimestamp,
+        onRequireLogin: _ensureLogin,
+        onRootUpdated: (updated) {
+          if (!mounted) return;
+          setState(() {
+            _replaceByRpid(updated.rpid, (_) => updated);
+          });
+        },
+        onRootDeleted: () {
+          if (!mounted) return;
+          setState(() => _removeByRpid(root.rpid));
+        },
+      ),
+    );
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final header = _buildHeaderBar(theme);
+    final composer = _buildComposer(theme);
+    final listWithPopovers = Expanded(
+      child: Stack(
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _dismissPopovers,
+            child: _buildCommentList(theme),
+          ),
+          _buildPopoverLayer(theme),
+        ],
+      ),
+    );
+
+    return Column(
+      children: [
+        header,
+        if (!widget.compact) ...[
+          composer,
+          const Divider(height: 1),
+          listWithPopovers,
+        ] else ...[
+          const Divider(height: 1),
+          listWithPopovers,
+          const Divider(height: 1),
+          composer,
+        ],
+      ],
+    );
+  }
+
+  Widget _buildHeaderBar(ThemeData theme) {
+    final displayCount = _total > 0 ? _total : widget.totalHint;
+    final activeText = theme.colorScheme.onSurface;
+    final muted = theme.colorScheme.onSurfaceVariant;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        widget.compact ? 14 : 16,
+        widget.compact ? 10 : 10,
+        widget.compact ? 8 : 10,
+        8,
+      ),
+      child: Row(
+        children: [
+          Text(
+            widget.headerTitle ?? '评论',
+            style: TextStyle(
+              fontSize: widget.compact ? 15 : 15.5,
+              fontWeight: FontWeight.w700,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+          if (displayCount > 0) ...[
+            const SizedBox(width: 6),
+            Text(
+              FormatUtils.formatCount(displayCount),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: muted,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+          const SizedBox(width: 16),
+          _CommentSortTab(
+            label: '最热',
+            selected: _mode == 3,
+            activeColor: activeText,
+            mutedColor: muted,
+            onTap: () {
+              if (_mode != 3) {
+                setState(() => _mode = 3);
+                _loadComments(reset: true);
+              }
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Container(
+              width: 1,
+              height: 11,
+              color: theme.dividerColor,
+            ),
+          ),
+          _CommentSortTab(
+            label: '最新',
+            selected: _mode == 2,
+            activeColor: activeText,
+            mutedColor: muted,
+            onTap: () {
+              if (_mode != 2) {
+                setState(() => _mode = 2);
+                _loadComments(reset: true);
+              }
+            },
+          ),
+          const Spacer(),
+          IconButton(
+            tooltip: '刷新评论',
+            icon: Icon(Icons.refresh_rounded, size: 18, color: muted),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            padding: EdgeInsets.zero,
+            onPressed: () => _loadComments(reset: true),
+          ),
+          if (widget.onClose != null)
+            IconButton(
+              tooltip: '关闭评论',
+              icon: Icon(Icons.close_rounded, size: 19, color: muted),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              padding: EdgeInsets.zero,
+              onPressed: widget.onClose,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposer(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final surfaceFill =
+        isDark ? const Color(0xFF24262A) : const Color(0xFFF1F2F3);
+    final focusedFill =
+        isDark ? const Color(0xFF1E2023) : const Color(0xFFFFFFFF);
+    final replyAnimDur = BiliMotion.resolveDuration(
+      context,
+      const Duration(milliseconds: 160),
+    );
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        widget.compact ? 12 : 14,
+        widget.compact ? 8 : 6,
+        widget.compact ? 12 : 14,
+        widget.compact ? 10 : 12,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1:1 Bilibili Left Avatar Slot (40px diameter / radius 20) — NEVER an @ icon!
+          AnimatedPadding(
+            duration: replyAnimDur,
+            curve: BiliMotion.easeOut,
+            padding: EdgeInsets.only(top: _replyTarget != null ? 28 : 2),
+            child: ValueListenableBuilder<BiliUser?>(
+              valueListenable: AppState.instance.authNotifier,
+              builder: (context, user, _) {
+                if (user != null && user.face.isNotEmpty) {
+                  return BiliAvatar(
+                    url: user.face,
+                    radius: 20,
+                    onTap: () => AppNavigator.openSpace(
+                      context,
+                      user.mid,
+                      uname: user.uname,
+                    ),
+                  );
+                }
+                return Tooltip(
+                  message: '点击登录后发表评论',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _ensureLogin,
+                      child: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isDark
+                              ? const Color(0xFF2C2F35)
+                              : const Color(0xFFEAECEF),
+                          border: Border.all(
+                            color: theme.dividerColor.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: BiliTvMark(
+                          size: 19,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedSize(
+                  duration: replyAnimDur,
+                  curve: BiliMotion.easeOut,
+                  alignment: Alignment.topLeft,
+                  child: _replyTarget == null
+                      ? const SizedBox.shrink()
+                      : Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: BiliTheme.biliBlue.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  '回复 @${_replyTarget!.uname}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: _kLinkBlue,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: _clearReplyTarget,
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        '取消',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: _kLinkBlue,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      SizedBox(width: 2),
+                                      Icon(
+                                        Icons.close_rounded,
+                                        size: 13,
+                                        color: _kLinkBlue,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                ),
+                AnimatedContainer(
+                  duration: BiliMotion.resolveDuration(
+                    context,
+                    BiliMotion.hover,
+                  ),
+                  curve: BiliMotion.easeOut,
+                  decoration: BoxDecoration(
+                    color: _composerFocused ? focusedFill : surfaceFill,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _composerFocused
+                          ? BiliTheme.biliBlue.withValues(alpha: 0.85)
+                          : theme.dividerColor.withValues(alpha: 0.7),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Focus(
+                        onKeyEvent: (_, event) {
+                          if (event is! KeyDownEvent) {
+                            return KeyEventResult.ignored;
+                          }
+                          if (event.logicalKey == LogicalKeyboardKey.escape) {
+                            if (_showAtPicker || _showEmojiPicker) {
+                              _dismissPopovers();
+                              return KeyEventResult.handled;
+                            }
+                            if (_replyTarget != null) {
+                              _clearReplyTarget();
+                              return KeyEventResult.handled;
+                            }
+                          }
+                          final isEnter = event.logicalKey ==
+                                  LogicalKeyboardKey.enter ||
+                              event.logicalKey ==
+                                  LogicalKeyboardKey.numpadEnter;
+                          if (isEnter &&
+                              HardwareKeyboard.instance.isControlPressed) {
+                            _submitComment();
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: TextField(
+                          controller: _inputCtrl,
+                          focusNode: _inputFocus,
+                          minLines: 1,
+                          maxLines: 4,
+                          keyboardType: TextInputType.multiline,
+                          textInputAction: TextInputAction.newline,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.45,
+                            color: theme.colorScheme.onSurface,
+                          ),
+                          decoration: InputDecoration(
+                            filled: false,
+                            isDense: true,
+                            hintText: _replyTarget != null
+                                ? '回复 @${_replyTarget!.uname} :'
+                                : '发一条友善的评论',
+                            hintStyle: TextStyle(
+                              fontSize: 13,
+                              color: isDark
+                                  ? BiliTheme.darkTextMuted
+                                  : BiliTheme.lightTextMuted,
+                            ),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: const EdgeInsets.fromLTRB(
+                              11,
+                              9,
+                              11,
+                              6,
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Inline Bilibili desktop composer toolbar
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+                        child: Row(
+                          children: [
+                            _ComposerToolbarBtn(
+                              key: const Key('comment_emoji_btn'),
+                              tooltip: '插入表情',
+                              active: _showEmojiPicker,
+                              activeColor: primary,
+                              mutedColor: theme.colorScheme.onSurfaceVariant,
+                              iconBuilder: (color) => BiliEmojiVectorIcon(
+                                color: color,
+                                size: 17,
+                              ),
+                              onTap: () {
+                                final next = !_showEmojiPicker;
+                                setState(() {
+                                  _showEmojiPicker = next;
+                                  if (next) _showAtPicker = false;
+                                });
+                                if (next) _ensureEmotesLoaded();
+                              },
+                            ),
+                            const SizedBox(width: 2),
+                            _ComposerToolbarBtn(
+                              key: const Key('comment_at_btn'),
+                              tooltip: '@ 提及 UP 主或好友',
+                              active: _showAtPicker,
+                              activeColor: BiliTheme.biliBlue,
+                              mutedColor: theme.colorScheme.onSurfaceVariant,
+                              iconBuilder: (color) => BiliAtVectorIcon(
+                                color: color,
+                                size: 17,
+                              ),
+                              onTap: _triggerToolbarAt,
+                            ),
+                            if (!widget.compact) ...[
+                              const SizedBox(width: 8),
+                              Text(
+                                'Ctrl+Enter',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isDark
+                                      ? BiliTheme.darkTextMuted
+                                      : BiliTheme.lightTextMuted,
+                                ),
+                              ),
+                            ],
+                            const Spacer(),
+                            ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _inputCtrl,
+                              builder: (context, val, _) {
+                                final canPost =
+                                    val.text.trim().isNotEmpty && !_posting;
+                                return _BiliPublishButton(
+                                  label: _posting ? '发送中' : '发布',
+                                  enabled: canPost,
+                                  isDark: isDark,
+                                  onPressed: canPost ? _submitComment : null,
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPopoverLayer(ThemeData theme) {
+    final atVisible = _showAtPicker && _atCandidates.isNotEmpty;
+    final emojiVisible = _showEmojiPicker;
+    final isBottomAnchored = widget.compact;
+    final anchor = isBottomAnchored ? Alignment.bottomLeft : Alignment.topLeft;
+
+    return Positioned(
+      left: 12,
+      right: 12,
+      top: isBottomAnchored ? null : 6,
+      bottom: isBottomAnchored ? 6 : null,
+      child: Stack(
+        alignment: anchor,
+        children: [
+          BiliOriginPopover(
+            visible: atVisible,
+            origin: anchor,
+            builder: (ctx) => _buildAtPopoverCard(theme),
+          ),
+          BiliOriginPopover(
+            visible: emojiVisible,
+            origin: anchor,
+            builder: (ctx) => _buildEmojiPopoverCard(theme),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAtPopoverCard(ThemeData theme) {
+    return Material(
+      elevation: 8,
+      borderRadius: BorderRadius.circular(10),
+      color: theme.colorScheme.surface,
+      child: Container(
+        width: double.infinity,
+        constraints: const BoxConstraints(maxHeight: 230),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: theme.dividerColor),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+              child: Row(
+                children: [
+                  Text(
+                    _atQuery.isEmpty ? '选择要 @ 的人' : '搜索 "@$_atQuery"',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _showAtPicker = false),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 15,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: Scrollbar(
+                controller: _atListScrollCtrl,
+                child: ListView.builder(
+                  controller: _atListScrollCtrl,
+                  shrinkWrap: true,
+                  itemCount: _atCandidates.length,
+                  itemBuilder: (context, i) {
+                    final u = _atCandidates[i];
+                    return ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: BiliAvatar(url: u.face, radius: 14),
+                      title: Text(
+                        FormatUtils.safeText(u.uname, '未知用户'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      subtitle: u.sign.isNotEmpty
+                          ? Text(
+                              u.sign,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            )
+                          : null,
+                      onTap: () => _insertMention(u),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _emoteTooltipName(BiliEmoteItem emote) {
+    if (emote.alias.isNotEmpty) return emote.alias;
+    final t = emote.text.trim();
+    if (t.length > 2 && t.startsWith('[') && t.endsWith(']')) {
+      return t.substring(1, t.length - 1);
+    }
+    return t;
+  }
+
+  Widget _buildEmojiPopoverCard(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    final pkgs = _activeEmotePackages;
+    final safeIdx =
+        pkgs.isEmpty ? 0 : _selectedEmotePkgIdx.clamp(0, pkgs.length - 1);
+    final activePkg = pkgs.isNotEmpty ? pkgs[safeIdx] : null;
+    final hasImageStickers =
+        activePkg != null && activePkg.emotes.any((e) => e.url.isNotEmpty);
+
+    return Material(
+      elevation: 8,
+      borderRadius: BorderRadius.circular(10),
+      color: theme.colorScheme.surface,
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: theme.dividerColor),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header bar with active package name & close button
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+              child: Row(
+                children: [
+                  Text(
+                    activePkg?.name ?? 'B 站表情',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const Spacer(),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _showEmojiPicker = false),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 15,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            // Scrollable Sticker Grid / Kaomoji Panel
+            SizedBox(
+              height: widget.compact ? 168 : 188,
+              child: _loadingEmotes && pkgs.isEmpty
+                  ? const Center(
+                      child: BiliTvLoadingIndicator(size: 28, label: '加载表情包...'),
+                    )
+                  : activePkg == null || activePkg.emotes.isEmpty
+                      ? Center(
+                          child: Text(
+                            '暂无可用表情',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        )
+                      : Scrollbar(
+                          controller: _emojiGridScrollCtrl,
+                          child: hasImageStickers
+                              ? GridView.builder(
+                                  controller: _emojiGridScrollCtrl,
+                                  padding: const EdgeInsets.all(10),
+                                  gridDelegate:
+                                      const SliverGridDelegateWithMaxCrossAxisExtent(
+                                    maxCrossAxisExtent: 44,
+                                    mainAxisSpacing: 6,
+                                    crossAxisSpacing: 6,
+                                    childAspectRatio: 1.0,
+                                  ),
+                                  itemCount: activePkg.emotes.length,
+                                  itemBuilder: (context, index) {
+                                    final emote = activePkg.emotes[index];
+                                    return _EmoteStickerTile(
+                                      emote: emote,
+                                      tooltip: _emoteTooltipName(emote),
+                                      isDark: isDark,
+                                      onTap: () =>
+                                          _insertEmoteToken(emote.text),
+                                    );
+                                  },
+                                )
+                              : SingleChildScrollView(
+                                  controller: _emojiGridScrollCtrl,
+                                  padding: const EdgeInsets.all(10),
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: activePkg.emotes.map((emote) {
+                                      return _EmoteTextChip(
+                                        label: emote.alias.isNotEmpty &&
+                                                emote.text.startsWith('[')
+                                            ? '[${emote.alias}]'
+                                            : emote.text,
+                                        isDark: isDark,
+                                        onTap: () =>
+                                            _insertEmoteToken(emote.text),
+                                      );
+                                    }).toList(),
+                                  ),
+                                ),
+                        ),
+            ),
+            // Official Bilibili Bottom Package Category Tab Strip
+            if (pkgs.isNotEmpty) ...[
+              const Divider(height: 1),
+              Container(
+                height: 36,
+                width: double.infinity,
+                color: isDark ? BiliTheme.darkCard : BiliTheme.lightBg,
+                child: SingleChildScrollView(
+                  controller: _emojiTabScrollCtrl,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: List.generate(pkgs.length, (i) {
+                      final pkg = pkgs[i];
+                      final selected = i == safeIdx;
+                      return _EmotePackageTab(
+                        pkg: pkg,
+                        selected: selected,
+                        isDark: isDark,
+                        onTap: () {
+                          if (_selectedEmotePkgIdx != i) {
+                            setState(() => _selectedEmotePkgIdx = i);
+                            if (_emojiGridScrollCtrl.hasClients) {
+                              _emojiGridScrollCtrl.jumpTo(0);
+                            }
+                          }
+                        },
+                      );
+                    }),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCommentList(ThemeData theme) {
+    if (_comments.isEmpty && _loading) {
+      return SingleChildScrollView(
+        controller: _listScrollCtrl,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: BiliCommentSkeletonList(itemCount: widget.compact ? 4 : 5),
+      );
+    }
+
+    if (_comments.isEmpty && _error != null) {
+      return BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.networkError,
+        message: _error!,
+        actionLabel: '重新加载',
+        onAction: () => _loadComments(reset: true),
+        size: widget.compact ? 60 : 68,
+      );
+    }
+
+    if (_comments.isEmpty) {
+      return BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '还没有评论，快来抢沙发吧~',
+        size: widget.compact ? 60 : 68,
+      );
+    }
+
+    final currentMid = AppState.instance.currentMid;
+
+    return Scrollbar(
+      controller: _listScrollCtrl,
+      child: ListView.separated(
+        controller: _listScrollCtrl,
+        padding: EdgeInsets.fromLTRB(
+          widget.compact ? 12 : 14,
+          10,
+          widget.compact ? 12 : 14,
+          20,
+        ),
+        itemCount: _comments.length + 1,
+        separatorBuilder: (_, idx) => idx < _comments.length - 1
+            ? Divider(
+                height: 22,
+                color: theme.dividerColor.withValues(alpha: 0.55),
+              )
+            : const SizedBox(height: 8),
+        itemBuilder: (context, index) {
+          if (index == _comments.length) {
+            if (_loading) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Center(child: BiliTvLoadingIndicator(size: 28)),
+              );
+            }
+            if (_error != null) {
+              return Center(
+                child: TextButton(
+                  onPressed: () => _loadComments(),
+                  child: Text('${_error!} · 点击重试'),
+                ),
+              );
+            }
+            if (_isEnd) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Center(
+                  child: Text(
+                    '没有更多评论了',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              );
+            }
+            return Center(
+              child: TextButton(
+                onPressed: () => _loadComments(),
+                child: const Text('加载更多评论'),
+              ),
+            );
+          }
+
+          final item = _comments[index];
+          final isHotComment = _mode == 3 &&
+              !item.isPinned &&
+              item.likeCount >= 200 &&
+              index < 5;
+          return _BiliCommentCard(
+            item: item,
+            ownerMid: widget.ownerMid,
+            currentUserMid: currentMid,
+            compact: widget.compact,
+            isHotComment: isHotComment,
+            onSeekTimestamp: widget.onSeekTimestamp,
+            onLike: () => _onLikeComment(item),
+            onDislike: () => _onDislikeComment(item),
+            onReply: () => _startReply(item),
+            onDelete: () => _onDeleteComment(item),
+            onLikeSub: _onLikeComment,
+            onDislikeSub: _onDislikeComment,
+            onReplySub: (sub) => _startReply(sub, rootRpid: item.rpid),
+            onDeleteSub: _onDeleteComment,
+            onOpenReplies: () => _openSubRepliesDialog(item),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Top-level 1:1 Bilibili desktop comment card with 42px avatar, rich body,
+/// action footer, and 24px-avatar inline sub-replies (楼中楼).
+class _BiliCommentCard extends StatelessWidget {
+  final CommentItem item;
+  final int ownerMid;
+  final int currentUserMid;
+  final bool compact;
+  final bool isHotComment;
+  final ValueChanged<Duration>? onSeekTimestamp;
+  final VoidCallback onLike;
+  final VoidCallback onDislike;
+  final VoidCallback onReply;
+  final VoidCallback onDelete;
+  final ValueChanged<CommentItem> onLikeSub;
+  final ValueChanged<CommentItem> onDislikeSub;
+  final ValueChanged<CommentItem> onReplySub;
+  final ValueChanged<CommentItem> onDeleteSub;
+  final VoidCallback onOpenReplies;
+  final bool showSubReplies;
+
+  const _BiliCommentCard({
+    required this.item,
+    required this.ownerMid,
+    required this.currentUserMid,
+    required this.compact,
+    this.isHotComment = false,
+    this.onSeekTimestamp,
+    required this.onLike,
+    required this.onDislike,
+    required this.onReply,
+    required this.onDelete,
+    required this.onLikeSub,
+    required this.onDislikeSub,
+    required this.onReplySub,
+    required this.onDeleteSub,
+    required this.onOpenReplies,
+    this.showSubReplies = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isVideoUp = ownerMid > 0 && item.mid == ownerMid;
+    final isOwn = currentUserMid > 0 && item.mid == currentUserMid;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1:1 Bilibili Top-Level Comment Avatar: 42px (radius: 21) in fixed-width column
+        SizedBox(
+          width: compact ? 44 : 48,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: BiliAvatar(
+              url: item.avatar,
+              radius: 21,
+              pendantUrl: item.pendantUrl,
+              officialType: item.officialType,
+              onTap: () => AppNavigator.openSpace(
+                context,
+                item.mid,
+                uname: item.uname,
+              ),
+            ),
+          ),
+        ),
+        SizedBox(width: compact ? 8 : 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Username Header Row (never crushed, NO UP主觉得很赞 here!)
+              _CommentAuthorHeader(
+                uname: item.uname,
+                mid: item.mid,
+                level: item.level,
+                isVip: item.isVip,
+                isVideoUp: isVideoUp,
+                fansMedalName: item.fansMedalName,
+                fansMedalLevel: item.fansMedalLevel,
+                fontSize: 13,
+              ),
+              const SizedBox(height: 5),
+              // Rich Comment Body (with pinned/hot badge, @mentions, emotes, clickable timestamps, expand clamp)
+              _RichCommentBody(
+                item: item,
+                isSubReply: false,
+                isHotComment: isHotComment,
+                fontSize: 13.5,
+                onSeekTimestamp: onSeekTimestamp,
+              ),
+              if (item.pictures.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _CommentPicturesGrid(pictures: item.pictures),
+              ],
+              const SizedBox(height: 7),
+              // Footer Meta Row (time, IP location, Like, Dislike, Reply, Delete, UP主觉得很赞)
+              _CommentActionFooter(
+                item: item,
+                isOwn: isOwn,
+                onLike: onLike,
+                onDislike: onDislike,
+                onReply: onReply,
+                onDelete: onDelete,
+              ),
+              // Inline Sub-Replies (楼中楼) with 24px avatars
+              if (showSubReplies &&
+                  (item.previewReplies.isNotEmpty || item.replyCount > 0)) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF222428)
+                        : const Color(0xFFF6F7F8),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (int i = 0;
+                          i < item.previewReplies.take(3).length;
+                          i++) ...[
+                        if (i > 0) const SizedBox(height: 8),
+                        _SubReplyRow(
+                          sub: item.previewReplies[i],
+                          ownerMid: ownerMid,
+                          currentUserMid: currentUserMid,
+                          onSeekTimestamp: onSeekTimestamp,
+                          onLike: () => onLikeSub(item.previewReplies[i]),
+                          onDislike: () => onDislikeSub(item.previewReplies[i]),
+                          onReply: () => onReplySub(item.previewReplies[i]),
+                          onDelete: () => onDeleteSub(item.previewReplies[i]),
+                        ),
+                      ],
+                      if (item.replyCount > item.previewReplies.take(3).length ||
+                          item.replyCount > 3) ...[
+                        if (item.previewReplies.isNotEmpty)
+                          const SizedBox(height: 6),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onOpenReplies,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text.rich(
+                                TextSpan(
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                  children: [
+                                    TextSpan(
+                                      text: '共 ${item.replyCount} 条回复，',
+                                    ),
+                                    const TextSpan(
+                                      text: '点击查看',
+                                      style: TextStyle(
+                                        color: _kLinkBlue,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 1:1 Bilibili Sub-Reply (楼中楼) row with 24px (radius: 12) avatar and NO double-colon bug.
+class _SubReplyRow extends StatelessWidget {
+  final CommentItem sub;
+  final int ownerMid;
+  final int currentUserMid;
+  final ValueChanged<Duration>? onSeekTimestamp;
+  final VoidCallback onLike;
+  final VoidCallback onDislike;
+  final VoidCallback onReply;
+  final VoidCallback onDelete;
+
+  const _SubReplyRow({
+    required this.sub,
+    required this.ownerMid,
+    required this.currentUserMid,
+    this.onSeekTimestamp,
+    required this.onLike,
+    required this.onDislike,
+    required this.onReply,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isVideoUp = ownerMid > 0 && sub.mid == ownerMid;
+    final isOwn = currentUserMid > 0 && sub.mid == currentUserMid;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1:1 Bilibili Sub-Reply Avatar: 24px (radius: 12)
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: BiliAvatar(
+            url: sub.avatar,
+            radius: 12,
+            officialType: sub.officialType,
+            onTap: () => AppNavigator.openSpace(
+              context,
+              sub.mid,
+              uname: sub.uname,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _CommentAuthorHeader(
+                uname: sub.uname,
+                mid: sub.mid,
+                level: sub.level,
+                isVip: sub.isVip,
+                isVideoUp: isVideoUp,
+                fansMedalName: sub.fansMedalName,
+                fansMedalLevel: sub.fansMedalLevel,
+                fontSize: 12.5,
+              ),
+              const SizedBox(height: 3),
+              _RichCommentBody(
+                item: sub,
+                isSubReply: true,
+                fontSize: 12.8,
+                onSeekTimestamp: onSeekTimestamp,
+              ),
+              if (sub.pictures.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                _CommentPicturesGrid(pictures: sub.pictures, size: 72),
+              ],
+              const SizedBox(height: 4),
+              _CommentActionFooter(
+                item: sub,
+                isOwn: isOwn,
+                compact: true,
+                onLike: onLike,
+                onDislike: onDislike,
+                onReply: onReply,
+                onDelete: onDelete,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CommentAuthorHeader extends StatelessWidget {
+  final String uname;
+  final int mid;
+  final int level;
+  final bool isVip;
+  final bool isVideoUp;
+  final String fansMedalName;
+  final int fansMedalLevel;
+  final double fontSize;
+
+  const _CommentAuthorHeader({
+    required this.uname,
+    required this.mid,
+    required this.level,
+    required this.isVip,
+    required this.isVideoUp,
+    required this.fansMedalName,
+    required this.fansMedalLevel,
+    required this.fontSize,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final safeName = FormatUtils.safeText(uname, '匿名用户');
+
+    return Row(
+      children: [
+        Flexible(
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => AppNavigator.openSpace(context, mid, uname: safeName),
+              child: Text(
+                safeName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w600,
+                  color: isVip ? _kVipPink : theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 5),
+        BiliLevelBadge(level: level),
+        if (isVideoUp) ...[
+          const SizedBox(width: 5),
+          const BiliUpTag(filled: true),
+        ],
+        if (fansMedalName.isNotEmpty && fansMedalLevel > 0) ...[
+          const SizedBox(width: 5),
+          _FansMedalChip(name: fansMedalName, level: fansMedalLevel),
+        ],
+      ],
+    );
+  }
+}
+
+class _FansMedalChip extends StatelessWidget {
+  final String name;
+  final int level;
+
+  const _FansMedalChip({required this.name, required this.level});
+
+  static ({Color start, Color end}) _tierColors(int lv) {
+    if (lv >= 21) {
+      // 21+: royal-gold
+      return (start: const Color(0xFFECA934), end: const Color(0xFFC88318));
+    }
+    if (lv >= 17) {
+      // 17-20: coral-red
+      return (start: const Color(0xFFEC6C5C), end: const Color(0xFFD64B3C));
+    }
+    if (lv >= 13) {
+      // 13-16: rose-pink
+      return (start: const Color(0xFFD86B94), end: const Color(0xFFC24E7C));
+    }
+    if (lv >= 9) {
+      // 9-12: lavender
+      return (start: const Color(0xFF8D7CE6), end: const Color(0xFF7360D4));
+    }
+    if (lv >= 5) {
+      // 5-8: slate-blue
+      return (start: const Color(0xFF607FA3), end: const Color(0xFF476385));
+    }
+    // 1-4: teal
+    return (start: const Color(0xFF4EBF9B), end: const Color(0xFF36A382));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tier = _tierColors(level);
+    final levelTextColor = isDark ? tier.start : tier.end;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark ? BiliTheme.darkCard : Colors.white,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: tier.end.withValues(alpha: isDark ? 0.85 : 0.78),
+          width: 0.9,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [tier.start, tier.end],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 0.8),
+            constraints: const BoxConstraints(maxWidth: 66),
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 9,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 0.8),
+            child: Text(
+              '$level',
+              style: TextStyle(
+                color: levelTextColor,
+                fontSize: 9,
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                height: 1.2,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CommentActionFooter extends StatelessWidget {
+  final CommentItem item;
+  final bool isOwn;
+  final bool compact;
+  final VoidCallback onLike;
+  final VoidCallback onDislike;
+  final VoidCallback onReply;
+  final VoidCallback onDelete;
+
+  const _CommentActionFooter({
+    required this.item,
+    required this.isOwn,
+    this.compact = false,
+    required this.onLike,
+    required this.onDislike,
+    required this.onReply,
+    required this.onDelete,
+  });
+
+  String _formatLocation(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty || cleaned.toLowerCase() == 'null') return '';
+    if (cleaned.startsWith('IP属地')) return cleaned;
+    return 'IP属地：$cleaned';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final primary = theme.colorScheme.primary;
+    final timeStr = FormatUtils.formatTimestamp(item.ctime);
+    final locStr = _formatLocation(item.location);
+
+    return Wrap(
+      spacing: compact ? 10 : 12,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (timeStr.isNotEmpty)
+          Text(
+            timeStr,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: muted,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        if (!compact && locStr.isNotEmpty)
+          Text(
+            locStr,
+            style: TextStyle(fontSize: 11.5, color: muted),
+          ),
+        // Like button with 240ms popOut bounce + 5 pink micro-sparks & #00AEEC hover
+        _AnimatedCommentLikeButton(
+          liked: item.liked,
+          likeCount: item.likeCount,
+          activeColor: primary,
+          mutedColor: muted,
+          hoverColor: BiliTheme.biliBlue,
+          onTap: onLike,
+        ),
+        // Dislike button with #00AEEC hover
+        _HoverDislikeButton(
+          disliked: item.disliked,
+          activeColor: primary,
+          mutedColor: muted,
+          hoverColor: BiliTheme.biliBlue,
+          onTap: onDislike,
+        ),
+        // Reply button with #00AEEC hover
+        _HoverFooterTextButton(
+          label: '回复',
+          idleColor: muted,
+          hoverColor: BiliTheme.biliBlue,
+          onTap: onReply,
+        ),
+        // Delete own comment with #00AEEC hover
+        if (isOwn)
+          _HoverFooterTextButton(
+            label: '删除',
+            idleColor: muted,
+            hoverColor: BiliTheme.biliBlue,
+            onTap: onDelete,
+          ),
+        // Official Bilibili placement: UP主觉得很赞 in the footer meta row!
+        if (item.upLiked)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: BiliTheme.biliPink.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: const Text(
+              'UP主觉得很赞',
+              style: TextStyle(
+                fontSize: 10.5,
+                color: BiliTheme.biliPink,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Renders rich Bilibili comment text with:
+/// - Official [BiliPinnedTag] (`置顶`) or [BiliHotCommentTag] (`热评`) at start
+/// - Clean sub-reply `回复 @Target : body` parsing (NO double-colon prefix!)
+/// - Clickable `@mentions` resolving `mid` via `atNameToMid`
+/// - Inline `[emote]` sticker `WidgetSpan`s (`thumbType: BiliThumbType.micro`)
+/// - Clickable video timestamps (`01:23`, `1:02:05`) invoking [onSeekTimestamp]
+/// - Automatic 6-line clamp with smooth [AnimatedSize] `"展开"` / `"收起"` toggle
+class _RichCommentBody extends StatefulWidget {
+  final CommentItem item;
+  final bool isSubReply;
+  final bool isHotComment;
+  final double fontSize;
+  final ValueChanged<Duration>? onSeekTimestamp;
+
+  const _RichCommentBody({
+    required this.item,
+    required this.isSubReply,
+    this.isHotComment = false,
+    required this.fontSize,
+    this.onSeekTimestamp,
+  });
+
+  @override
+  State<_RichCommentBody> createState() => _RichCommentBodyState();
+}
+
+class _RichCommentBodyState extends State<_RichCommentBody> {
+  static final RegExp _subReplyLeadRegex = RegExp(
+    r'^回复\s+@([^@\n:：]{1,30}?)\s*[:：]\s*',
+  );
+  static final RegExp _tokenRegex = RegExp(
+    r'(\[[^\[\]]{1,24}\])|(@[^\s@:：,，。!！?？]+)|((?<![:\d])(?:\d{1,2}:)?[0-5]?\d:[0-5]\d(?![:\d]))',
+  );
+
+  final List<TapGestureRecognizer> _recognizers = [];
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(covariant _RichCommentBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.rpid != widget.item.rpid) {
+      _expanded = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _clearRecognizers();
+    super.dispose();
+  }
+
+  void _clearRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  TapGestureRecognizer _makeTap(VoidCallback onTap) {
+    final rec = TapGestureRecognizer()..onTap = onTap;
+    _recognizers.add(rec);
+    return rec;
+  }
+
+  int _resolveMentionMid(String rawName) {
+    final map = widget.item.atNameToMid;
+    if (map.isEmpty) return 0;
+    final exact = map[rawName];
+    if (exact != null && exact > 0) return exact;
+    final trimmed = rawName.trim();
+    for (final entry in map.entries) {
+      if (entry.key == trimmed || entry.key.toLowerCase() == trimmed.toLowerCase()) {
+        return entry.value;
+      }
+    }
+    return 0;
+  }
+
+  Duration? _parseTimestamp(String raw) {
+    final parts = raw.split(':');
+    if (parts.length == 2) {
+      final m = int.tryParse(parts[0]);
+      final s = int.tryParse(parts[1]);
+      if (m != null && s != null && m < 600 && s < 60) {
+        return Duration(minutes: m, seconds: s);
+      }
+    } else if (parts.length == 3) {
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      final s = int.tryParse(parts[2]);
+      if (h != null && m != null && s != null && h < 24 && m < 60 && s < 60) {
+        return Duration(hours: h, minutes: m, seconds: s);
+      }
+    }
+    return null;
+  }
+
+  List<InlineSpan> _buildSpans(BuildContext context, TextStyle baseStyle) {
+    _clearRecognizers();
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final spans = <InlineSpan>[];
+
+    if (!widget.isSubReply && widget.item.isPinned) {
+      spans.add(
+        const WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: EdgeInsets.only(right: 6),
+            child: BiliPinnedTag(),
+          ),
+        ),
+      );
+    } else if (!widget.isSubReply && widget.isHotComment) {
+      spans.add(
+        const WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: EdgeInsets.only(right: 6),
+            child: BiliHotCommentTag(),
+          ),
+        ),
+      );
+    }
+
+    String body = widget.item.message;
+
+    // 1:1 Bilibili Sub-Reply lead parsing ("回复 @TargetName :正文") without duplicate prefix
+    if (widget.isSubReply) {
+      final leadMatch = _subReplyLeadRegex.firstMatch(body);
+      if (leadMatch != null) {
+        final targetName = leadMatch.group(1) ?? '';
+        final targetMid = _resolveMentionMid(targetName);
+        spans.add(
+          TextSpan(
+            text: '回复 ',
+            style: baseStyle.copyWith(color: muted),
+          ),
+        );
+        spans.add(
+          TextSpan(
+            text: '@$targetName',
+            style: baseStyle.copyWith(
+              color: _kLinkBlue,
+              fontWeight: FontWeight.w500,
+            ),
+            recognizer: targetMid > 0
+                ? _makeTap(
+                    () => AppNavigator.openSpace(
+                      context,
+                      targetMid,
+                      uname: targetName,
+                    ),
+                  )
+                : null,
+          ),
+        );
+        spans.add(
+          TextSpan(
+            text: ' : ',
+            style: baseStyle.copyWith(color: muted),
+          ),
+        );
+        body = body.substring(leadMatch.end);
+      }
+    }
+
+    int cursor = 0;
+    for (final m in _tokenRegex.allMatches(body)) {
+      if (m.start > cursor) {
+        spans.add(
+          TextSpan(text: body.substring(cursor, m.start), style: baseStyle),
+        );
+      }
+
+      final emoteToken = m.group(1);
+      final mentionToken = m.group(2);
+      final timeToken = m.group(3);
+
+      if (emoteToken != null) {
+        final emoteUrl = widget.item.emotes[emoteToken];
+        if (emoteUrl != null && emoteUrl.isNotEmpty) {
+          spans.add(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                child: BiliImage(
+                  url: emoteUrl,
+                  width: 20,
+                  height: 20,
+                  fit: BoxFit.contain,
+                  thumbType: BiliThumbType.micro,
+                ),
+              ),
+            ),
+          );
+        } else {
+          spans.add(TextSpan(text: emoteToken, style: baseStyle));
+        }
+      } else if (mentionToken != null) {
+        final uname = mentionToken.substring(1);
+        final mid = _resolveMentionMid(uname);
+        spans.add(
+          TextSpan(
+            text: mentionToken,
+            style: baseStyle.copyWith(
+              color: _kLinkBlue,
+              fontWeight: FontWeight.w500,
+            ),
+            recognizer: mid > 0
+                ? _makeTap(
+                    () => AppNavigator.openSpace(context, mid, uname: uname),
+                  )
+                : null,
+          ),
+        );
+      } else if (timeToken != null) {
+        final duration = _parseTimestamp(timeToken);
+        if (duration != null && widget.onSeekTimestamp != null) {
+          spans.add(
+            TextSpan(
+              text: timeToken,
+              style: baseStyle.copyWith(
+                color: _kLinkBlue,
+                fontWeight: FontWeight.w500,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              recognizer: _makeTap(() => widget.onSeekTimestamp!(duration)),
+            ),
+          );
+        } else {
+          spans.add(TextSpan(text: timeToken, style: baseStyle));
+        }
+      }
+      cursor = m.end;
+    }
+
+    if (cursor < body.length) {
+      spans.add(TextSpan(text: body.substring(cursor), style: baseStyle));
+    }
+    return spans;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final baseStyle = TextStyle(
+      fontSize: widget.fontSize,
+      height: 1.5,
+      color: theme.colorScheme.onSurface,
+      leadingDistribution: TextLeadingDistribution.even,
+    );
+    final spans = _buildSpans(context, baseStyle);
+
+    final isDark = theme.brightness == Brightness.dark;
+    final linkColor = isDark ? const Color(0xFF3CC4FF) : _kLinkBlue;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: widget.item.message,
+            style: baseStyle,
+          ),
+          maxLines: 6,
+          textDirection: TextDirection.ltr,
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: constraints.maxWidth > 0 ? constraints.maxWidth : 300);
+        final needsClamp = tp.didExceedMaxLines;
+        tp.dispose();
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AnimatedSize(
+              duration: BiliMotion.resolveDuration(
+                context,
+                const Duration(milliseconds: 180),
+              ),
+              curve: BiliMotion.easeOut,
+              alignment: Alignment.topLeft,
+              child: Text.rich(
+                TextSpan(children: spans),
+                maxLines: (!_expanded && needsClamp) ? 6 : null,
+                overflow: (!_expanded && needsClamp)
+                    ? TextOverflow.ellipsis
+                    : TextOverflow.visible,
+              ),
+            ),
+            if (needsClamp)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: BiliPressScale(
+                  semanticLabel: _expanded ? '收起评论全文' : '展开评论全文',
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      _expanded ? '收起' : '展开',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: linkColor,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _CommentPicturesGrid extends StatelessWidget {
+  final List<String> pictures;
+  final double size;
+
+  const _CommentPicturesGrid({
+    required this.pictures,
+    this.size = 84,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: List.generate(pictures.length, (i) {
+        final url = pictures[i];
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _CommentPhotoLightbox.show(context, pictures, i),
+            child: BiliImage(
+              url: url,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              borderRadius: BorderRadius.circular(8),
+              thumbType: BiliThumbType.smallThumb,
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+class _CommentPhotoLightbox extends StatefulWidget {
+  final List<String> urls;
+  final int initialIndex;
+
+  const _CommentPhotoLightbox({
+    required this.urls,
+    required this.initialIndex,
+  });
+
+  static Future<void> show(
+    BuildContext context,
+    List<String> urls,
+    int initialIndex,
+  ) {
+    return showBiliDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (_) =>
+          _CommentPhotoLightbox(urls: urls, initialIndex: initialIndex),
+    );
+  }
+
+  @override
+  State<_CommentPhotoLightbox> createState() => _CommentPhotoLightboxState();
+}
+
+class _CommentPhotoLightboxState extends State<_CommentPhotoLightbox> {
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, widget.urls.length - 1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
+          if (_index > 0) setState(() => _index--);
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () {
+          if (_index + 1 < widget.urls.length) setState(() => _index++);
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(24),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 920, maxHeight: 720),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Semantics(
+                    image: true,
+                    label: '评论大图 ${_index + 1} / ${widget.urls.length}',
+                    child: InteractiveViewer(
+                      minScale: 0.8,
+                      maxScale: 4.0,
+                      child: BiliImage(
+                        url: widget.urls[_index],
+                        fit: BoxFit.contain,
+                        thumbType: BiliThumbType.original,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: IconButton.filled(
+                  tooltip: '关闭预览',
+                  style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                  icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ),
+              if (widget.urls.length > 1) ...[
+                if (_index > 0)
+                  Positioned(
+                    left: 8,
+                    child: IconButton.filled(
+                      tooltip: '上一张',
+                      style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                      icon: const Icon(
+                        Icons.chevron_left_rounded,
+                        color: Colors.white,
+                      ),
+                      onPressed: () => setState(() => _index--),
+                    ),
+                  ),
+                if (_index + 1 < widget.urls.length)
+                  Positioned(
+                    right: 8,
+                    child: IconButton.filled(
+                      tooltip: '下一张',
+                      style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                      icon: const Icon(
+                        Icons.chevron_right_rounded,
+                        color: Colors.white,
+                      ),
+                      onPressed: () => setState(() => _index++),
+                    ),
+                  ),
+                Positioned(
+                  bottom: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      '${_index + 1} / ${widget.urls.length}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Full working Sub-Replies (楼中楼) Dialog with Like, Dislike, Delete,
+/// Reply Composer, real `_hasMore` pagination, and dedicated ScrollController.
+class _SubRepliesDialog extends StatefulWidget {
+  final CommentItem root;
+  final int oid;
+  final int ownerMid;
+  final ValueChanged<Duration>? onSeekTimestamp;
+  final Future<bool> Function() onRequireLogin;
+  final ValueChanged<CommentItem> onRootUpdated;
+  final VoidCallback onRootDeleted;
+
+  const _SubRepliesDialog({
+    required this.root,
+    required this.oid,
+    required this.ownerMid,
+    this.onSeekTimestamp,
+    required this.onRequireLogin,
+    required this.onRootUpdated,
+    required this.onRootDeleted,
+  });
+
+  @override
+  State<_SubRepliesDialog> createState() => _SubRepliesDialogState();
+}
+
+class _SubRepliesDialogState extends State<_SubRepliesDialog> {
+  final ScrollController _scrollCtrl = ScrollController();
+  final TextEditingController _replyCtrl = TextEditingController();
+  final FocusNode _replyFocus = FocusNode();
+
+  late CommentItem _root;
+  final List<CommentItem> _items = [];
+  bool _loading = true;
+  bool _hasMore = true;
+  bool _posting = false;
+  int _page = 1;
+  String? _error;
+  CommentItem? _replyTarget;
+
+  @override
+  void initState() {
+    super.initState();
+    _root = widget.root;
+    _scrollCtrl.addListener(_onScroll);
+    _load(reset: true);
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
+    _replyCtrl.dispose();
+    _replyFocus.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (_loading || !_hasMore || !_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    if (pos.pixels >= pos.maxScrollExtent - 160) {
+      _load();
+    }
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (!reset && (_loading || !_hasMore)) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (reset) {
+        _items.clear();
+        _page = 1;
+        _hasMore = true;
+      }
+    });
+    try {
+      final list = await VideoApi.fetchSubReplies(
+        oid: widget.oid,
+        rootRpid: _root.rpid,
+        page: _page,
+      );
+      if (!mounted) return;
+      final seen = _items.map((e) => e.rpid).toSet();
+      final fresh = list.where((e) => !seen.contains(e.rpid)).toList();
+      setState(() {
+        _items.addAll(fresh);
+        _page++;
+        _hasMore = list.length >= 20;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = FormatUtils.friendlyError(e, '加载回复失败');
+      });
+    }
+  }
+
+  void _syncRoot() {
+    final updated = _root.copyWith(
+      previewReplies: _items.take(3).toList(),
+    );
+    _root = updated;
+    widget.onRootUpdated(updated);
+  }
+
+  Future<void> _toggleLike(CommentItem target, {required bool isRoot}) async {
+    if (!await widget.onRequireLogin()) return;
+    final nextLiked = !target.liked;
+    final prev = target;
+    final updated = target.copyWith(
+      liked: nextLiked,
+      disliked: nextLiked ? false : target.disliked,
+      likeCount: (target.likeCount + (nextLiked ? 1 : -1)).clamp(0, 999999999),
+    );
+    setState(() {
+      if (isRoot) {
+        _root = updated;
+      } else {
+        final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+        if (idx >= 0) _items[idx] = updated;
+      }
+    });
+    _syncRoot();
+
+    try {
+      await VideoApi.likeComment(
+        oid: widget.oid,
+        rpid: target.rpid,
+        like: nextLiked,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (isRoot) {
+          _root = prev;
+        } else {
+          final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+          if (idx >= 0) _items[idx] = prev;
+        }
+      });
+      _syncRoot();
+      _toast(FormatUtils.friendlyError(e, '点赞失败'));
+    }
+  }
+
+  Future<void> _toggleDislike(CommentItem target, {required bool isRoot}) async {
+    if (!await widget.onRequireLogin()) return;
+    final nextDisliked = !target.disliked;
+    final prev = target;
+    final updated = target.copyWith(
+      disliked: nextDisliked,
+      liked: nextDisliked ? false : target.liked,
+      likeCount: (nextDisliked && target.liked)
+          ? (target.likeCount - 1).clamp(0, 999999999)
+          : target.likeCount,
+    );
+    setState(() {
+      if (isRoot) {
+        _root = updated;
+      } else {
+        final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+        if (idx >= 0) _items[idx] = updated;
+      }
+    });
+    _syncRoot();
+
+    try {
+      await VideoApi.dislikeComment(
+        oid: widget.oid,
+        rpid: target.rpid,
+        dislike: nextDisliked,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (isRoot) {
+          _root = prev;
+        } else {
+          final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+          if (idx >= 0) _items[idx] = prev;
+        }
+      });
+      _syncRoot();
+      _toast(FormatUtils.friendlyError(e, '操作失败'));
+    }
+  }
+
+  Future<void> _deleteItem(CommentItem target, {required bool isRoot}) async {
+    final confirmed = await showBiliDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除评论'),
+        content: const Text('确定要删除这条评论吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await VideoApi.deleteComment(oid: widget.oid, rpid: target.rpid);
+      if (!mounted) return;
+      if (isRoot) {
+        widget.onRootDeleted();
+        Navigator.pop(context);
+      } else {
+        setState(() {
+          _items.removeWhere((e) => e.rpid == target.rpid);
+          _root = _root.copyWith(
+            replyCount: (_root.replyCount - 1).clamp(0, 9999999),
+          );
+        });
+        _syncRoot();
+        _toast('已删除回复');
+      }
+    } catch (e) {
+      _toast(FormatUtils.friendlyError(e, '删除失败'));
+    }
+  }
+
+  Future<void> _postReply() async {
+    final text = _replyCtrl.text.trim();
+    if (text.isEmpty || _posting) return;
+    if (!await widget.onRequireLogin()) return;
+
+    final target = _replyTarget;
+    final message =
+        target != null ? '回复 @${target.uname} :$text' : text;
+    setState(() => _posting = true);
+    try {
+      await VideoApi.postComment(
+        oid: widget.oid,
+        message: message,
+        rootRpid: _root.rpid,
+        parentRpid: target?.rpid ?? _root.rpid,
+      );
+      if (!mounted) return;
+      _replyCtrl.clear();
+      setState(() {
+        _posting = false;
+        _replyTarget = null;
+        _root = _root.copyWith(replyCount: _root.replyCount + 1);
+      });
+      await _load(reset: true);
+      _syncRoot();
+      _toast('回复发布成功');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _posting = false);
+      _toast(FormatUtils.friendlyError(e, '回复发布失败'));
+    }
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final currentMid = AppState.instance.currentMid;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 540,
+          maxHeight: (MediaQuery.sizeOf(context).height * 0.84).clamp(380.0, 620.0),
+        ),
+        child: SizedBox(
+          width: 540,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 10, 10),
+                child: Row(
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        '评论详情 (${_root.replyCount} 条回复)',
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: '关闭',
+                      icon: const Icon(Icons.close_rounded, size: 19),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+            const Divider(height: 1),
+            Expanded(
+              child: Scrollbar(
+                controller: _scrollCtrl,
+                child: ListView(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    _BiliCommentCard(
+                      item: _root,
+                      ownerMid: widget.ownerMid,
+                      currentUserMid: currentMid,
+                      compact: false,
+                      showSubReplies: false,
+                      onSeekTimestamp: widget.onSeekTimestamp,
+                      onLike: () => _toggleLike(_root, isRoot: true),
+                      onDislike: () => _toggleDislike(_root, isRoot: true),
+                      onReply: () {
+                        setState(() => _replyTarget = null);
+                        _replyFocus.requestFocus();
+                      },
+                      onDelete: () => _deleteItem(_root, isRoot: true),
+                      onLikeSub: (_) {},
+                      onDislikeSub: (_) {},
+                      onReplySub: (_) {},
+                      onDeleteSub: (_) {},
+                      onOpenReplies: () {},
+                    ),
+                    const Divider(height: 24),
+                    if (_items.isEmpty && _loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: BiliCommentSkeletonList(itemCount: 3),
+                      )
+                    else if (_items.isEmpty && _error != null)
+                      BiliEmptyStateIllustration(
+                        type: BiliEmptyIllustrationType.networkError,
+                        message: _error!,
+                        actionLabel: '点击重试',
+                        onAction: () => _load(reset: true),
+                        size: 54,
+                      )
+                    else if (_items.isEmpty)
+                      const BiliEmptyStateIllustration(
+                        type: BiliEmptyIllustrationType.empty,
+                        message: '暂无更多回复',
+                        size: 54,
+                      )
+                    else ...[
+                      for (int i = 0; i < _items.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                            height: 18,
+                            color: theme.dividerColor.withValues(alpha: 0.55),
+                          ),
+                        _SubReplyRow(
+                          sub: _items[i],
+                          ownerMid: widget.ownerMid,
+                          currentUserMid: currentMid,
+                          onSeekTimestamp: widget.onSeekTimestamp,
+                          onLike: () => _toggleLike(_items[i], isRoot: false),
+                          onDislike: () =>
+                              _toggleDislike(_items[i], isRoot: false),
+                          onReply: () {
+                            setState(() => _replyTarget = _items[i]);
+                            _replyFocus.requestFocus();
+                          },
+                          onDelete: () =>
+                              _deleteItem(_items[i], isRoot: false),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      if (_loading)
+                        const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(10),
+                            child: BiliTvLoadingIndicator(size: 26),
+                          ),
+                        )
+                      else if (_hasMore)
+                        Center(
+                          child: TextButton(
+                            onPressed: _load,
+                            child: const Text('加载更多回复'),
+                          ),
+                        )
+                      else
+                        Center(
+                          child: Text(
+                            '没有更多回复了',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedSize(
+                    duration: BiliMotion.resolveDuration(
+                      context,
+                      const Duration(milliseconds: 160),
+                    ),
+                    curve: BiliMotion.easeOut,
+                    alignment: Alignment.topLeft,
+                    child: _replyTarget == null
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.only(bottom: 6, left: 48),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: BiliTheme.biliBlue.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '回复 @${_replyTarget!.uname}',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: _kLinkBlue,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () =>
+                                          setState(() => _replyTarget = null),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 13,
+                                        color: _kLinkBlue,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                  ),
+                  Row(
+                    children: [
+                      ValueListenableBuilder<BiliUser?>(
+                        valueListenable: AppState.instance.authNotifier,
+                        builder: (context, user, _) {
+                          if (user != null && user.face.isNotEmpty) {
+                            return BiliAvatar(url: user.face, radius: 18);
+                          }
+                          return Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isDark
+                                  ? const Color(0xFF2C2F35)
+                                  : const Color(0xFFEAECEF),
+                            ),
+                            alignment: Alignment.center,
+                            child: BiliTvMark(
+                              size: 17,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Focus(
+                          onKeyEvent: (_, event) {
+                            if (event is KeyDownEvent &&
+                                (event.logicalKey == LogicalKeyboardKey.enter ||
+                                    event.logicalKey ==
+                                        LogicalKeyboardKey.numpadEnter) &&
+                                HardwareKeyboard.instance.isControlPressed) {
+                              _postReply();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: TextField(
+                            controller: _replyCtrl,
+                            focusNode: _replyFocus,
+                            minLines: 1,
+                            maxLines: 3,
+                            decoration: InputDecoration(
+                              hintText: _replyTarget != null
+                                  ? '回复 @${_replyTarget!.uname} :'
+                                  : '回复 @${_root.uname} :',
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _replyCtrl,
+                        builder: (context, val, _) {
+                          final canPost =
+                              val.text.trim().isNotEmpty && !_posting;
+                          return _BiliPublishButton(
+                            label: _posting ? '发送中' : '发布',
+                            enabled: canPost,
+                            isDark: isDark,
+                            minHeight: 36,
+                            minWidth: 60,
+                            onPressed: canPost ? _postReply : null,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// 1:1 OFFICIAL BILIBILI COMMENT MICRO-INTERACTIONS & EMOTE PICKER WIDGETS
+// =============================================================================
+
+/// Official `bilibili.com` sort tab (`最热` / `最新`) with bold dark/light active
+/// text and crisp `#00AEEC` hover highlight.
+class _CommentSortTab extends StatefulWidget {
+  final String label;
+  final bool selected;
+  final Color activeColor;
+  final Color mutedColor;
+  final VoidCallback onTap;
+
+  const _CommentSortTab({
+    required this.label,
+    required this.selected,
+    required this.activeColor,
+    required this.mutedColor,
+    required this.onTap,
+  });
+
+  @override
+  State<_CommentSortTab> createState() => _CommentSortTabState();
+}
+
+class _CommentSortTabState extends State<_CommentSortTab> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _hovered
+        ? BiliTheme.biliBlue
+        : (widget.selected ? widget.activeColor : widget.mutedColor);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w400,
+              color: color,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Hoverable composer toolbar button hosting custom Bilibili vector icons.
+class _ComposerToolbarBtn extends StatefulWidget {
+  final String tooltip;
+  final bool active;
+  final Color activeColor;
+  final Color mutedColor;
+  final Widget Function(Color color) iconBuilder;
+  final VoidCallback onTap;
+
+  const _ComposerToolbarBtn({
+    super.key,
+    required this.tooltip,
+    required this.active,
+    required this.activeColor,
+    required this.mutedColor,
+    required this.iconBuilder,
+    required this.onTap,
+  });
+
+  @override
+  State<_ComposerToolbarBtn> createState() => _ComposerToolbarBtnState();
+}
+
+class _ComposerToolbarBtnState extends State<_ComposerToolbarBtn> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.active
+        ? widget.activeColor
+        : (_hovered ? BiliTheme.biliBlue : widget.mutedColor);
+    final bg = widget.active
+        ? widget.activeColor.withValues(alpha: 0.12)
+        : (_hovered
+            ? BiliTheme.biliBlue.withValues(alpha: 0.08)
+            : Colors.transparent);
+
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            width: 28,
+            height: 26,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            alignment: Alignment.center,
+            child: widget.iconBuilder(color),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Official Bilibili Blue `发布` button (`#00AEEC` active, `#008AC5` hover,
+/// `#7FD6F5` faded disabled state when empty or posting, crisp `6px` radius).
+class _BiliPublishButton extends StatelessWidget {
+  final String label;
+  final bool enabled;
+  final bool isDark;
+  final double minWidth;
+  final double minHeight;
+  final VoidCallback? onPressed;
+
+  const _BiliPublishButton({
+    required this.label,
+    required this.enabled,
+    required this.isDark,
+    this.minWidth = 56,
+    this.minHeight = 28,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final disabledBg =
+        isDark ? _kPublishDisabledBlue.withValues(alpha: 0.45) : _kPublishDisabledBlue;
+    return BiliPressScale(
+      enabled: enabled,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: ButtonStyle(
+          minimumSize: WidgetStatePropertyAll(Size(minWidth, minHeight)),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 13),
+          ),
+          elevation: const WidgetStatePropertyAll(0),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return disabledBg;
+            if (states.contains(WidgetState.hovered)) {
+              return BiliTheme.biliBlueHover;
+            }
+            return BiliTheme.biliBlue;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return isDark ? Colors.white70 : Colors.white;
+            }
+            return Colors.white;
+          }),
+          textStyle: const WidgetStatePropertyAll(
+            TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              leadingDistribution: TextLeadingDistribution.even,
+            ),
+          ),
+        ),
+        child: Text(label),
+      ),
+    );
+  }
+}
+
+/// Clickable `32x32` image-backed sticker tile inside the Bilibili Emoji Panel.
+class _EmoteStickerTile extends StatefulWidget {
+  final BiliEmoteItem emote;
+  final String tooltip;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _EmoteStickerTile({
+    required this.emote,
+    required this.tooltip,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  State<_EmoteStickerTile> createState() => _EmoteStickerTileState();
+}
+
+class _EmoteStickerTileState extends State<_EmoteStickerTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final hoverBg = widget.isDark ? BiliTheme.darkFill : BiliTheme.lightFill;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 350),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: BiliMotion.resolveDuration(
+              context,
+              const Duration(milliseconds: 120),
+            ),
+            curve: BiliMotion.easeOut,
+            decoration: BoxDecoration(
+              color: _hovered ? hoverBg : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            alignment: Alignment.center,
+            child: widget.emote.url.isNotEmpty
+                ? BiliImage(
+                    url: widget.emote.url,
+                    width: 32,
+                    height: 32,
+                    fit: BoxFit.contain,
+                    thumbType: BiliThumbType.micro,
+                  )
+                : Text(
+                    widget.tooltip,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10.5),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Hoverable kaomoji / fallback text emote chip inside the Emoji Panel.
+class _EmoteTextChip extends StatefulWidget {
+  final String label;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _EmoteTextChip({
+    required this.label,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  State<_EmoteTextChip> createState() => _EmoteTextChipState();
+}
+
+class _EmoteTextChipState extends State<_EmoteTextChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final baseBg = widget.isDark ? BiliTheme.darkFill : BiliTheme.lightFill;
+    final hoverBg = BiliTheme.biliBlue.withValues(alpha: 0.14);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: _hovered ? hoverBg : baseBg,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 12,
+              color: _hovered
+                  ? BiliTheme.biliBlue
+                  : theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom category tab inside the Bilibili Emoji Popover (`20x20` micro icon + tooltip).
+class _EmotePackageTab extends StatefulWidget {
+  final BiliEmotePackage pkg;
+  final bool selected;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _EmotePackageTab({
+    required this.pkg,
+    required this.selected,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  State<_EmotePackageTab> createState() => _EmotePackageTabState();
+}
+
+class _EmotePackageTabState extends State<_EmotePackageTab> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bg = widget.selected
+        ? theme.colorScheme.surface
+        : (_hovered
+            ? (widget.isDark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.black.withValues(alpha: 0.04))
+            : Colors.transparent);
+    final labelColor = widget.selected
+        ? theme.colorScheme.onSurface
+        : (_hovered
+            ? BiliTheme.biliBlue
+            : theme.colorScheme.onSurfaceVariant);
+
+    return Tooltip(
+      message: widget.pkg.name,
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            color: bg,
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.pkg.iconUrl.isNotEmpty) ...[
+                  BiliImage(
+                    url: widget.pkg.iconUrl,
+                    width: 20,
+                    height: 20,
+                    fit: BoxFit.contain,
+                    thumbType: BiliThumbType.micro,
+                  ),
+                  const SizedBox(width: 4),
+                ] else if (widget.pkg.name.contains('小黄脸')) ...[
+                  BiliEmojiVectorIcon(color: labelColor, size: 15),
+                  const SizedBox(width: 4),
+                ] else if (widget.pkg.name.contains('小电视')) ...[
+                  BiliTvMark(size: 14, color: labelColor),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  widget.pkg.name,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight:
+                        widget.selected ? FontWeight.w600 : FontWeight.w400,
+                    color: labelColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Snappy 240ms `BiliMotion.popOut` comment like button (`1.0 -> 1.24 -> 1.0`)
+/// + 5 pink micro-sparks on `liked: false -> true`, isolated in [RepaintBoundary],
+/// with crisp `#00AEEC` desktop hover and full reduced-motion support.
+class _AnimatedCommentLikeButton extends StatefulWidget {
+  final bool liked;
+  final int likeCount;
+  final Color activeColor;
+  final Color mutedColor;
+  final Color hoverColor;
+  final VoidCallback onTap;
+
+  const _AnimatedCommentLikeButton({
+    required this.liked,
+    required this.likeCount,
+    required this.activeColor,
+    required this.mutedColor,
+    required this.hoverColor,
+    required this.onTap,
+  });
+
+  @override
+  State<_AnimatedCommentLikeButton> createState() =>
+      _AnimatedCommentLikeButtonState();
+}
+
+class _AnimatedCommentLikeButtonState extends State<_AnimatedCommentLikeButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  bool _hovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnimatedCommentLikeButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.liked && widget.liked && mounted) {
+      if (!BiliMotion.reduceMotion(context)) {
+        _ctrl.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = BiliMotion.reduceMotion(context);
+    final color = widget.liked
+        ? widget.activeColor
+        : (_hovered ? widget.hoverColor : widget.mutedColor);
+
+    return BiliPressScale(
+      semanticLabel: widget.likeCount > 0
+          ? '点赞，${FormatUtils.formatCount(widget.likeCount)}'
+          : '点赞',
+      onTap: widget.onTap,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _ctrl,
+                  builder: (context, child) {
+                    final animating = _ctrl.isAnimating && !reduce;
+                    double scale = 1.0;
+                    if (animating) {
+                      final t = _ctrl.value;
+                      if (t < 0.45) {
+                        final p =
+                            BiliMotion.popOut.transform((t / 0.45).clamp(0.0, 1.0));
+                        scale = 1.0 + 0.24 * p;
+                      } else {
+                        final p = BiliMotion.easeOut
+                            .transform(((t - 0.45) / 0.55).clamp(0.0, 1.0));
+                        scale = 1.24 - 0.24 * p;
+                      }
+                    }
+                    return SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        alignment: Alignment.center,
+                        children: [
+                          if (animating)
+                            Positioned.fill(
+                              child: CustomPaint(
+                                painter: _CommentLikeSparksPainter(
+                                  progress: _ctrl.value,
+                                  color: BiliTheme.biliPink,
+                                ),
+                              ),
+                            ),
+                          Transform.scale(
+                            scale: scale,
+                            child: child,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                  child: BiliLikeVectorIcon(
+                    active: widget.liked,
+                    color: color,
+                    size: 13.5,
+                  ),
+                ),
+              ),
+              if (widget.likeCount > 0) ...[
+                const SizedBox(width: 4),
+                Text(
+                  FormatUtils.formatCount(widget.likeCount),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: color,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Paints 5 tiny pink micro-sparks radiating outward when liking a comment.
+class _CommentLikeSparksPainter extends CustomPainter {
+  final double progress;
+  final Color color;
+
+  const _CommentLikeSparksPainter({
+    required this.progress,
+    required this.color,
+  });
+
+  static const List<double> _angles = [
+    -2.55,
+    -1.95,
+    -1.30,
+    -0.62,
+    0.18,
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = progress.clamp(0.0, 1.0);
+    if (t <= 0.01 || t >= 0.99) return;
+    final eased = BiliMotion.easeOut.transform(t);
+    final alpha = t < 0.22
+        ? (t / 0.22)
+        : (1.0 - ((t - 0.22) / 0.78)).clamp(0.0, 1.0);
+    final center = Offset(size.width / 2, size.height / 2);
+    final paint = Paint()
+      ..color = color.withValues(alpha: alpha * 0.92)
+      ..style = PaintingStyle.fill;
+
+    for (int i = 0; i < _angles.length; i++) {
+      final a = _angles[i];
+      final dist = 5.5 + eased * (i.isEven ? 7.5 : 6.0);
+      final r = (1.75 - eased * 1.15).clamp(0.5, 2.0);
+      final pos = Offset(
+        center.dx + math.cos(a) * dist,
+        center.dy + math.sin(a) * dist,
+      );
+      canvas.drawCircle(pos, r, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CommentLikeSparksPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
+}
+
+class _HoverDislikeButton extends StatefulWidget {
+  final bool disliked;
+  final Color activeColor;
+  final Color mutedColor;
+  final Color hoverColor;
+  final VoidCallback onTap;
+
+  const _HoverDislikeButton({
+    required this.disliked,
+    required this.activeColor,
+    required this.mutedColor,
+    required this.hoverColor,
+    required this.onTap,
+  });
+
+  @override
+  State<_HoverDislikeButton> createState() => _HoverDislikeButtonState();
+}
+
+class _HoverDislikeButtonState extends State<_HoverDislikeButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.disliked
+        ? widget.activeColor
+        : (_hovered ? widget.hoverColor : widget.mutedColor);
+    return BiliPressScale(
+      semanticLabel: '点踩',
+      onTap: widget.onTap,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          child: BiliDislikeVectorIcon(
+            active: widget.disliked,
+            color: color,
+            size: 13.5,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HoverFooterTextButton extends StatefulWidget {
+  final String label;
+  final Color idleColor;
+  final Color hoverColor;
+  final VoidCallback onTap;
+
+  const _HoverFooterTextButton({
+    required this.label,
+    required this.idleColor,
+    required this.hoverColor,
+    required this.onTap,
+  });
+
+  @override
+  State<_HoverFooterTextButton> createState() => _HoverFooterTextButtonState();
+}
+
+class _HoverFooterTextButtonState extends State<_HoverFooterTextButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: _hovered ? widget.hoverColor : widget.idleColor,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

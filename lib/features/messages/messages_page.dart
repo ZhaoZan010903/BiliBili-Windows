@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/api/message_api.dart';
 import '../../core/state/app_state.dart';
@@ -7,6 +8,9 @@ import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/message_models.dart';
+import '../../models/user_models.dart';
+import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_skeleton.dart';
 import '../auth/qr_login_dialog.dart';
 
 class MessagesPage extends StatefulWidget {
@@ -20,6 +24,9 @@ class MessagesPage extends StatefulWidget {
 
 class _MessagesPageState extends State<MessagesPage> {
   int _section = 0; // 0: 我的私信, 1: 回复我的, 2: @ 我的, 3: 收到的赞
+  int _lastMid = 0;
+  int _sectionLoadSeq = 0;
+  int _chatLoadSeq = 0;
 
   List<WhisperSession> _sessions = [];
   WhisperSession? _activeSession;
@@ -28,7 +35,13 @@ class _MessagesPageState extends State<MessagesPage> {
   bool _loadingChat = false;
   bool _sending = false;
   final TextEditingController _msgInput = TextEditingController();
+  late final FocusNode _msgFocusNode;
+
+  final ScrollController _sessionsScroll = ScrollController();
   final ScrollController _chatScroll = ScrollController();
+  final ScrollController _repliesScroll = ScrollController();
+  final ScrollController _atsScroll = ScrollController();
+  final ScrollController _likesScroll = ScrollController();
 
   List<ReplyMessageItem> _replies = [];
   List<AtMessageItem> _ats = [];
@@ -39,7 +52,10 @@ class _MessagesPageState extends State<MessagesPage> {
   @override
   void initState() {
     super.initState();
-    AppState.instance.addListener(_onAuthChanged);
+    _msgFocusNode = FocusNode(onKeyEvent: _handleComposerKey);
+    _lastMid = AppState.instance.currentMid;
+    // Listen strictly to authNotifier so refreshUnread() never re-triggers _loadSection()!
+    AppState.instance.authNotifier.addListener(_onAuthChanged);
     if (AppState.instance.isLoggedIn) {
       _loadSection(0);
     }
@@ -47,19 +63,66 @@ class _MessagesPageState extends State<MessagesPage> {
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAuthChanged);
+    AppState.instance.authNotifier.removeListener(_onAuthChanged);
     _msgInput.dispose();
+    _msgFocusNode.dispose();
+    _sessionsScroll.dispose();
     _chatScroll.dispose();
+    _repliesScroll.dispose();
+    _atsScroll.dispose();
+    _likesScroll.dispose();
     super.dispose();
   }
 
+  KeyEventResult _handleComposerKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      // Allow IME candidate selection Enter without prematurely sending
+      final composing = _msgInput.value.composing;
+      if (composing.isValid && !composing.isCollapsed) {
+        return KeyEventResult.ignored;
+      }
+      final keys = HardwareKeyboard.instance.logicalKeysPressed;
+      final shiftDown = keys.contains(LogicalKeyboardKey.shiftLeft) ||
+          keys.contains(LogicalKeyboardKey.shiftRight);
+      if (!shiftDown) {
+        _sendMessage();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
   void _onAuthChanged() {
-    if (AppState.instance.isLoggedIn && _sessions.isEmpty && !_loadingSessions) {
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    _sectionLoadSeq++;
+    _chatLoadSeq++;
+
+    // Wipe all previous account private DMs & notifications immediately
+    setState(() {
+      _sessions = [];
+      _activeSession = null;
+      _chatMessages = [];
+      _replies = [];
+      _ats = [];
+      _likes = [];
+      _loadingSessions = false;
+      _loadingChat = false;
+      _loadingFeed = false;
+      _sending = false;
+      _error = null;
+    });
+
+    if (nextMid > 0) {
       _loadSection(_section);
     }
   }
 
   Future<void> _loadSection(int index) async {
+    final seq = ++_sectionLoadSeq;
     setState(() {
       _section = index;
       _error = null;
@@ -70,7 +133,7 @@ class _MessagesPageState extends State<MessagesPage> {
       if (index == 0) {
         setState(() => _loadingSessions = true);
         final list = await MessageApi.fetchWhisperSessions();
-        if (!mounted) return;
+        if (!mounted || seq != _sectionLoadSeq) return;
 
         final merged = List<WhisperSession>.from(list);
         if (widget.initialDirectSession != null) {
@@ -92,51 +155,51 @@ class _MessagesPageState extends State<MessagesPage> {
                 (s) => s.talkerId == widget.initialDirectSession!.talkerId,
                 orElse: () => merged.first,
               )
-            : (_activeSession ?? (merged.isNotEmpty ? merged.first : null));
+            : (_activeSession != null &&
+                    merged.any((s) => s.talkerId == _activeSession!.talkerId)
+                ? _activeSession
+                : (merged.isNotEmpty ? merged.first : null));
         if (toSelect != null) {
           _selectSession(toSelect);
         }
       } else if (index == 1) {
         setState(() => _loadingFeed = true);
         final res = await MessageApi.fetchReplyMessages();
-        if (mounted) {
-          setState(() {
-            _replies = res;
-            _loadingFeed = false;
-          });
-        }
+        if (!mounted || seq != _sectionLoadSeq) return;
+        setState(() {
+          _replies = res;
+          _loadingFeed = false;
+        });
       } else if (index == 2) {
         setState(() => _loadingFeed = true);
         final res = await MessageApi.fetchAtMessages();
-        if (mounted) {
-          setState(() {
-            _ats = res;
-            _loadingFeed = false;
-          });
-        }
+        if (!mounted || seq != _sectionLoadSeq) return;
+        setState(() {
+          _ats = res;
+          _loadingFeed = false;
+        });
       } else if (index == 3) {
         setState(() => _loadingFeed = true);
         final res = await MessageApi.fetchLikeMessages();
-        if (mounted) {
-          setState(() {
-            _likes = res;
-            _loadingFeed = false;
-          });
-        }
+        if (!mounted || seq != _sectionLoadSeq) return;
+        setState(() {
+          _likes = res;
+          _loadingFeed = false;
+        });
       }
       AppState.instance.refreshUnread();
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _loadingSessions = false;
-          _loadingFeed = false;
-          _error = e.toString();
-        });
-      }
+      if (!mounted || seq != _sectionLoadSeq) return;
+      setState(() {
+        _loadingSessions = false;
+        _loadingFeed = false;
+        _error = FormatUtils.friendlyError(e);
+      });
     }
   }
 
   Future<void> _selectSession(WhisperSession session) async {
+    final seq = ++_chatLoadSeq;
     setState(() {
       _activeSession = session;
       _loadingChat = true;
@@ -145,7 +208,7 @@ class _MessagesPageState extends State<MessagesPage> {
       final msgs = await MessageApi.fetchSessionMessages(
         talkerId: session.talkerId,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _chatLoadSeq) return;
       setState(() {
         _chatMessages = msgs;
         _loadingChat = false;
@@ -159,13 +222,17 @@ class _MessagesPageState extends State<MessagesPage> {
           talkerId: session.talkerId,
           ackSeqno: msgs.last.msgSeqno,
         );
-        AppState.instance.refreshUnread();
+        if (mounted && seq == _chatLoadSeq) {
+          AppState.instance.refreshUnread();
+        }
       }
       _scrollChatToBottom();
     } catch (e) {
-      if (mounted) {
-        setState(() => _loadingChat = false);
-      }
+      if (!mounted || seq != _chatLoadSeq) return;
+      setState(() => _loadingChat = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('消息记录加载失败：${FormatUtils.friendlyError(e)}')),
+      );
     }
   }
 
@@ -183,6 +250,7 @@ class _MessagesPageState extends State<MessagesPage> {
     final me = AppState.instance.currentUser;
     if (text.isEmpty || session == null || me == null || _sending) return;
 
+    final seq = _chatLoadSeq;
     setState(() => _sending = true);
     try {
       await MessageApi.sendWhisperMessage(
@@ -193,12 +261,18 @@ class _MessagesPageState extends State<MessagesPage> {
       _msgInput.clear();
       final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       if (!mounted) return;
+      if (seq != _chatLoadSeq) {
+        setState(() => _sending = false);
+        return;
+      }
       setState(() {
         _chatMessages = [
           ..._chatMessages,
           WhisperMessage(
             msgKey: nowSec,
-            msgSeqno: (_chatMessages.isNotEmpty ? _chatMessages.last.msgSeqno : 0) + 1,
+            msgSeqno:
+                (_chatMessages.isNotEmpty ? _chatMessages.last.msgSeqno : 0) +
+                    1,
             senderUid: me.mid,
             receiverId: session.talkerId,
             msgType: 1,
@@ -217,13 +291,48 @@ class _MessagesPageState extends State<MessagesPage> {
       });
       _scrollChatToBottom();
     } catch (e) {
-      if (mounted) {
-        setState(() => _sending = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('私信发送失败：$e')),
-        );
-      }
+      if (!mounted) return;
+      setState(() => _sending = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('私信发送失败：${FormatUtils.friendlyError(e)}')),
+      );
     }
+  }
+
+  void _openNotificationTarget({
+    required String bvid,
+    required int subjectId,
+    required String title,
+    String business = '',
+    String uri = '',
+  }) {
+    final trimmedBvid = bvid.trim();
+    if (trimmedBvid.isNotEmpty) {
+      AppNavigator.openVideo(context, bvid: trimmedBvid, title: title);
+      return;
+    }
+    final lowerUri = uri.toLowerCase();
+    final lowerBiz = business.trim().toLowerCase();
+    final isVideo = lowerUri.contains('/video/') ||
+        lowerUri.contains('bilibili://video/') ||
+        lowerBiz == 'video' ||
+        lowerBiz == '视频' ||
+        lowerBiz == '稿件';
+    if (isVideo && subjectId > 0) {
+      AppNavigator.openVideo(
+        context,
+        bvid: '',
+        aid: subjectId,
+        title: title,
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('暂不支持在客户端内打开该类型内容'),
+        duration: Duration(seconds: 2),
+      ),
+    );
   }
 
   @override
@@ -231,36 +340,18 @@ class _MessagesPageState extends State<MessagesPage> {
     final theme = Theme.of(context);
     final isStandalone = widget.initialDirectSession != null;
 
-    final body = ListenableBuilder(
-      listenable: AppState.instance,
-      builder: (context, _) {
-        if (!AppState.instance.isLoggedIn) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  size: 52,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  '登录后即可使用 B 站私信聊天、@我的与回复通知',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () => QrLoginDialog.show(context),
-                  icon: const Icon(Icons.qr_code_scanner, size: 18),
-                  label: const Text('扫码登录'),
-                ),
-              ],
-            ),
+    final body = ValueListenableBuilder<BiliUser?>(
+      valueListenable: AppState.instance.authNotifier,
+      builder: (context, user, _) {
+        if (user == null) {
+          return BiliEmptyStateIllustration(
+            type: BiliEmptyIllustrationType.loginRequired,
+            message: '登录后即可使用 B 站私信聊天、@我的与回复通知',
+            actionLabel: '扫码登录',
+            onAction: () => QrLoginDialog.show(context),
           );
         }
 
-        final unread = AppState.instance.unread;
         return Row(
           children: [
             // Left Message Center Navigation
@@ -277,8 +368,7 @@ class _MessagesPageState extends State<MessagesPage> {
                     padding: const EdgeInsets.fromLTRB(16, 16, 12, 10),
                     child: Row(
                       children: [
-                        Icon(
-                          Icons.mail_outline_rounded,
+                        BiliMessageEnvelopeIcon(
                           size: 18,
                           color: theme.colorScheme.primary,
                         ),
@@ -293,16 +383,65 @@ class _MessagesPageState extends State<MessagesPage> {
                       ],
                     ),
                   ),
-                  _navItem(0, Icons.chat_outlined, '我的私信', unread.whisper, theme),
-                  _navItem(1, Icons.reply_rounded, '回复我的', unread.reply, theme),
-                  _navItem(2, Icons.alternate_email_rounded, '@ 我的', unread.at, theme),
-                  _navItem(3, Icons.thumb_up_outlined, '收到的赞', unread.like, theme),
+                  ValueListenableBuilder<UnreadSummary>(
+                    valueListenable: AppState.instance.unreadNotifier,
+                    builder: (context, unread, _) {
+                      return Column(
+                        children: [
+                          _navItem(
+                            0,
+                            (_, color) => BiliMessageEnvelopeIcon(
+                              size: 18,
+                              color: color,
+                            ),
+                            '我的私信',
+                            unread.whisper,
+                            theme,
+                          ),
+                          _navItem(
+                            1,
+                            (_, color) => BiliCommentVectorIcon(
+                              size: 18,
+                              color: color,
+                            ),
+                            '回复我的',
+                            unread.reply,
+                            theme,
+                          ),
+                          _navItem(
+                            2,
+                            (_, color) => BiliAtVectorIcon(
+                              size: 18,
+                              color: color,
+                            ),
+                            '@ 我的',
+                            unread.at,
+                            theme,
+                          ),
+                          _navItem(
+                            3,
+                            (active, color) => BiliLikeVectorIcon(
+                              active: active,
+                              size: 18,
+                              color: color,
+                            ),
+                            '收到的赞',
+                            unread.like,
+                            theme,
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                   const Spacer(),
                   Padding(
                     padding: const EdgeInsets.all(12),
                     child: OutlinedButton.icon(
                       onPressed: () => _loadSection(_section),
-                      icon: const Icon(Icons.refresh, size: 16),
+                      icon: BiliRefreshVectorIcon(
+                        color: theme.colorScheme.onSurface,
+                        size: 15,
+                      ),
                       label: const Text('刷新消息'),
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(double.infinity, 36),
@@ -337,13 +476,14 @@ class _MessagesPageState extends State<MessagesPage> {
 
   Widget _navItem(
     int idx,
-    IconData icon,
+    Widget Function(bool active, Color color) iconBuilder,
     String title,
     int unreadCount,
     ThemeData theme,
   ) {
     final active = _section == idx;
     final primary = theme.colorScheme.primary;
+    final iconColor = active ? primary : theme.colorScheme.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: BiliPressScale(
@@ -356,15 +496,13 @@ class _MessagesPageState extends State<MessagesPage> {
           ),
           child: Row(
             children: [
-              Icon(
-                icon,
-                size: 18,
-                color: active ? primary : theme.colorScheme.onSurfaceVariant,
-              ),
+              iconBuilder(active, iconColor),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: active ? FontWeight.w600 : FontWeight.w400,
@@ -374,7 +512,8 @@ class _MessagesPageState extends State<MessagesPage> {
               ),
               if (unreadCount > 0)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                   decoration: BoxDecoration(
                     color: BiliTheme.biliPink,
                     borderRadius: BorderRadius.circular(10),
@@ -385,6 +524,7 @@ class _MessagesPageState extends State<MessagesPage> {
                       color: Colors.white,
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -392,6 +532,15 @@ class _MessagesPageState extends State<MessagesPage> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildErrorView(String message) {
+    return BiliEmptyStateIllustration(
+      type: BiliEmptyIllustrationType.networkError,
+      message: '加载失败：$message',
+      actionLabel: '重试',
+      onAction: () => _loadSection(_section),
     );
   }
 
@@ -409,123 +558,156 @@ class _MessagesPageState extends State<MessagesPage> {
             border: Border(right: BorderSide(color: theme.dividerColor)),
           ),
           child: _loadingSessions && _sessions.isEmpty
-              ? const Center(child: CircularProgressIndicator())
-              : _sessions.isEmpty
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(20),
-                        child: Text(
-                          '暂无私信会话\n可前往任意 UP 主空间点击「发私信」',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: _sessions.length,
-                      itemBuilder: (context, index) {
-                        final s = _sessions[index];
-                        final selected = _activeSession?.talkerId == s.talkerId;
-                        return InkWell(
-                          onTap: () => _selectSession(s),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 11,
-                            ),
-                            color: selected
-                                ? theme.colorScheme.primary.withValues(alpha: 0.1)
-                                : Colors.transparent,
-                            child: Row(
-                              children: [
-                                Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    BiliAvatar(url: s.talkerAvatar, radius: 20),
-                                    if (s.unreadCount > 0)
-                                      Positioned(
-                                        right: -2,
-                                        top: -2,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 5,
-                                            vertical: 1,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: BiliTheme.biliPink,
-                                            borderRadius: BorderRadius.circular(10),
-                                          ),
-                                          child: Text(
-                                            s.unreadCount > 99
-                                                ? '99+'
-                                                : '${s.unreadCount}',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 9.5,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+              ? const BiliListSkeleton(
+                  itemCount: 7,
+                  padding: EdgeInsets.all(14),
+                  avatarSize: 38,
+                )
+              : _error != null && _sessions.isEmpty
+                  ? _buildErrorView(_error!)
+                  : _sessions.isEmpty
+                      ? const BiliEmptyStateIllustration(
+                          type: BiliEmptyIllustrationType.empty,
+                          message: '暂无私信会话',
+                          subtitle: '可前往任意 UP 主空间点击「发私信」',
+                          size: 58,
+                        )
+                      : Scrollbar(
+                          controller: _sessionsScroll,
+                          child: ListView.builder(
+                            controller: _sessionsScroll,
+                            itemCount: _sessions.length,
+                            itemBuilder: (context, index) {
+                              final s = _sessions[index];
+                              final selected =
+                                  _activeSession?.talkerId == s.talkerId;
+                              return InkWell(
+                                onTap: () => _selectSession(s),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 11,
+                                  ),
+                                  color: selected
+                                      ? theme.colorScheme.primary
+                                          .withValues(alpha: 0.1)
+                                      : Colors.transparent,
+                                  child: Row(
                                     children: [
-                                      Row(
+                                      Stack(
+                                        clipBehavior: Clip.none,
                                         children: [
-                                          Expanded(
-                                            child: Text(
-                                              s.talkerName,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
+                                          BiliAvatar(
+                                            url: s.talkerAvatar,
+                                            radius: 20,
                                           ),
-                                          if (s.lastTimestamp > 0)
-                                            Text(
-                                              FormatUtils.formatTimestamp(
-                                                s.lastTimestamp,
-                                              ),
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
+                                          if (s.unreadCount > 0)
+                                            Positioned(
+                                              right: -2,
+                                              top: -2,
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 5,
+                                                  vertical: 1,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: BiliTheme.biliPink,
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                ),
+                                                child: Text(
+                                                  s.unreadCount > 99
+                                                      ? '99+'
+                                                      : '${s.unreadCount}',
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 9.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    fontFeatures: [
+                                                      FontFeature
+                                                          .tabularFigures(),
+                                                    ],
+                                                  ),
+                                                ),
                                               ),
                                             ),
                                         ],
                                       ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        s.lastMessagePreview.isEmpty
-                                            ? '点击开始聊天'
-                                            : s.lastMessagePreview,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: theme
-                                              .colorScheme.onSurfaceVariant,
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    FormatUtils.safeText(
+                                                      s.talkerName,
+                                                      '用户 ${s.talkerId}',
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontSize: 13.5,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (s.lastTimestamp > 0) ...[
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    FormatUtils.formatTimestamp(
+                                                      s.lastTimestamp,
+                                                    ),
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontFeatures: const [
+                                                        FontFeature
+                                                            .tabularFigures(),
+                                                      ],
+                                                      color: theme.colorScheme
+                                                          .onSurfaceVariant,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              s.lastMessagePreview.isEmpty
+                                                  ? '点击开始聊天'
+                                                  : s.lastMessagePreview,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: theme.colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ],
-                            ),
+                              );
+                            },
                           ),
-                        );
-                      },
-                    ),
+                        ),
         ),
         // Active Chat Thread
         Expanded(
           child: _activeSession == null
-              ? const Center(child: Text('选择一个会话查看私信'))
+              ? const BiliEmptyStateIllustration(
+                  type: BiliEmptyIllustrationType.empty,
+                  message: '选择一个会话查看私信',
+                )
               : Column(
                   children: [
                     // Chat Header
@@ -550,21 +732,32 @@ class _MessagesPageState extends State<MessagesPage> {
                             ),
                           ),
                           const SizedBox(width: 10),
-                          GestureDetector(
-                            onTap: () => AppNavigator.openSpace(
-                              context,
-                              _activeSession!.talkerId,
-                              uname: _activeSession!.talkerName,
-                            ),
-                            child: Text(
-                              _activeSession!.talkerName,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
+                          Expanded(
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => AppNavigator.openSpace(
+                                  context,
+                                  _activeSession!.talkerId,
+                                  uname: _activeSession!.talkerName,
+                                ),
+                                child: Text(
+                                  FormatUtils.safeText(
+                                    _activeSession!.talkerName,
+                                    '用户 ${_activeSession!.talkerId}',
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                          const Spacer(),
+                          const SizedBox(width: 8),
                           IconButton(
                             tooltip: '刷新消息记录',
                             icon: const Icon(Icons.refresh, size: 18),
@@ -576,130 +769,159 @@ class _MessagesPageState extends State<MessagesPage> {
                     // Messages List
                     Expanded(
                       child: _loadingChat
-                          ? const Center(child: CircularProgressIndicator())
-                          : ListView.builder(
+                          ? const Center(
+                              child: BiliTvLoadingIndicator(
+                                size: 38,
+                                label: '加载聊天记录...',
+                              ),
+                            )
+                          : Scrollbar(
                               controller: _chatScroll,
-                              padding: const EdgeInsets.all(18),
-                              itemCount: _chatMessages.length,
-                              itemBuilder: (context, index) {
-                                final m = _chatMessages[index];
-                                final isMe = m.senderUid == meMid;
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 14),
-                                  child: Row(
-                                    mainAxisAlignment: isMe
-                                        ? MainAxisAlignment.end
-                                        : MainAxisAlignment.start,
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      if (!isMe) ...[
-                                        BiliAvatar(
-                                          url: _activeSession!.talkerAvatar,
-                                          radius: 16,
-                                        ),
-                                        const SizedBox(width: 10),
-                                      ],
-                                      Flexible(
-                                        child: Column(
-                                          crossAxisAlignment: isMe
-                                              ? CrossAxisAlignment.end
-                                              : CrossAxisAlignment.start,
-                                          children: [
-                                            Container(
-                                              constraints: const BoxConstraints(
-                                                maxWidth: 460,
-                                              ),
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 13,
-                                                vertical: 9,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: isMe
-                                                    ? BiliTheme.biliBlue
-                                                    : (isDark
-                                                        ? BiliTheme.darkCard
-                                                        : BiliTheme.lightFill),
-                                                borderRadius: BorderRadius.only(
-                                                  topLeft:
-                                                      const Radius.circular(12),
-                                                  topRight:
-                                                      const Radius.circular(12),
-                                                  bottomLeft: Radius.circular(
-                                                    isMe ? 12 : 3,
-                                                  ),
-                                                  bottomRight: Radius.circular(
-                                                    isMe ? 3 : 12,
+                              child: ListView.builder(
+                                controller: _chatScroll,
+                                padding: const EdgeInsets.all(18),
+                                itemCount: _chatMessages.length,
+                                itemBuilder: (context, index) {
+                                  final m = _chatMessages[index];
+                                  final isMe = m.senderUid == meMid;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 14),
+                                    child: Row(
+                                      mainAxisAlignment: isMe
+                                          ? MainAxisAlignment.end
+                                          : MainAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (!isMe) ...[
+                                          BiliAvatar(
+                                            url: _activeSession!.talkerAvatar,
+                                            radius: 16,
+                                          ),
+                                          const SizedBox(width: 10),
+                                        ],
+                                        Flexible(
+                                          child: Column(
+                                            crossAxisAlignment: isMe
+                                                ? CrossAxisAlignment.end
+                                                : CrossAxisAlignment.start,
+                                            children: [
+                                              Container(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  maxWidth: 460,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 13,
+                                                  vertical: 9,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: isMe
+                                                      ? BiliTheme.biliBlue
+                                                      : (isDark
+                                                          ? BiliTheme.darkCard
+                                                          : BiliTheme
+                                                              .lightFill),
+                                                  borderRadius:
+                                                      BorderRadius.only(
+                                                    topLeft:
+                                                        const Radius.circular(
+                                                      12,
+                                                    ),
+                                                    topRight:
+                                                        const Radius.circular(
+                                                      12,
+                                                    ),
+                                                    bottomLeft: Radius.circular(
+                                                      isMe ? 12 : 3,
+                                                    ),
+                                                    bottomRight:
+                                                        Radius.circular(
+                                                      isMe ? 3 : 12,
+                                                    ),
                                                   ),
                                                 ),
-                                              ),
-                                              child: m.imageUrl.isNotEmpty
-                                                  ? BiliImage(
-                                                      url: m.imageUrl,
-                                                      width: 220,
-                                                      borderRadius:
-                                                          BorderRadius.circular(8),
-                                                    )
-                                                  : m.shareBvid.isNotEmpty
-                                                      ? InkWell(
-                                                          onTap: () =>
-                                                              AppNavigator.openVideo(
-                                                            context,
-                                                            bvid: m.shareBvid,
-                                                            title: m.shareTitle,
-                                                          ),
-                                                          child: Text(
+                                                child: m.imageUrl.isNotEmpty
+                                                    ? BiliImage(
+                                                        url: m.imageUrl,
+                                                        width: 220,
+                                                        thumbType:
+                                                            BiliThumbType.photo,
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(8),
+                                                      )
+                                                    : m.shareBvid.isNotEmpty
+                                                        ? InkWell(
+                                                            onTap: () =>
+                                                                AppNavigator
+                                                                    .openVideo(
+                                                              context,
+                                                              bvid: m.shareBvid,
+                                                              title:
+                                                                  m.shareTitle,
+                                                            ),
+                                                            child: Text(
+                                                              m.displayText,
+                                                              style: TextStyle(
+                                                                fontSize: 13.5,
+                                                                decoration:
+                                                                    TextDecoration
+                                                                        .underline,
+                                                                color: isMe
+                                                                    ? Colors
+                                                                        .white
+                                                                    : BiliTheme
+                                                                        .biliBlue,
+                                                              ),
+                                                            ),
+                                                          )
+                                                        : SelectableText(
                                                             m.displayText,
                                                             style: TextStyle(
                                                               fontSize: 13.5,
-                                                              decoration:
-                                                                  TextDecoration
-                                                                      .underline,
+                                                              height: 1.45,
                                                               color: isMe
                                                                   ? Colors.white
-                                                                  : BiliTheme
-                                                                      .biliBlue,
+                                                                  : theme
+                                                                      .colorScheme
+                                                                      .onSurface,
                                                             ),
                                                           ),
-                                                        )
-                                                      : SelectableText(
-                                                          m.displayText,
-                                                          style: TextStyle(
-                                                            fontSize: 13.5,
-                                                            height: 1.45,
-                                                            color: isMe
-                                                                ? Colors.white
-                                                                : theme
-                                                                    .colorScheme
-                                                                    .onSurface,
-                                                          ),
-                                                        ),
-                                            ),
-                                            const SizedBox(height: 3),
-                                            Text(
-                                              FormatUtils.formatTimestamp(
-                                                m.timestamp,
                                               ),
-                                              style: TextStyle(
-                                                fontSize: 10.5,
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                FormatUtils.formatTimestamp(
+                                                  m.timestamp,
+                                                ),
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontFeatures: const [
+                                                    FontFeature
+                                                        .tabularFigures(),
+                                                  ],
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
                                               ),
-                                            ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                      if (isMe) ...[
-                                        const SizedBox(width: 10),
-                                        BiliAvatar(
-                                          url: AppState.instance.currentUser?.face ??
-                                              '',
-                                          radius: 16,
-                                        ),
+                                        if (isMe) ...[
+                                          const SizedBox(width: 10),
+                                          BiliAvatar(
+                                            url: AppState
+                                                    .instance.currentUser?.face ??
+                                                '',
+                                            radius: 16,
+                                          ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                );
-                              },
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                     ),
                     // Composer Bar
@@ -712,22 +934,24 @@ class _MessagesPageState extends State<MessagesPage> {
                         ),
                       ),
                       child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Expanded(
                             child: TextField(
                               controller: _msgInput,
+                              focusNode: _msgFocusNode,
                               minLines: 1,
                               maxLines: 3,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => _sendMessage(),
+                              keyboardType: TextInputType.multiline,
+                              textInputAction: TextInputAction.newline,
                               decoration: const InputDecoration(
-                                hintText: '发一条私信... (Enter 发送)',
+                                hintText: '发一条私信... (Enter 发送，Shift+Enter 换行)',
                               ),
                             ),
                           ),
                           const SizedBox(width: 10),
                           BiliPressScale(
-                            onTap: _sending ? null : _sendMessage,
+                            enabled: !_sending,
                             child: FilledButton.icon(
                               onPressed: _sending ? null : _sendMessage,
                               icon: const Icon(Icons.send_rounded, size: 16),
@@ -745,303 +969,381 @@ class _MessagesPageState extends State<MessagesPage> {
   }
 
   Widget _buildRepliesPanel(ThemeData theme) {
-    if (_loadingFeed) return const Center(child: CircularProgressIndicator());
-    if (_error != null) return Center(child: Text('加载失败：$_error'));
-    if (_replies.isEmpty) return const Center(child: Text('暂无回复通知'));
+    if (_loadingFeed) {
+      return const BiliListSkeleton(
+        itemCount: 6,
+        padding: EdgeInsets.all(20),
+        avatarSize: 40,
+      );
+    }
+    if (_error != null) return _buildErrorView(_error!);
+    if (_replies.isEmpty) {
+      return const BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '暂无回复通知',
+      );
+    }
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(20),
-      itemCount: _replies.length,
-      separatorBuilder: (_, _) => const Divider(height: 20),
-      itemBuilder: (context, index) {
-        final item = _replies[index];
-        return InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () {
-            if (item.bvid.isNotEmpty) {
-              AppNavigator.openVideo(context, bvid: item.bvid, title: item.title);
-            } else if (item.subjectId > 0) {
-              AppNavigator.openVideo(
-                context,
-                bvid: '',
-                aid: item.subjectId,
-                title: item.title,
-              );
-            }
-          },
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                BiliAvatar(
-                  url: item.senderAvatar,
-                  radius: 20,
-                  onTap: () => AppNavigator.openSpace(
-                    context,
-                    item.senderMid,
-                    uname: item.senderName,
+    return Scrollbar(
+      controller: _repliesScroll,
+      child: ListView.separated(
+        controller: _repliesScroll,
+        padding: const EdgeInsets.all(20),
+        itemCount: _replies.length,
+        separatorBuilder: (_, _) => const Divider(height: 20),
+        itemBuilder: (context, index) {
+          final item = _replies[index];
+          return InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _openNotificationTarget(
+              bvid: item.bvid,
+              subjectId: item.subjectId,
+              title: item.title,
+              business: item.business,
+              uri: item.uri,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BiliAvatar(
+                    url: item.senderAvatar,
+                    radius: 20,
+                    onTap: () => AppNavigator.openSpace(
+                      context,
+                      item.senderMid,
+                      uname: item.senderName,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      RichText(
-                        text: TextSpan(
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: FormatUtils.safeText(
+                                  item.senderName,
+                                  '匿名用户',
+                                ),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              TextSpan(
+                                text:
+                                    ' 回复了我的${item.business.isEmpty ? '评论' : item.business}',
+                                style: TextStyle(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
                           style: TextStyle(
                             fontSize: 13.5,
                             color: theme.colorScheme.onSurface,
                           ),
-                          children: [
-                            TextSpan(
-                              text: item.senderName,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            TextSpan(
-                              text: ' 回复了我的${item.business.isEmpty ? '评论' : item.business}',
-                              style: TextStyle(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
                         ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        item.sourceContent,
-                        style: const TextStyle(fontSize: 14, height: 1.45),
-                      ),
-                      if (item.targetContent.isNotEmpty) ...[
                         const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            border: Border(
-                              left: BorderSide(
-                                color: theme.dividerColor,
-                                width: 3,
+                        Text(
+                          item.sourceContent,
+                          style: const TextStyle(fontSize: 14, height: 1.45),
+                        ),
+                        if (item.targetContent.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                left: BorderSide(
+                                  color: theme.dividerColor,
+                                  width: 3,
+                                ),
                               ),
                             ),
-                          ),
-                          child: Text(
-                            item.targetContent,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      Text(
-                        FormatUtils.formatFullDateTime(item.replyTime),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (item.image.isNotEmpty) ...[
-                  const SizedBox(width: 12),
-                  BiliImage(
-                    url: item.image,
-                    width: 84,
-                    height: 52,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildAtPanel(ThemeData theme) {
-    if (_loadingFeed) return const Center(child: CircularProgressIndicator());
-    if (_error != null) return Center(child: Text('加载失败：$_error'));
-    if (_ats.isEmpty) return const Center(child: Text('暂无 @ 我的通知'));
-
-    return ListView.separated(
-      padding: const EdgeInsets.all(20),
-      itemCount: _ats.length,
-      separatorBuilder: (_, _) => const Divider(height: 20),
-      itemBuilder: (context, index) {
-        final item = _ats[index];
-        return InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () {
-            if (item.bvid.isNotEmpty) {
-              AppNavigator.openVideo(context, bvid: item.bvid, title: item.title);
-            } else if (item.subjectId > 0) {
-              AppNavigator.openVideo(
-                context,
-                bvid: '',
-                aid: item.subjectId,
-                title: item.title,
-              );
-            }
-          },
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                BiliAvatar(
-                  url: item.senderAvatar,
-                  radius: 20,
-                  onTap: () => AppNavigator.openSpace(
-                    context,
-                    item.senderMid,
-                    uname: item.senderName,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      RichText(
-                        text: TextSpan(
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: theme.colorScheme.onSurface,
-                          ),
-                          children: [
-                            TextSpan(
-                              text: item.senderName,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            TextSpan(
-                              text: ' 在${item.business.isEmpty ? '评论' : item.business}中 @ 了我',
+                            child: Text(
+                              item.targetContent,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
+                                fontSize: 12.5,
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        item.sourceContent.isNotEmpty
-                            ? item.sourceContent
-                            : item.title,
-                        style: const TextStyle(fontSize: 14, height: 1.45),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        FormatUtils.formatFullDateTime(item.atTime),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (item.image.isNotEmpty) ...[
-                  const SizedBox(width: 12),
-                  BiliImage(
-                    url: item.image,
-                    width: 84,
-                    height: 52,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildLikesPanel(ThemeData theme) {
-    if (_loadingFeed) return const Center(child: CircularProgressIndicator());
-    if (_error != null) return Center(child: Text('加载失败：$_error'));
-    if (_likes.isEmpty) return const Center(child: Text('暂无收到的赞'));
-
-    return ListView.separated(
-      padding: const EdgeInsets.all(20),
-      itemCount: _likes.length,
-      separatorBuilder: (_, _) => const Divider(height: 20),
-      itemBuilder: (context, index) {
-        final item = _likes[index];
-        final first = item.users.isNotEmpty ? item.users.first : null;
-        final names = item.users.take(2).map((u) => u.name).join('、');
-        final suffix = item.counts > 2 ? ' 等 ${item.counts} 人赞了我的内容' : ' 赞了我的内容';
-        return InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () {
-            if (item.bvid.isNotEmpty) {
-              AppNavigator.openVideo(context, bvid: item.bvid, title: item.title);
-            }
-          },
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                BiliAvatar(url: first?.avatar ?? '', radius: 20),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '$names$suffix',
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (item.title.isNotEmpty) ...[
-                        const SizedBox(height: 5),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
                         Text(
-                          item.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          FormatUtils.formatFullDateTime(item.replyTime),
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 11.5,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
-                      const SizedBox(height: 5),
-                      Text(
-                        FormatUtils.formatFullDateTime(item.likeTime),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-                if (item.image.isNotEmpty) ...[
-                  const SizedBox(width: 12),
-                  BiliImage(
-                    url: item.image,
-                    width: 84,
-                    height: 52,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
+                  if (item.image.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    BiliImage(
+                      url: item.image,
+                      width: 84,
+                      height: 52,
+                      thumbType: BiliThumbType.micro,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildAtPanel(ThemeData theme) {
+    if (_loadingFeed) {
+      return const BiliListSkeleton(
+        itemCount: 6,
+        padding: EdgeInsets.all(20),
+        avatarSize: 40,
+      );
+    }
+    if (_error != null) return _buildErrorView(_error!);
+    if (_ats.isEmpty) {
+      return const BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '暂无 @ 我的通知',
+      );
+    }
+
+    return Scrollbar(
+      controller: _atsScroll,
+      child: ListView.separated(
+        controller: _atsScroll,
+        padding: const EdgeInsets.all(20),
+        itemCount: _ats.length,
+        separatorBuilder: (_, _) => const Divider(height: 20),
+        itemBuilder: (context, index) {
+          final item = _ats[index];
+          return InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _openNotificationTarget(
+              bvid: item.bvid,
+              subjectId: item.subjectId,
+              title: item.title,
+              business: item.business,
+              uri: item.uri,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BiliAvatar(
+                    url: item.senderAvatar,
+                    radius: 20,
+                    onTap: () => AppNavigator.openSpace(
+                      context,
+                      item.senderMid,
+                      uname: item.senderName,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: FormatUtils.safeText(
+                                  item.senderName,
+                                  '匿名用户',
+                                ),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              TextSpan(
+                                text:
+                                    ' 在${item.business.isEmpty ? '评论' : item.business}中 @ 了我',
+                                style: TextStyle(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          item.sourceContent.isNotEmpty
+                              ? item.sourceContent
+                              : item.title,
+                          style: const TextStyle(fontSize: 14, height: 1.45),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          FormatUtils.formatFullDateTime(item.atTime),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (item.image.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    BiliImage(
+                      url: item.image,
+                      width: 84,
+                      height: 52,
+                      thumbType: BiliThumbType.micro,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildLikesPanel(ThemeData theme) {
+    if (_loadingFeed) {
+      return const BiliListSkeleton(
+        itemCount: 6,
+        padding: EdgeInsets.all(20),
+        avatarSize: 40,
+      );
+    }
+    if (_error != null) return _buildErrorView(_error!);
+    if (_likes.isEmpty) {
+      return const BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '暂无收到的赞',
+      );
+    }
+
+    return Scrollbar(
+      controller: _likesScroll,
+      child: ListView.separated(
+        controller: _likesScroll,
+        padding: const EdgeInsets.all(20),
+        itemCount: _likes.length,
+        separatorBuilder: (_, _) => const Divider(height: 20),
+        itemBuilder: (context, index) {
+          final item = _likes[index];
+          final first = item.users.isNotEmpty ? item.users.first : null;
+          final validNames = item.users
+              .map((u) => FormatUtils.safeText(u.name, ''))
+              .where((n) => n.isNotEmpty)
+              .take(2)
+              .toList();
+          final String summaryText;
+          if (validNames.isEmpty) {
+            summaryText = item.counts > 1
+                ? '有 ${item.counts} 人赞了我的内容'
+                : '有人赞了我的内容';
+          } else {
+            final names = validNames.join('、');
+            summaryText = item.counts > validNames.length
+                ? '$names 等 ${item.counts} 人赞了我的内容'
+                : '$names 赞了我的内容';
+          }
+
+          return InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _openNotificationTarget(
+              bvid: item.bvid,
+              subjectId: item.subjectId,
+              title: item.title,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BiliAvatar(
+                    url: first?.avatar ?? '',
+                    radius: 20,
+                    onTap: first != null && first.mid > 0
+                        ? () => AppNavigator.openSpace(
+                              context,
+                              first.mid,
+                              uname: first.name,
+                            )
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          summaryText,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (item.title.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            item.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 5),
+                        Text(
+                          FormatUtils.formatFullDateTime(item.likeTime),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (item.image.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    BiliImage(
+                      url: item.image,
+                      width: 84,
+                      height: 52,
+                      thumbType: BiliThumbType.micro,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

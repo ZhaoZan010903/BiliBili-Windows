@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/api/auth_api.dart';
 
@@ -9,6 +10,39 @@ class GeetestHumanResult {
   final String seccode;
 
   const GeetestHumanResult({required this.validate, required this.seccode});
+}
+
+/// Cancellation handle allowing callers (e.g. closing the login dialog) to
+/// tear down the temporary loopback verification server immediately.
+class GeetestCancelToken {
+  bool _cancelled = false;
+  final List<VoidCallback> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final snapshot = List<VoidCallback>.of(_listeners);
+    _listeners.clear();
+    for (final fn in snapshot) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+  }
+
+  void addListener(VoidCallback listener) {
+    if (_cancelled) {
+      listener();
+    } else {
+      _listeners.add(listener);
+    }
+  }
+
+  void removeListener(VoidCallback listener) {
+    _listeners.remove(listener);
+  }
 }
 
 /// Opens Bilibili's official Geetest human verification widget in the user's own
@@ -20,65 +54,84 @@ class GeetestBrowserHelper {
   static Future<GeetestHumanResult?> requestHumanVerification(
     BiliCaptchaSession session, {
     Duration timeout = const Duration(minutes: 3),
+    GeetestCancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled == true) return null;
+
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final completer = Completer<GeetestHumanResult?>();
     final port = server.port;
 
-    final html = _buildVerificationHtml(
-      gt: session.gt,
-      challenge: session.challenge,
-    );
-
-    late final StreamSubscription sub;
-    sub = server.listen((HttpRequest req) async {
-      try {
-        if (req.uri.path == '/callback' && req.method == 'POST') {
-          final body = await utf8.decoder.bind(req).join();
-          final map = jsonDecode(body) as Map<String, dynamic>;
-          final validate = map['validate']?.toString() ?? '';
-          final seccode = map['seccode']?.toString() ?? '';
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..headers.contentType = ContentType.json
-            ..write('{"ok":true}');
-          await req.response.close();
-          if (!completer.isCompleted &&
-              validate.isNotEmpty &&
-              seccode.isNotEmpty) {
-            completer.complete(
-              GeetestHumanResult(validate: validate, seccode: seccode),
-            );
-          }
-          return;
-        }
-
-        req.response
-          ..statusCode = HttpStatus.ok
-          ..headers.contentType = ContentType.html
-          ..write(html);
-        await req.response.close();
-      } catch (_) {
-        try {
-          req.response.statusCode = HttpStatus.internalServerError;
-          await req.response.close();
-        } catch (_) {}
+    void onCancelled() {
+      if (!completer.isCompleted) {
+        completer.complete(null);
       }
-    });
-
-    final url = Uri.parse('http://127.0.0.1:$port/');
-    final launched = await launchUrl(url, mode: LaunchMode.externalApplication);
-    if (!launched) {
-      await sub.cancel();
-      await server.close(force: true);
-      return null;
     }
 
+    cancelToken?.addListener(onCancelled);
+    StreamSubscription<HttpRequest>? sub;
+
     try {
+      if (cancelToken?.isCancelled == true) return null;
+
+      final html = _buildVerificationHtml(
+        gt: session.gt,
+        challenge: session.challenge,
+      );
+
+      sub = server.listen((HttpRequest req) async {
+        try {
+          if (req.uri.path == '/callback' && req.method == 'POST') {
+            final body = await utf8.decoder.bind(req).join();
+            final map = jsonDecode(body) as Map<String, dynamic>;
+            final validate = map['validate']?.toString() ?? '';
+            final seccode = map['seccode']?.toString() ?? '';
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write('{"ok":true}');
+            await req.response.close();
+            if (!completer.isCompleted &&
+                validate.isNotEmpty &&
+                seccode.isNotEmpty) {
+              completer.complete(
+                GeetestHumanResult(validate: validate, seccode: seccode),
+              );
+            }
+            return;
+          }
+
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.html
+            ..write(html);
+          await req.response.close();
+        } catch (_) {
+          try {
+            req.response.statusCode = HttpStatus.internalServerError;
+            await req.response.close();
+          } catch (_) {}
+        }
+      });
+
+      final url = Uri.parse('http://127.0.0.1:$port/');
+      final launched = await launchUrl(
+        url,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched || cancelToken?.isCancelled == true) {
+        return null;
+      }
+
       return await completer.future.timeout(timeout, onTimeout: () => null);
     } finally {
-      await sub.cancel();
-      await server.close(force: true);
+      cancelToken?.removeListener(onCancelled);
+      try {
+        await sub?.cancel();
+      } catch (_) {}
+      try {
+        await server.close(force: true);
+      } catch (_) {}
     }
   }
 

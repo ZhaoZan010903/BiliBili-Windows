@@ -1,9 +1,34 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/user_models.dart';
 import '../api/auth_api.dart';
 import '../api/message_api.dart';
 import '../theme/bili_skins.dart';
+
+class ThemePreference {
+  final String skinId;
+  final bool coloredHeader;
+  final double fontScale;
+
+  const ThemePreference({
+    required this.skinId,
+    required this.coloredHeader,
+    required this.fontScale,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ThemePreference &&
+          skinId == other.skinId &&
+          coloredHeader == other.coloredHeader &&
+          fontScale == other.fontScale;
+
+  @override
+  int get hashCode => Object.hash(skinId, coloredHeader, fontScale);
+}
 
 class DanmakuSettings {
   final bool enabled;
@@ -18,6 +43,24 @@ class DanmakuSettings {
   final bool preventSubtitleOverlap;
   final List<String> blockedKeywords;
 
+  /// 1:1 Bilibili settings additions:
+  /// - [densityLevel]: 0 (show all) .. 10 (strict shield / low density), default 3
+  /// - [blockAdvanced]: filter special/reverse/JSON modes 6/7/8/9
+  /// - [strokeStyle]: 0 = 描边, 1 = 重墨, 2 = 45°投影
+  /// - [boldFont]: crisp bold danmaku typeface
+  /// - [mergeDuplicate]: collapse identical burst danmaku within 3s window
+  final int densityLevel;
+  final bool blockAdvanced;
+  final int strokeStyle;
+  final bool boldFont;
+  final bool mergeDuplicate;
+  final bool showHighEnergyBar;
+  final bool showMiniProgressBar;
+  final bool blockGuest;
+  final bool enableRegexBlock;
+  final bool followScreenScale;
+  final List<String> blockedMidHashes;
+
   const DanmakuSettings({
     this.enabled = true,
     this.opacity = 0.85,
@@ -30,7 +73,20 @@ class DanmakuSettings {
     this.blockColorful = false,
     this.preventSubtitleOverlap = true,
     this.blockedKeywords = const [],
+    this.densityLevel = 3,
+    this.blockAdvanced = true,
+    this.strokeStyle = 0,
+    this.boldFont = true,
+    this.mergeDuplicate = true,
+    this.showHighEnergyBar = true,
+    this.showMiniProgressBar = true,
+    this.blockGuest = false,
+    this.enableRegexBlock = false,
+    this.followScreenScale = false,
+    this.blockedMidHashes = const [],
   });
+
+  static const DanmakuSettings defaults = DanmakuSettings();
 
   DanmakuSettings copyWith({
     bool? enabled,
@@ -44,6 +100,17 @@ class DanmakuSettings {
     bool? blockColorful,
     bool? preventSubtitleOverlap,
     List<String>? blockedKeywords,
+    int? densityLevel,
+    bool? blockAdvanced,
+    int? strokeStyle,
+    bool? boldFont,
+    bool? mergeDuplicate,
+    bool? showHighEnergyBar,
+    bool? showMiniProgressBar,
+    bool? blockGuest,
+    bool? enableRegexBlock,
+    bool? followScreenScale,
+    List<String>? blockedMidHashes,
   }) {
     return DanmakuSettings(
       enabled: enabled ?? this.enabled,
@@ -58,8 +125,72 @@ class DanmakuSettings {
       preventSubtitleOverlap:
           preventSubtitleOverlap ?? this.preventSubtitleOverlap,
       blockedKeywords: blockedKeywords ?? this.blockedKeywords,
+      densityLevel: densityLevel ?? this.densityLevel,
+      blockAdvanced: blockAdvanced ?? this.blockAdvanced,
+      strokeStyle: strokeStyle ?? this.strokeStyle,
+      boldFont: boldFont ?? this.boldFont,
+      mergeDuplicate: mergeDuplicate ?? this.mergeDuplicate,
+      showHighEnergyBar: showHighEnergyBar ?? this.showHighEnergyBar,
+      showMiniProgressBar: showMiniProgressBar ?? this.showMiniProgressBar,
+      blockGuest: blockGuest ?? this.blockGuest,
+      enableRegexBlock: enableRegexBlock ?? this.enableRegexBlock,
+      followScreenScale: followScreenScale ?? this.followScreenScale,
+      blockedMidHashes: blockedMidHashes ?? this.blockedMidHashes,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DanmakuSettings &&
+          enabled == other.enabled &&
+          opacity == other.opacity &&
+          fontSizeScale == other.fontSizeScale &&
+          speed == other.speed &&
+          displayArea == other.displayArea &&
+          showTop == other.showTop &&
+          showBottom == other.showBottom &&
+          showScroll == other.showScroll &&
+          blockColorful == other.blockColorful &&
+          preventSubtitleOverlap == other.preventSubtitleOverlap &&
+          densityLevel == other.densityLevel &&
+          blockAdvanced == other.blockAdvanced &&
+          strokeStyle == other.strokeStyle &&
+          boldFont == other.boldFont &&
+          mergeDuplicate == other.mergeDuplicate &&
+          showHighEnergyBar == other.showHighEnergyBar &&
+          showMiniProgressBar == other.showMiniProgressBar &&
+          blockGuest == other.blockGuest &&
+          enableRegexBlock == other.enableRegexBlock &&
+          followScreenScale == other.followScreenScale &&
+          listEquals(blockedKeywords, other.blockedKeywords) &&
+          listEquals(blockedMidHashes, other.blockedMidHashes);
+
+  @override
+  int get hashCode => Object.hashAll([
+        enabled,
+        opacity,
+        fontSizeScale,
+        speed,
+        displayArea,
+        showTop,
+        showBottom,
+        showScroll,
+        blockColorful,
+        preventSubtitleOverlap,
+        densityLevel,
+        blockAdvanced,
+        strokeStyle,
+        boldFont,
+        mergeDuplicate,
+        showHighEnergyBar,
+        showMiniProgressBar,
+        blockGuest,
+        enableRegexBlock,
+        followScreenScale,
+        Object.hashAll(blockedKeywords),
+        Object.hashAll(blockedMidHashes),
+      ]);
 }
 
 class UnreadSummary {
@@ -76,6 +207,18 @@ class UnreadSummary {
   });
 
   int get total => at + reply + like + whisper;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UnreadSummary &&
+          at == other.at &&
+          reply == other.reply &&
+          like == other.like &&
+          whisper == other.whisper;
+
+  @override
+  int get hashCode => Object.hash(at, reply, like, whisper);
 }
 
 class AppState extends ChangeNotifier {
@@ -85,16 +228,47 @@ class AppState extends ChangeNotifier {
   SharedPreferences? _prefs;
   BiliUser? _currentUser;
   String _skinId = BiliSkins.cleanWhite.id;
+  String _lastLightSkinId = BiliSkins.cleanWhite.id;
+  String _lastDarkSkinId = BiliSkins.nightBlack.id;
   bool _coloredHeader = false;
   double _fontScale = 1.0;
   int _defaultQuality = 80;
   String _preferredCodec = 'AUTO';
+  int? _preferredAudioId;
   bool _autoNextPart = true;
-  DanmakuSettings _danmakuSettings = const DanmakuSettings();
+  bool _loudnessNorm = false;
+  double _subtitleFontSize = 18.0;
+  double _subtitleBgOpacity = 0.62;
+  double _subtitleBottomMargin = 26.0;
+  double _playerVolume = 85.0;
+  double _playerSpeed = 1.0;
+  DanmakuSettings _danmakuSettings = DanmakuSettings.defaults;
   List<String> _searchHistory = [];
   UnreadSummary _unread = const UnreadSummary();
 
+  Timer? _danmakuSaveTimer;
+  Timer? _playerPrefsSaveTimer;
+
+  /// Scoped ValueNotifiers prevent unrelated mutations (danmaku slider drag,
+  /// unread polling, search history) from rebuilding the root MaterialApp or
+  /// triggering auth listeners!
+  final ValueNotifier<ThemePreference> themeNotifier = ValueNotifier(
+    const ThemePreference(
+      skinId: 'clean_white',
+      coloredHeader: false,
+      fontScale: 1.0,
+    ),
+  );
+  final ValueNotifier<DanmakuSettings> danmakuNotifier = ValueNotifier(
+    DanmakuSettings.defaults,
+  );
+  final ValueNotifier<UnreadSummary> unreadNotifier = ValueNotifier(
+    const UnreadSummary(),
+  );
+  final ValueNotifier<BiliUser?> authNotifier = ValueNotifier(null);
+
   BiliUser? get currentUser => _currentUser;
+  int get currentMid => _currentUser?.mid ?? 0;
   bool get isLoggedIn => _currentUser != null;
   BiliSkin get skin => BiliSkins.byId(_skinId);
   String get skinId => _skinId;
@@ -102,46 +276,104 @@ class AppState extends ChangeNotifier {
   double get fontScale => _fontScale;
   int get defaultQuality => _defaultQuality;
   String get preferredCodec => _preferredCodec;
+  int? get preferredAudioId => _preferredAudioId;
   bool get autoNextPart => _autoNextPart;
+  bool get loudnessNorm => _loudnessNorm;
+  double get subtitleFontSize => _subtitleFontSize;
+  double get subtitleBgOpacity => _subtitleBgOpacity;
+  double get subtitleBottomMargin => _subtitleBottomMargin;
+  double get playerVolume => _playerVolume;
+  double get playerSpeed => _playerSpeed;
   DanmakuSettings get danmakuSettings => _danmakuSettings;
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
   UnreadSummary get unread => _unread;
 
-  Future<void> init() async {
+  /// Fast local-only initialization (safe to await before window.show / runApp).
+  Future<void> initLocal() async {
     _prefs = await SharedPreferences.getInstance();
     _skinId = _prefs?.getString('skin_id') ?? BiliSkins.cleanWhite.id;
+    _lastLightSkinId =
+        _prefs?.getString('last_light_skin_id') ?? BiliSkins.cleanWhite.id;
+    _lastDarkSkinId =
+        _prefs?.getString('last_dark_skin_id') ?? BiliSkins.nightBlack.id;
     _coloredHeader =
         _prefs?.getBool('colored_header') ?? skin.defaultColoredHeader;
     _fontScale = (_prefs?.getDouble('font_scale') ?? 1.0).clamp(0.9, 1.15);
     _defaultQuality = _prefs?.getInt('default_quality') ?? 80;
     _preferredCodec = _prefs?.getString('player_codec') ?? 'AUTO';
+    final savedAudio = _prefs?.getInt('player_audio_id');
+    _preferredAudioId = (savedAudio != null && savedAudio > 0) ? savedAudio : null;
     _autoNextPart = _prefs?.getBool('player_auto_next') ?? true;
+    _loudnessNorm = _prefs?.getBool('player_loudness_norm') ?? false;
+    _subtitleFontSize =
+        (_prefs?.getDouble('sub_font_size') ?? 18.0).clamp(12.0, 32.0);
+    _subtitleBgOpacity =
+        (_prefs?.getDouble('sub_bg_opacity') ?? 0.62).clamp(0.0, 0.95);
+    _subtitleBottomMargin =
+        (_prefs?.getDouble('sub_bottom_margin') ?? 26.0).clamp(12.0, 120.0);
+    _playerVolume =
+        (_prefs?.getDouble('player_volume') ?? 85.0).clamp(0.0, 100.0);
+    _playerSpeed =
+        (_prefs?.getDouble('player_speed') ?? 1.0).clamp(0.5, 3.0);
     _searchHistory = _prefs?.getStringList('search_history') ?? [];
 
     _danmakuSettings = DanmakuSettings(
       enabled: _prefs?.getBool('dm_enabled') ?? true,
-      opacity: _prefs?.getDouble('dm_opacity') ?? 0.85,
-      fontSizeScale: _prefs?.getDouble('dm_font_scale') ?? 1.0,
-      speed: _prefs?.getDouble('dm_speed') ?? 8.0,
-      displayArea: _prefs?.getDouble('dm_area') ?? 0.75,
+      opacity: (_prefs?.getDouble('dm_opacity') ?? 0.85).clamp(0.2, 1.0),
+      fontSizeScale:
+          (_prefs?.getDouble('dm_font_scale') ?? 1.0).clamp(0.65, 1.5),
+      speed: (_prefs?.getDouble('dm_speed') ?? 8.0).clamp(4.0, 13.0),
+      displayArea: (_prefs?.getDouble('dm_area') ?? 0.75).clamp(0.25, 1.0),
       showTop: _prefs?.getBool('dm_top') ?? true,
       showBottom: _prefs?.getBool('dm_bottom') ?? true,
       showScroll: _prefs?.getBool('dm_scroll') ?? true,
       blockColorful: _prefs?.getBool('dm_block_color') ?? false,
       preventSubtitleOverlap: _prefs?.getBool('dm_prevent_sub') ?? true,
       blockedKeywords: _prefs?.getStringList('dm_blocked_kw') ?? const [],
+      densityLevel: (_prefs?.getInt('dm_density') ?? 3).clamp(0, 10),
+      blockAdvanced: _prefs?.getBool('dm_block_adv') ?? true,
+      strokeStyle: (_prefs?.getInt('dm_stroke') ?? 0).clamp(0, 2),
+      boldFont: _prefs?.getBool('dm_bold') ?? true,
+      mergeDuplicate: _prefs?.getBool('dm_merge_dup') ?? true,
+      showHighEnergyBar: _prefs?.getBool('player_show_pbp') ?? true,
+      showMiniProgressBar: _prefs?.getBool('player_show_mini_bar') ?? true,
+      blockGuest: _prefs?.getBool('dm_block_guest') ?? false,
+      enableRegexBlock: _prefs?.getBool('dm_regex_block') ?? false,
+      followScreenScale: _prefs?.getBool('dm_follow_scale') ?? false,
+      blockedMidHashes: _prefs?.getStringList('dm_blocked_mid_hashes') ?? const [],
     );
 
+    _syncThemeNotifier();
+    danmakuNotifier.value = _danmakuSettings;
+  }
+
+  /// Backward-compatible full init (local + remote user refresh).
+  Future<void> init() async {
+    await initLocal();
     await refreshUser();
   }
 
+  void _syncThemeNotifier() {
+    themeNotifier.value = ThemePreference(
+      skinId: _skinId,
+      coloredHeader: coloredHeader,
+      fontScale: _fontScale,
+    );
+  }
+
   Future<void> refreshUser() async {
+    final prevMid = _currentUser?.mid ?? 0;
     _currentUser = await AuthApi.fetchCurrentUser();
+    final nextMid = _currentUser?.mid ?? 0;
+    if (prevMid != nextMid || authNotifier.value?.mid != nextMid) {
+      authNotifier.value = _currentUser;
+    }
     notifyListeners();
     if (_currentUser != null) {
       await refreshUnread();
-    } else {
+    } else if (_unread.total != 0) {
       _unread = const UnreadSummary();
+      unreadNotifier.value = _unread;
       notifyListeners();
     }
   }
@@ -149,8 +381,13 @@ class AppState extends ChangeNotifier {
   Future<void> refreshUnread() async {
     if (_currentUser == null) return;
     try {
-      _unread = await MessageApi.fetchUnreadSummary();
-      notifyListeners();
+      final next = await MessageApi.fetchUnreadSummary();
+      if (next != _unread) {
+        _unread = next;
+        unreadNotifier.value = next;
+        // Do NOT touch authNotifier or themeNotifier!
+        notifyListeners();
+      }
     } catch (_) {}
   }
 
@@ -158,34 +395,48 @@ class AppState extends ChangeNotifier {
     await AuthApi.logout();
     _currentUser = null;
     _unread = const UnreadSummary();
+    authNotifier.value = null;
+    unreadNotifier.value = _unread;
     notifyListeners();
   }
 
   Future<void> setSkin(BiliSkin nextSkin) async {
     _skinId = nextSkin.id;
+    if (nextSkin.isDark) {
+      _lastDarkSkinId = nextSkin.id;
+      await _prefs?.setString('last_dark_skin_id', _lastDarkSkinId);
+    } else {
+      _lastLightSkinId = nextSkin.id;
+      await _prefs?.setString('last_light_skin_id', _lastLightSkinId);
+    }
     _coloredHeader = nextSkin.defaultColoredHeader;
     await _prefs?.setString('skin_id', _skinId);
     await _prefs?.setBool('colored_header', _coloredHeader);
+    _syncThemeNotifier();
     notifyListeners();
   }
 
   Future<void> setColoredHeader(bool value) async {
     _coloredHeader = value;
     await _prefs?.setBool('colored_header', value);
+    _syncThemeNotifier();
     notifyListeners();
   }
 
   Future<void> toggleDarkLightQuick() async {
     if (skin.isDark) {
-      await setSkin(BiliSkins.cleanWhite);
+      final target = BiliSkins.byId(_lastLightSkinId);
+      await setSkin(target.isDark ? BiliSkins.cleanWhite : target);
     } else {
-      await setSkin(BiliSkins.nightBlack);
+      final target = BiliSkins.byId(_lastDarkSkinId);
+      await setSkin(!target.isDark ? BiliSkins.nightBlack : target);
     }
   }
 
   Future<void> setFontScale(double scale) async {
     _fontScale = scale.clamp(0.9, 1.15);
     await _prefs?.setDouble('font_scale', _fontScale);
+    _syncThemeNotifier();
     notifyListeners();
   }
 
@@ -201,26 +452,109 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setPreferredAudioId(int? audioId) async {
+    _preferredAudioId = audioId;
+    if (audioId == null) {
+      await _prefs?.remove('player_audio_id');
+    } else {
+      await _prefs?.setInt('player_audio_id', audioId);
+    }
+    notifyListeners();
+  }
+
   Future<void> setAutoNextPart(bool value) async {
     _autoNextPart = value;
     await _prefs?.setBool('player_auto_next', value);
     notifyListeners();
   }
 
-  Future<void> updateDanmakuSettings(DanmakuSettings next) async {
-    _danmakuSettings = next;
-    await _prefs?.setBool('dm_enabled', next.enabled);
-    await _prefs?.setDouble('dm_opacity', next.opacity);
-    await _prefs?.setDouble('dm_font_scale', next.fontSizeScale);
-    await _prefs?.setDouble('dm_speed', next.speed);
-    await _prefs?.setDouble('dm_area', next.displayArea);
-    await _prefs?.setBool('dm_top', next.showTop);
-    await _prefs?.setBool('dm_bottom', next.showBottom);
-    await _prefs?.setBool('dm_scroll', next.showScroll);
-    await _prefs?.setBool('dm_block_color', next.blockColorful);
-    await _prefs?.setBool('dm_prevent_sub', next.preventSubtitleOverlap);
-    await _prefs?.setStringList('dm_blocked_kw', next.blockedKeywords);
+  Future<void> setLoudnessNorm(bool value) async {
+    _loudnessNorm = value;
+    await _prefs?.setBool('player_loudness_norm', value);
     notifyListeners();
+  }
+
+  void setSubtitleStyle({
+    double? fontSize,
+    double? bgOpacity,
+    double? bottomMargin,
+  }) {
+    if (fontSize != null) _subtitleFontSize = fontSize.clamp(12.0, 32.0);
+    if (bgOpacity != null) _subtitleBgOpacity = bgOpacity.clamp(0.0, 0.95);
+    if (bottomMargin != null) {
+      _subtitleBottomMargin = bottomMargin.clamp(12.0, 120.0);
+    }
+    _schedulePlayerPrefsSave();
+  }
+
+  void setPlayerVolume(double vol) {
+    final clamped = vol.clamp(0.0, 100.0);
+    if ((_playerVolume - clamped).abs() < 0.01) return;
+    _playerVolume = clamped;
+    _schedulePlayerPrefsSave();
+  }
+
+  void setPlayerSpeed(double speed) {
+    final clamped = speed.clamp(0.5, 3.0);
+    if ((_playerSpeed - clamped).abs() < 0.001) return;
+    _playerSpeed = clamped;
+    _schedulePlayerPrefsSave();
+  }
+
+  void _schedulePlayerPrefsSave() {
+    _playerPrefsSaveTimer?.cancel();
+    _playerPrefsSaveTimer = Timer(const Duration(milliseconds: 350), () {
+      _prefs?.setDouble('player_volume', _playerVolume);
+      _prefs?.setDouble('player_speed', _playerSpeed);
+      _prefs?.setDouble('sub_font_size', _subtitleFontSize);
+      _prefs?.setDouble('sub_bg_opacity', _subtitleBgOpacity);
+      _prefs?.setDouble('sub_bottom_margin', _subtitleBottomMargin);
+    });
+  }
+
+  /// Updates danmaku settings immediately on [danmakuNotifier] for silky 60fps
+  /// live preview WITHOUT rebuilding root MaterialApp, and debounces disk writes.
+  Future<void> updateDanmakuSettings(DanmakuSettings next) async {
+    if (next == _danmakuSettings) return;
+    _danmakuSettings = next;
+    danmakuNotifier.value = next;
+    _danmakuSaveTimer?.cancel();
+    _danmakuSaveTimer = Timer(const Duration(milliseconds: 280), () {
+      _persistDanmakuSettings(_danmakuSettings);
+    });
+  }
+
+  Future<void> resetDanmakuSettings() async {
+    await updateDanmakuSettings(DanmakuSettings.defaults);
+  }
+
+  Future<void> _persistDanmakuSettings(DanmakuSettings s) async {
+    final p = _prefs;
+    if (p == null) return;
+    await Future.wait([
+      p.setBool('dm_enabled', s.enabled),
+      p.setDouble('dm_opacity', s.opacity),
+      p.setDouble('dm_font_scale', s.fontSizeScale),
+      p.setDouble('dm_speed', s.speed),
+      p.setDouble('dm_area', s.displayArea),
+      p.setBool('dm_top', s.showTop),
+      p.setBool('dm_bottom', s.showBottom),
+      p.setBool('dm_scroll', s.showScroll),
+      p.setBool('dm_block_color', s.blockColorful),
+      p.setBool('dm_prevent_sub', s.preventSubtitleOverlap),
+      p.setStringList('dm_blocked_kw', s.blockedKeywords),
+      p.setInt('dm_density', s.densityLevel),
+      p.setBool('dm_block_adv', s.blockAdvanced),
+      p.setInt('dm_stroke', s.strokeStyle),
+      p.setBool('dm_bold', s.boldFont),
+      p.setBool('dm_merge_dup', s.mergeDuplicate),
+      p.setBool('player_show_pbp', s.showHighEnergyBar),
+      p.setBool('player_show_mini_bar', s.showMiniProgressBar),
+      p.setBool('dm_block_guest', s.blockGuest),
+      p.setBool('dm_regex_block', s.enableRegexBlock),
+      p.setBool('dm_follow_scale', s.followScreenScale),
+      p.setStringList('dm_blocked_mid_hashes', s.blockedMidHashes),
+    ]);
   }
 
   Future<void> addSearchHistory(String keyword) async {

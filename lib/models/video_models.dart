@@ -336,8 +336,28 @@ class DashMediaStream {
 class VideoQualityOption {
   final int qn;
   final String description;
+  final bool needLogin;
+  final bool needVip;
+  final String displayDesc;
+  final String superscript;
+  final bool isFreeTrial;
 
-  const VideoQualityOption({required this.qn, required this.description});
+  const VideoQualityOption({
+    required this.qn,
+    required this.description,
+    this.needLogin = false,
+    this.needVip = false,
+    this.displayDesc = '',
+    this.superscript = '',
+    this.isFreeTrial = false,
+  });
+
+  String get badgeLabel {
+    if (isFreeTrial) return '限免';
+    if (needVip) return '大会员';
+    if (needLogin) return '登录';
+    return '';
+  }
 }
 
 class PlayUrlResult {
@@ -531,11 +551,17 @@ class PlayerV2Info {
 
 class DanmakuItem {
   final double timeSec;
-  final int mode; // 1-3 scroll, 4 bottom, 5 top
+  final int mode; // 1-3 scroll, 4 bottom, 5 top, 6 reverse, 7-9 advanced/code
   final double fontSize;
   final int color;
   final String text;
   final bool isSelf;
+  final int weight; // 1-10 Bilibili smart shield quality weight
+  final int dmid;
+  final int ctime; // Unix seconds
+  final int pool; // 0 normal, 1 subtitle, 2 special
+  final String midHash;
+  final int likeCount;
 
   const DanmakuItem({
     required this.timeSec,
@@ -544,65 +570,244 @@ class DanmakuItem {
     required this.color,
     required this.text,
     this.isSelf = false,
+    this.weight = 5,
+    this.dmid = 0,
+    this.ctime = 0,
+    this.pool = 0,
+    this.midHash = '',
+    this.likeCount = 0,
+  });
+
+  DanmakuItem copyWith({
+    int? likeCount,
+    bool? isSelf,
+  }) {
+    return DanmakuItem(
+      timeSec: timeSec,
+      mode: mode,
+      fontSize: fontSize,
+      color: color,
+      text: text,
+      isSelf: isSelf ?? this.isSelf,
+      weight: weight,
+      dmid: dmid,
+      ctime: ctime,
+      pool: pool,
+      midHash: midHash,
+      likeCount: likeCount ?? this.likeCount,
+    );
+  }
+}
+
+/// Real image-backed Bilibili comment emote sticker.
+class BiliEmoteItem {
+  final String text; // e.g. '[doge]'
+  final String url; // HTTPS sticker image URL (empty for kaomoji/text emotes)
+  final String alias;
+
+  const BiliEmoteItem({
+    required this.text,
+    this.url = '',
+    this.alias = '',
+  });
+}
+
+/// Category package inside Bilibili's comment emoji panel (e.g. 小黄脸 / tv_小电视 / 颜文字).
+class BiliEmotePackage {
+  final int id;
+  final String name;
+  final String iconUrl;
+  final List<BiliEmoteItem> emotes;
+
+  const BiliEmotePackage({
+    required this.id,
+    required this.name,
+    this.iconUrl = '',
+    required this.emotes,
+  });
+}
+
+class LiveQualityOption {
+  final int qn;
+  final String description;
+
+  const LiveQualityOption({
+    required this.qn,
+    required this.description,
+  });
+}
+
+/// Complete live room stream info with all quality tiers & CDN mirror lines.
+class LivePlayInfo {
+  final int roomId;
+  final int realRoomId;
+  final int uid;
+  final String streamUrl;
+  final List<String> backupUrls;
+  final int currentQn;
+  final List<LiveQualityOption> qualities;
+  final String title;
+  final int online;
+  final String areaName;
+  final int liveStatus; // 0 offline, 1 live, 2 round
+
+  const LivePlayInfo({
+    required this.roomId,
+    required this.realRoomId,
+    this.uid = 0,
+    required this.streamUrl,
+    this.backupUrls = const [],
+    this.currentQn = 10000,
+    this.qualities = const [],
+    this.title = '',
+    this.online = 0,
+    this.areaName = '',
+    this.liveStatus = 1,
+  });
+}
+
+enum LiveDanmakuEventType {
+  danmaku,
+  gift,
+  superChat,
+  guard,
+  onlineCount,
+}
+
+/// Typed real-time event pushed by Bilibili Live WebSocket (`broadcastlv`).
+class LiveDanmakuEvent {
+  final LiveDanmakuEventType type;
+  final int uid;
+  final String uname;
+  final String text;
+  final int color;
+  final String fansMedalName;
+  final int fansMedalLevel;
+  final String emoteUrl;
+  final String giftName;
+  final int giftNum;
+  final int priceCny; // For SuperChat / Guard
+  final int guardLevel; // 1 总督, 2 提督, 3 舰长
+  final int onlineCount;
+  final DateTime timestamp;
+
+  const LiveDanmakuEvent({
+    required this.type,
+    this.uid = 0,
+    this.uname = '',
+    this.text = '',
+    this.color = 0xFFFFFFFF,
+    this.fansMedalName = '',
+    this.fansMedalLevel = 0,
+    this.emoteUrl = '',
+    this.giftName = '',
+    this.giftNum = 0,
+    this.priceCny = 0,
+    this.guardLevel = 0,
+    this.onlineCount = 0,
+    required this.timestamp,
   });
 }
 
 class CommentItem {
   final int rpid;
   final int oid;
+  final int root;
+  final int parent;
   final int mid;
   final String uname;
   final String avatar;
+  final String pendantUrl;
+  final int officialType; // -1 none, 0 personal (yellow), 1 org (blue)
   final int level;
   final bool isVip;
+  final String fansMedalName;
+  final int fansMedalLevel;
   final String message;
   final int likeCount;
   final bool liked;
+  final bool disliked;
   final int replyCount;
   final int ctime;
   final bool upLiked;
+  final bool isPinned;
   final String location;
+  final Map<String, int> atNameToMid;
+  final Map<String, String> emotes;
+  final List<String> pictures;
   final List<CommentItem> previewReplies;
 
   const CommentItem({
     required this.rpid,
     required this.oid,
+    this.root = 0,
+    this.parent = 0,
     required this.mid,
     required this.uname,
     required this.avatar,
+    this.pendantUrl = '',
+    this.officialType = -1,
     required this.level,
     required this.isVip,
+    this.fansMedalName = '',
+    this.fansMedalLevel = 0,
     required this.message,
     required this.likeCount,
     required this.liked,
+    this.disliked = false,
     required this.replyCount,
     required this.ctime,
     this.upLiked = false,
+    this.isPinned = false,
     this.location = '',
+    this.atNameToMid = const {},
+    this.emotes = const {},
+    this.pictures = const [],
     this.previewReplies = const [],
   });
 
-  CommentItem copyWith({int? likeCount, bool? liked}) {
+  CommentItem copyWith({
+    int? likeCount,
+    bool? liked,
+    bool? disliked,
+    int? replyCount,
+    bool? isPinned,
+    List<CommentItem>? previewReplies,
+  }) {
     return CommentItem(
       rpid: rpid,
       oid: oid,
+      root: root,
+      parent: parent,
       mid: mid,
       uname: uname,
       avatar: avatar,
+      pendantUrl: pendantUrl,
+      officialType: officialType,
       level: level,
       isVip: isVip,
+      fansMedalName: fansMedalName,
+      fansMedalLevel: fansMedalLevel,
       message: message,
       likeCount: likeCount ?? this.likeCount,
       liked: liked ?? this.liked,
-      replyCount: replyCount,
+      disliked: disliked ?? this.disliked,
+      replyCount: replyCount ?? this.replyCount,
       ctime: ctime,
       upLiked: upLiked,
+      isPinned: isPinned ?? this.isPinned,
       location: location,
-      previewReplies: previewReplies,
+      atNameToMid: atNameToMid,
+      emotes: emotes,
+      pictures: pictures,
+      previewReplies: previewReplies ?? this.previewReplies,
     );
   }
 
-  factory CommentItem.fromJson(Map<String, dynamic> json) {
+  factory CommentItem.fromJson(
+    Map<String, dynamic> json, {
+    bool isPinned = false,
+  }) {
     final member = json['member'] is Map
         ? Map<String, dynamic>.from(json['member'])
         : const <String, dynamic>{};
@@ -611,6 +816,15 @@ class CommentItem {
         : const <String, dynamic>{};
     final vip = member['vip'] is Map
         ? Map<String, dynamic>.from(member['vip'])
+        : const <String, dynamic>{};
+    final pendant = member['pendant'] is Map
+        ? Map<String, dynamic>.from(member['pendant'])
+        : const <String, dynamic>{};
+    final officialVerify = member['official_verify'] is Map
+        ? Map<String, dynamic>.from(member['official_verify'])
+        : const <String, dynamic>{};
+    final fansDetail = member['fans_detail'] is Map
+        ? Map<String, dynamic>.from(member['fans_detail'])
         : const <String, dynamic>{};
     final content = json['content'] is Map
         ? Map<String, dynamic>.from(json['content'])
@@ -623,21 +837,82 @@ class CommentItem {
         : const <String, dynamic>{};
     final rawReplies = json['replies'] as List? ?? const [];
 
+    // Parse @mention name -> mid mapping from both at_name_to_mid and members
+    final atMap = <String, int>{};
+    if (content['at_name_to_mid'] is Map) {
+      for (final entry in (content['at_name_to_mid'] as Map).entries) {
+        final name = entry.key.toString().trim();
+        final id = (entry.value is num)
+            ? (entry.value as num).toInt()
+            : int.tryParse(entry.value?.toString() ?? '') ?? 0;
+        if (name.isNotEmpty && id > 0) atMap[name] = id;
+      }
+    }
+    if (content['members'] is List) {
+      for (final m in content['members'] as List) {
+        if (m is Map) {
+          final name = m['uname']?.toString().trim() ?? '';
+          final id = int.tryParse(m['mid']?.toString() ?? '0') ?? 0;
+          if (name.isNotEmpty && id > 0) atMap.putIfAbsent(name, () => id);
+        }
+      }
+    }
+
+    // Parse official Bilibili [emote] sticker map
+    final emoteMap = <String, String>{};
+    if (content['emote'] is Map) {
+      for (final entry in (content['emote'] as Map).entries) {
+        final key = entry.key.toString();
+        if (entry.value is Map) {
+          final url = FormatUtils.normalizeUrl(
+            (entry.value as Map)['url']?.toString(),
+          );
+          if (key.isNotEmpty && url.isNotEmpty) {
+            emoteMap[key] = url;
+          }
+        }
+      }
+    }
+
+    // Parse attached comment pictures
+    final picList = <String>[];
+    if (content['pictures'] is List) {
+      for (final pic in content['pictures'] as List) {
+        if (pic is Map) {
+          final src = FormatUtils.normalizeUrl(pic['img_src']?.toString());
+          if (src.isNotEmpty) picList.add(src);
+        }
+      }
+    }
+
+    final actionVal = (json['action'] as num?)?.toInt() ?? 0;
+
     return CommentItem(
       rpid: (json['rpid'] as num?)?.toInt() ?? 0,
       oid: (json['oid'] as num?)?.toInt() ?? 0,
+      root: (json['root'] as num?)?.toInt() ?? 0,
+      parent: (json['parent'] as num?)?.toInt() ?? 0,
       mid: int.tryParse(member['mid']?.toString() ?? '0') ?? 0,
       uname: member['uname']?.toString() ?? '匿名用户',
       avatar: FormatUtils.normalizeUrl(member['avatar']?.toString()),
+      pendantUrl: FormatUtils.normalizeUrl(pendant['image']?.toString()),
+      officialType: (officialVerify['type'] as num?)?.toInt() ?? -1,
       level: (levelInfo['current_level'] as num?)?.toInt() ?? 0,
       isVip: ((vip['vipStatus'] as num?)?.toInt() ?? 0) == 1,
+      fansMedalName: fansDetail['medal_name']?.toString() ?? '',
+      fansMedalLevel: (fansDetail['level'] as num?)?.toInt() ?? 0,
       message: content['message']?.toString() ?? '',
       likeCount: (json['like'] as num?)?.toInt() ?? 0,
-      liked: ((json['action'] as num?)?.toInt() ?? 0) == 1,
+      liked: actionVal == 1,
+      disliked: actionVal == 2,
       replyCount: (json['rcount'] as num?)?.toInt() ?? 0,
       ctime: (json['ctime'] as num?)?.toInt() ?? 0,
       upLiked: upAction['like'] == true,
+      isPinned: isPinned || replyControl['is_up_top'] == true,
       location: replyControl['location']?.toString() ?? '',
+      atNameToMid: atMap,
+      emotes: emoteMap,
+      pictures: picList,
       previewReplies: rawReplies
           .whereType<Map>()
           .map((e) => CommentItem.fromJson(Map<String, dynamic>.from(e)))

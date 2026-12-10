@@ -27,7 +27,7 @@ class BiliTheme {
   static const Color lightBorderBold = Color(0xFFC9CCD0); // --Ga3
   static const Color lightTextPrimary = Color(0xFF18191C); // --text1 / --Ga10
   static const Color lightTextSecondary = Color(0xFF61666D); // --text2 / --Ga7
-  static const Color lightTextMuted = Color(0xFF9499A0); // --text3 / --Ga5
+  static const Color lightTextMuted = Color(0xFF686E75); // WCAG AA >= 5.1:1 on white
 
   // Official Dark Mode Neutrals
   static const Color darkCanvas = Color(0xFF17181A);
@@ -38,7 +38,7 @@ class BiliTheme {
   static const Color darkDivider = Color(0xFF2E3036);
   static const Color darkTextPrimary = Color(0xFFE7E9EB);
   static const Color darkTextSecondary = Color(0xFFA2A7AE);
-  static const Color darkTextMuted = Color(0xFF797F87);
+  static const Color darkTextMuted = Color(0xFF90969F); // WCAG AA >= 5.4:1 on dark
 
   static const String fontFamily = 'Microsoft YaHei UI';
   static const List<String> fontFallback = [
@@ -94,7 +94,7 @@ class BiliTheme {
       scaffoldBackgroundColor: isDark ? darkCanvas : lightCanvas,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
-      splashFactory: InkSparkle.splashFactory,
+      splashFactory: NoSplash.splashFactory,
       textTheme: TextTheme(
         titleLarge: TextStyle(
           fontSize: 19 * fontScale,
@@ -153,7 +153,7 @@ class BiliTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           side: BorderSide(color: divCol.withValues(alpha: 0.75)),
         ),
         margin: EdgeInsets.zero,
@@ -172,7 +172,7 @@ class BiliTheme {
         labelStyle: TextStyle(
           fontFamily: fontFamily,
           fontFamilyFallback: fontFallback,
-          fontSize: 15.5 * fontScale,
+          fontSize: 15 * fontScale,
           fontWeight: FontWeight.w600,
           leadingDistribution: TextLeadingDistribution.even,
         ),
@@ -184,7 +184,12 @@ class BiliTheme {
           leadingDistribution: TextLeadingDistribution.even,
         ),
         dividerColor: Colors.transparent,
-        overlayColor: WidgetStateProperty.all(Colors.transparent),
+        overlayColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.hovered)) {
+            return primary.withValues(alpha: 0.06);
+          }
+          return Colors.transparent;
+        }),
       ),
       chipTheme: ChipThemeData(
         backgroundColor: isDark ? darkFill : lightBg,
@@ -194,7 +199,7 @@ class BiliTheme {
         checkmarkColor: primary,
         showCheckmark: false,
         side: BorderSide.none,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
         labelStyle: TextStyle(
           fontSize: 12.5 * fontScale,
           color: subColor,
@@ -214,7 +219,7 @@ class BiliTheme {
           backgroundColor: primary,
           foregroundColor: Colors.white,
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
           textStyle: TextStyle(
             fontFamily: fontFamily,
             fontFamilyFallback: fontFallback,
@@ -228,7 +233,7 @@ class BiliTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: textColor,
           side: BorderSide(color: divCol),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
           textStyle: TextStyle(
             fontFamily: fontFamily,
             fontFamilyFallback: fontFallback,
@@ -241,7 +246,7 @@ class BiliTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: isDark ? darkSurface : lightCanvas,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       scrollbarTheme: ScrollbarThemeData(
         radius: const Radius.circular(4),
@@ -260,11 +265,11 @@ class BiliTheme {
           leadingDistribution: TextLeadingDistribution.even,
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(color: divCol, width: 1.2),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),

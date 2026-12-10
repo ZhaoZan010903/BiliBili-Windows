@@ -2,12 +2,15 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../core/api/search_api.dart';
 import '../../core/state/app_state.dart';
+import '../../core/theme/bili_motion.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/user_models.dart';
 import '../../models/video_models.dart';
+import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
 
 class SearchPage extends StatefulWidget {
@@ -25,13 +28,24 @@ class _SearchPageState extends State<SearchPage>
   late final TabController _tabController;
   final FocusNode _focusNode = FocusNode();
 
+  final ScrollController _discoveryScroll = ScrollController();
+  final ScrollController _suggestionsScroll = ScrollController();
+  final ScrollController _videoScroll = ScrollController();
+  final ScrollController _bangumiScroll = ScrollController();
+  final ScrollController _movieScroll = ScrollController();
+  final ScrollController _userScroll = ScrollController();
+  final ScrollController _liveScroll = ScrollController();
+
   List<HotSearchWord> _hotWords = [];
   List<String> _suggestions = [];
   Timer? _debounce;
 
   String _activeKeyword = '';
+  int _activeTabIndex = 0;
   bool _hasSearched = false;
   bool _loading = false;
+  bool _loadingMore = false;
+  int _searchSeq = 0;
   String? _error;
 
   String _videoOrder = 'totalrank';
@@ -48,28 +62,56 @@ class _SearchPageState extends State<SearchPage>
   void initState() {
     super.initState();
     _controller = TextEditingController(text: widget.initialKeyword);
+    _focusNode.addListener(_onFocusChanged);
     _tabController = TabController(length: 5, vsync: this)
-      ..addListener(() {
-        if (!_tabController.indexIsChanging && _hasSearched) {
-          _performSearch(_activeKeyword, resetPage: true);
-        }
-      });
+      ..addListener(_onTabChanged);
     _loadHotWords();
-    if (widget.initialKeyword.trim().isNotEmpty) {
-      _performSearch(widget.initialKeyword.trim());
+
+    final initial = widget.initialKeyword.trim();
+    if (initial.isNotEmpty) {
+      // Schedule post-frame so direct BV jumps never push synchronously during initState/build
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _performSearch(initial);
+      });
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _focusNode.requestFocus();
+        if (mounted) _focusNode.requestFocus();
       });
+    }
+  }
+
+  void _onFocusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onTabChanged() {
+    if (!_tabController.indexIsChanging &&
+        _hasSearched &&
+        _tabController.index != _activeTabIndex) {
+      _activeTabIndex = _tabController.index;
+      _performSearch(
+        _activeKeyword,
+        resetPage: true,
+        tabIndex: _tabController.index,
+      );
     }
   }
 
   @override
   void dispose() {
     _debounce?.cancel();
+    _focusNode.removeListener(_onFocusChanged);
+    _tabController.removeListener(_onTabChanged);
     _controller.dispose();
     _tabController.dispose();
     _focusNode.dispose();
+    _discoveryScroll.dispose();
+    _suggestionsScroll.dispose();
+    _videoScroll.dispose();
+    _bangumiScroll.dispose();
+    _movieScroll.dispose();
+    _userScroll.dispose();
+    _liveScroll.dispose();
     super.dispose();
   }
 
@@ -86,9 +128,10 @@ class _SearchPageState extends State<SearchPage>
       setState(() => _suggestions = []);
       return;
     }
+    setState(() {});
     _debounce = Timer(const Duration(milliseconds: 260), () async {
       final list = await SearchApi.fetchSuggestions(text.trim());
-      if (mounted) {
+      if (mounted && _focusNode.hasFocus) {
         setState(() => _suggestions = list);
       }
     });
@@ -98,32 +141,48 @@ class _SearchPageState extends State<SearchPage>
     String keyword, {
     bool resetPage = true,
     bool append = false,
+    int? tabIndex,
   }) async {
+    // Cancel pending suggestion debounce immediately so stale popups never appear over results
+    _debounce?.cancel();
+
     final kw = keyword.trim();
     if (kw.isEmpty) return;
+    if (append && _loadingMore) return;
+
+    final targetTab = tabIndex ?? _tabController.index;
     _controller.text = kw;
     _focusNode.unfocus();
 
     // Direct BV jump support
     final bvMatch = RegExp(r'^(BV[0-9A-Za-z]{10})$').firstMatch(kw);
     if (bvMatch != null) {
+      setState(() => _suggestions = []);
       AppNavigator.openVideo(context, bvid: bvMatch.group(1)!);
       return;
     }
 
+    final seq = ++_searchSeq;
     await AppState.instance.addSearchHistory(kw);
+    if (!mounted || seq != _searchSeq) return;
 
     setState(() {
       _activeKeyword = kw;
+      _activeTabIndex = targetTab;
       _hasSearched = true;
       _suggestions = [];
       if (resetPage) _page = 1;
-      if (!append) _loading = true;
+      if (append) {
+        _loadingMore = true;
+      } else {
+        _loading = true;
+        _loadingMore = false;
+      }
       _error = null;
     });
 
     try {
-      switch (_tabController.index) {
+      switch (targetTab) {
         case 0:
           final res = await SearchApi.searchVideos(
             keyword: kw,
@@ -131,14 +190,16 @@ class _SearchPageState extends State<SearchPage>
             duration: _videoDuration,
             page: _page,
           );
-          if (!mounted) return;
+          if (!mounted || seq != _searchSeq) return;
           setState(() {
             if (append) {
-              _videos.addAll(res);
+              final existing = _videos.map((v) => v.bvid).toSet();
+              _videos.addAll(res.where((v) => existing.add(v.bvid)));
             } else {
               _videos = res;
             }
             _loading = false;
+            _loadingMore = false;
           });
         case 1:
           final res = await SearchApi.searchPgc(
@@ -146,10 +207,11 @@ class _SearchPageState extends State<SearchPage>
             searchType: 'media_bangumi',
             page: _page,
           );
-          if (!mounted) return;
+          if (!mounted || seq != _searchSeq) return;
           setState(() {
             _bangumis = append ? [..._bangumis, ...res] : res;
             _loading = false;
+            _loadingMore = false;
           });
         case 2:
           final res = await SearchApi.searchPgc(
@@ -157,31 +219,37 @@ class _SearchPageState extends State<SearchPage>
             searchType: 'media_ft',
             page: _page,
           );
-          if (!mounted) return;
+          if (!mounted || seq != _searchSeq) return;
           setState(() {
             _movies = append ? [..._movies, ...res] : res;
             _loading = false;
+            _loadingMore = false;
           });
         case 3:
           final res = await SearchApi.searchUsers(keyword: kw, page: _page);
-          if (!mounted) return;
+          if (!mounted || seq != _searchSeq) return;
           setState(() {
             _users = append ? [..._users, ...res] : res;
             _loading = false;
+            _loadingMore = false;
           });
         case 4:
           final res = await SearchApi.searchLive(keyword: kw, page: _page);
-          if (!mounted) return;
+          if (!mounted || seq != _searchSeq) return;
           setState(() {
             _liveRooms = append ? [..._liveRooms, ...res] : res;
             _loading = false;
+            _loadingMore = false;
           });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        _loadingMore = false;
+        if (!append) {
+          _error = FormatUtils.friendlyError(e);
+        }
       });
     }
   }
@@ -206,15 +274,24 @@ class _SearchPageState extends State<SearchPage>
                     onSubmitted: (v) => _performSearch(v),
                     decoration: InputDecoration(
                       hintText: '搜索视频、番剧、UP主、直播间或直接输入 BV 号...',
-                      prefixIcon: const Icon(Icons.search, size: 19),
+                      prefixIcon: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: BiliSearchVectorIcon(
+                          size: 17,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
                       suffixIcon: _controller.text.isNotEmpty
                           ? IconButton(
+                              tooltip: '清空',
                               icon: const Icon(Icons.clear, size: 16),
                               onPressed: () {
+                                _debounce?.cancel();
                                 _controller.clear();
                                 setState(() {
                                   _suggestions = [];
                                   _hasSearched = false;
+                                  _error = null;
                                 });
                               },
                             )
@@ -224,9 +301,11 @@ class _SearchPageState extends State<SearchPage>
                 ),
               ),
               const SizedBox(width: 10),
-              FilledButton(
-                onPressed: () => _performSearch(_controller.text),
-                child: const Text('搜索'),
+              BiliPressScale(
+                child: FilledButton(
+                  onPressed: () => _performSearch(_controller.text),
+                  child: const Text('搜索'),
+                ),
               ),
             ],
           ),
@@ -236,6 +315,16 @@ class _SearchPageState extends State<SearchPage>
                 controller: _tabController,
                 isScrollable: true,
                 tabAlignment: TabAlignment.start,
+                onTap: (idx) {
+                  if (_hasSearched && idx != _activeTabIndex) {
+                    _activeTabIndex = idx;
+                    _performSearch(
+                      _activeKeyword,
+                      resetPage: true,
+                      tabIndex: idx,
+                    );
+                  }
+                },
                 tabs: const [
                   Tab(text: '视频'),
                   Tab(text: '番剧'),
@@ -252,33 +341,64 @@ class _SearchPageState extends State<SearchPage>
             _buildDiscoveryBody(theme)
           else
             _buildResultBody(theme),
-          if (_suggestions.isNotEmpty && _focusNode.hasFocus)
-            Positioned(
-              left: 56,
-              right: 90,
-              top: 4,
-              child: Material(
-                elevation: 8,
-                borderRadius: BorderRadius.circular(12),
-                color: theme.colorScheme.surface,
-                child: ConstrainedBox(
+          Positioned(
+            left: 56,
+            right: 90,
+            top: 4,
+            child: BiliOriginPopover(
+              visible: _suggestions.isNotEmpty && _focusNode.hasFocus,
+              origin: Alignment.topCenter,
+              builder: (_) => Material(
+                color: Colors.transparent,
+                child: Container(
                   constraints: const BoxConstraints(maxHeight: 320),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _suggestions.length,
-                    itemBuilder: (context, index) {
-                      final term = _suggestions[index];
-                      return ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.search, size: 17),
-                        title: Text(term),
-                        onTap: () => _performSearch(term),
-                      );
-                    },
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: theme.dividerColor),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: theme.brightness == Brightness.dark
+                              ? 0.38
+                              : 0.12,
+                        ),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Scrollbar(
+                      controller: _suggestionsScroll,
+                      child: ListView.builder(
+                        controller: _suggestionsScroll,
+                        shrinkWrap: true,
+                        itemCount: _suggestions.length,
+                        itemBuilder: (context, index) {
+                          final term = _suggestions[index];
+                          return ListTile(
+                            dense: true,
+                            leading: BiliSearchVectorIcon(
+                              size: 16,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              term,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => _performSearch(term),
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
+          ),
         ],
       ),
     );
@@ -289,339 +409,700 @@ class _SearchPageState extends State<SearchPage>
       listenable: AppState.instance,
       builder: (context, _) {
         final history = AppState.instance.searchHistory;
-        return ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            if (history.isNotEmpty) ...[
-              Row(
-                children: [
-                  const Text(
-                    '搜索历史',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: () => AppState.instance.clearSearchHistory(),
-                    icon: const Icon(Icons.delete_outline, size: 16),
-                    label: const Text('清空'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: history
-                    .map(
-                      (word) => InputChip(
-                        label: Text(word),
-                        onPressed: () => _performSearch(word),
-                        onDeleted: () =>
-                            AppState.instance.removeSearchHistory(word),
-                      ),
-                    )
-                    .toList(),
-              ),
-              const SizedBox(height: 28),
-            ],
-            const Text(
-              'bilibili 热搜',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 12),
-            if (_hotWords.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 20),
-                child: Text('正在获取热搜词...'),
-              )
-            else
-              Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                children: List.generate(_hotWords.length, (index) {
-                  final w = _hotWords[index];
-                  return ActionChip(
-                    avatar: Text(
-                      '${index + 1}',
+        return Scrollbar(
+          controller: _discoveryScroll,
+          child: ListView(
+            controller: _discoveryScroll,
+            padding: const EdgeInsets.all(24),
+            children: [
+              if (history.isNotEmpty) ...[
+                Row(
+                  children: [
+                    const Text(
+                      '搜索历史',
                       style: TextStyle(
+                        fontSize: 16,
                         fontWeight: FontWeight.w700,
-                        color: index < 3
-                            ? BiliTheme.biliPink
-                            : theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    label: Text(w.showName),
-                    onPressed: () => _performSearch(w.keyword),
-                  );
-                }),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => AppState.instance.clearSearchHistory(),
+                      icon: const Icon(Icons.delete_outline, size: 16),
+                      label: const Text('清空'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: history
+                      .map(
+                        (word) => InputChip(
+                          label: Text(word),
+                          onPressed: () => _performSearch(word),
+                          onDeleted: () =>
+                              AppState.instance.removeSearchHistory(word),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 28),
+              ],
+              const Text(
+                'bilibili 热搜',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               ),
-          ],
+              const SizedBox(height: 12),
+              if (_hotWords.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: BiliTvLoadingIndicator(
+                      size: 32,
+                      label: '正在获取热搜词...',
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: _buildHotTrendingTwoColumnList(theme),
+                ),
+            ],
+          ),
         );
       },
     );
   }
 
+  Widget _buildHotTrendingTwoColumnList(ThemeData theme) {
+    final items = _hotWords.take(10).toList(growable: false);
+    final rowCount = (items.length + 1) ~/ 2;
+    return Column(
+      children: List.generate(rowCount, (row) {
+        final leftIdx = row * 2;
+        final rightIdx = leftIdx + 1;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: _SearchHotTrendingItem(
+                  rank: leftIdx + 1,
+                  word: items[leftIdx],
+                  onTap: () => _performSearch(items[leftIdx].keyword),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: rightIdx < items.length
+                    ? _SearchHotTrendingItem(
+                        rank: rightIdx + 1,
+                        word: items[rightIdx],
+                        onTap: () => _performSearch(items[rightIdx].keyword),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
   Widget _buildResultBody(ThemeData theme) {
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return switch (_activeTabIndex) {
+        0 => const BiliVideoSkeletonGrid(
+            itemCount: 12,
+            padding: EdgeInsets.all(16),
+          ),
+        1 || 2 => const BiliPosterSkeletonGrid(
+            itemCount: 10,
+            padding: EdgeInsets.all(16),
+          ),
+        _ => const BiliListSkeleton(
+            itemCount: 6,
+            padding: EdgeInsets.all(16),
+            avatarSize: 44,
+          ),
+      };
     }
+
     if (_error != null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('搜索失败：$_error'),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: () => _performSearch(_activeKeyword),
-              child: const Text('重试'),
-            ),
-          ],
-        ),
+      return BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.networkError,
+        message: '搜索失败：$_error',
+        actionLabel: '重试',
+        onAction: () => _performSearch(_activeKeyword),
       );
     }
 
-    switch (_tabController.index) {
+    switch (_activeTabIndex) {
       case 0:
         return Column(
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  for (final entry in const [
-                    ('totalrank', '综合排序'),
-                    ('click', '最多播放'),
-                    ('pubdate', '最新发布'),
-                    ('dm', '最多弹幕'),
-                    ('stow', '最多收藏'),
-                  ])
-                    ChoiceChip(
-                      label: Text(entry.$2),
-                      selected: _videoOrder == entry.$1,
-                      onSelected: (_) {
-                        setState(() => _videoOrder = entry.$1);
-                        _performSearch(_activeKeyword);
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final entry in const [
+                      ('totalrank', '综合排序'),
+                      ('click', '最多播放'),
+                      ('pubdate', '最新发布'),
+                      ('dm', '最多弹幕'),
+                      ('stow', '最多收藏'),
+                    ])
+                      ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: _videoOrder == entry.$1,
+                        onSelected: (_) {
+                          setState(() => _videoOrder = entry.$1);
+                          _performSearch(_activeKeyword);
+                        },
+                      ),
+                    const SizedBox(width: 12),
+                    DropdownButton<int>(
+                      value: _videoDuration,
+                      underline: const SizedBox(),
+                      items: const [
+                        DropdownMenuItem(value: 0, child: Text('全部时长')),
+                        DropdownMenuItem(value: 1, child: Text('10分钟以下')),
+                        DropdownMenuItem(value: 2, child: Text('10-30分钟')),
+                        DropdownMenuItem(value: 3, child: Text('30-60分钟')),
+                        DropdownMenuItem(value: 4, child: Text('60分钟以上')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() => _videoDuration = v);
+                          _performSearch(_activeKeyword);
+                        }
                       },
                     ),
-                  const SizedBox(width: 12),
-                  DropdownButton<int>(
-                    value: _videoDuration,
-                    underline: const SizedBox(),
-                    items: const [
-                      DropdownMenuItem(value: 0, child: Text('全部时长')),
-                      DropdownMenuItem(value: 1, child: Text('10分钟以下')),
-                      DropdownMenuItem(value: 2, child: Text('10-30分钟')),
-                      DropdownMenuItem(value: 3, child: Text('30-60分钟')),
-                      DropdownMenuItem(value: 4, child: Text('60分钟以上')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) {
-                        setState(() => _videoDuration = v);
-                        _performSearch(_activeKeyword);
-                      }
-                    },
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             Expanded(
               child: _videos.isEmpty
-                  ? const Center(child: Text('未找到相关视频'))
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final cols =
-                            calcVideoGridCrossAxisCount(constraints.maxWidth);
-                        return CustomScrollView(
-                          slivers: [
-                            SliverPadding(
-                              padding: const EdgeInsets.all(16),
-                              sliver: SliverGrid(
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, index) {
-                                    final v = _videos[index];
-                                    return VideoCard(
-                                      video: v,
-                                      onTap: () => AppNavigator.openVideo(
-                                        context,
-                                        bvid: v.bvid,
-                                        aid: v.aid,
-                                        title: v.title,
-                                        cover: v.cover,
+                  ? const BiliEmptyStateIllustration(
+                      type: BiliEmptyIllustrationType.searchEmpty,
+                      message: '未找到相关视频',
+                      subtitle: '试试更换关键词或调整排序与时长筛选',
+                    )
+                  : Stack(
+                      children: [
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final cols = calcVideoGridCrossAxisCount(
+                              constraints.maxWidth,
+                            );
+                            return Scrollbar(
+                              controller: _videoScroll,
+                              child: CustomScrollView(
+                                controller: _videoScroll,
+                                slivers: [
+                                  SliverPadding(
+                                    padding: const EdgeInsets.all(16),
+                                    sliver: SliverGrid(
+                                      delegate: SliverChildBuilderDelegate(
+                                        (context, index) {
+                                          final v = _videos[index];
+                                          return VideoCard(
+                                            video: v,
+                                            onTap: () => AppNavigator.openVideo(
+                                              context,
+                                              bvid: v.bvid,
+                                              aid: v.aid,
+                                              title: v.title,
+                                              cover: v.cover,
+                                            ),
+                                            onUpTap: () =>
+                                                AppNavigator.openSpace(
+                                              context,
+                                              v.ownerMid,
+                                              uname: v.ownerName,
+                                            ),
+                                          );
+                                        },
+                                        childCount: _videos.length,
                                       ),
-                                      onUpTap: () => AppNavigator.openSpace(
-                                        context,
-                                        v.ownerMid,
-                                        uname: v.ownerName,
+                                      gridDelegate:
+                                          SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: cols,
+                                        mainAxisSpacing: 18,
+                                        crossAxisSpacing: 16,
+                                        childAspectRatio:
+                                            calcVideoCardAspectRatio(
+                                          constraints.maxWidth,
+                                          cols,
+                                          horizontalPadding: 32.0,
+                                          textScale: textScale,
+                                        ),
                                       ),
-                                    );
-                                  },
-                                  childCount: _videos.length,
-                                ),
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: cols,
-                                  mainAxisSpacing: 18,
-                                  crossAxisSpacing: 16,
-                                  childAspectRatio: calcVideoCardAspectRatio(
-                                    constraints.maxWidth,
-                                    cols,
+                                    ),
                                   ),
-                                ),
-                              ),
-                            ),
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 24),
-                                child: Center(
-                                  child: TextButton.icon(
-                                    onPressed: () {
-                                      _page++;
-                                      _performSearch(
-                                        _activeKeyword,
-                                        resetPage: false,
-                                        append: true,
-                                      );
-                                    },
-                                    icon: const Icon(Icons.expand_more),
-                                    label: const Text('加载下一页'),
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding:
+                                          const EdgeInsets.only(bottom: 24),
+                                      child: Center(
+                                        child: AnimatedSwitcher(
+                                          duration: BiliMotion.resolveDuration(
+                                            context,
+                                            BiliMotion.hover,
+                                          ),
+                                          child: _loadingMore
+                                              ? const KeyedSubtree(
+                                                  key: ValueKey(
+                                                    'search_loading',
+                                                  ),
+                                                  child: BiliTvLoadingIndicator(
+                                                    size: 26,
+                                                  ),
+                                                )
+                                              : TextButton.icon(
+                                                  key: const ValueKey(
+                                                    'search_more',
+                                                  ),
+                                                  onPressed: () {
+                                                    _page++;
+                                                    _performSearch(
+                                                      _activeKeyword,
+                                                      resetPage: false,
+                                                      append: true,
+                                                    );
+                                                  },
+                                                  icon: const Icon(
+                                                    Icons.expand_more,
+                                                  ),
+                                                  label: const Text('加载下一页'),
+                                                ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                ],
                               ),
-                            ),
-                          ],
-                        );
-                      },
+                            );
+                          },
+                        ),
+                        Positioned(
+                          right: 20,
+                          bottom: 20,
+                          child: BiliBackToTopButton(controller: _videoScroll),
+                        ),
+                      ],
                     ),
             ),
           ],
         );
       case 1:
       case 2:
-        final list = _tabController.index == 1 ? _bangumis : _movies;
-        if (list.isEmpty) return const Center(child: Text('未找到相关番剧/影视'));
-        return ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: list.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 12),
-          itemBuilder: (context, index) {
-            final b = list[index];
-            return Card(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => AppNavigator.openBangumi(context, b),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      BiliImage(
-                        url: b.cover,
-                        width: 100,
-                        height: 136,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              b.title,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            if (b.score.isNotEmpty)
+        final isBangumi = _activeTabIndex == 1;
+        final list = isBangumi ? _bangumis : _movies;
+        final controller = isBangumi ? _bangumiScroll : _movieScroll;
+        if (list.isEmpty) {
+          return BiliEmptyStateIllustration(
+            type: BiliEmptyIllustrationType.searchEmpty,
+            message: isBangumi ? '未找到相关番剧' : '未找到相关影视',
+            subtitle: '换个关键词再搜搜看吧',
+          );
+        }
+        return Scrollbar(
+          controller: controller,
+          child: ListView.separated(
+            controller: controller,
+            padding: const EdgeInsets.all(16),
+            itemCount: list.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 12),
+            itemBuilder: (context, index) {
+              final b = list[index];
+              final scoreText = FormatUtils.formatScore(b.score);
+              final descText = FormatUtils.safeText(b.desc, '');
+              return Card(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => AppNavigator.openBangumi(context, b),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        BiliImage(
+                          url: b.cover,
+                          width: 100,
+                          height: 136,
+                          thumbType: BiliThumbType.poster,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                               Text(
-                                '评分 ${b.score}',
+                                FormatUtils.safeText(b.title, ''),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  color: Color(0xFFFF9800),
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                            const SizedBox(height: 6),
-                            Text(
-                              b.desc,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: theme.colorScheme.onSurfaceVariant,
+                              if (scoreText.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  '评分 $scoreText',
+                                  style: const TextStyle(
+                                    color: Color(0xFFFF9800),
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                              if (descText.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  descText,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      case 3:
+        if (_users.isEmpty) {
+          return const BiliEmptyStateIllustration(
+            type: BiliEmptyIllustrationType.searchEmpty,
+            message: '未找到相关 UP 主',
+            subtitle: '检查昵称或换个关键词试试',
+          );
+        }
+        return Scrollbar(
+          controller: _userScroll,
+          child: ListView.separated(
+            controller: _userScroll,
+            padding: const EdgeInsets.all(16),
+            itemCount: _users.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final u = _users[index];
+              final sign = FormatUtils.safeText(u.sign, '');
+              return Card(
+                child: ListTile(
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  leading: BiliAvatar(url: u.face, radius: 24),
+                  title: Text(
+                    FormatUtils.safeText(u.uname, 'UP 主'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    sign.isEmpty
+                        ? '粉丝 ${FormatUtils.formatCount(u.fans)} · 投稿 ${u.videos}'
+                        : '粉丝 ${FormatUtils.formatCount(u.fans)} · 投稿 ${u.videos}\n$sign',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      AppNavigator.openSpace(context, u.mid, uname: u.uname),
+                ),
+              );
+            },
+          ),
+        );
+      case 4:
+        if (_liveRooms.isEmpty) {
+          return const BiliEmptyStateIllustration(
+            type: BiliEmptyIllustrationType.searchEmpty,
+            message: '未找到相关直播间',
+            subtitle: '换个关键词再试试看',
+          );
+        }
+        return Scrollbar(
+          controller: _liveScroll,
+          child: ListView.separated(
+            controller: _liveScroll,
+            padding: const EdgeInsets.all(16),
+            itemCount: _liveRooms.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final room = _liveRooms[index];
+              final area = FormatUtils.safeText(room.areaName, '');
+              return Card(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => AppNavigator.openLiveRoom(context, room),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Stack(
+                          children: [
+                            BiliImage(
+                              url: room.cover,
+                              width: 160,
+                              height: 90,
+                              thumbType: BiliThumbType.smallThumb,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            Positioned(
+                              top: 6,
+                              left: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: BiliTheme.biliPink,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    BiliLiveEqualizerIcon(
+                                      color: Colors.white,
+                                      size: 10,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      '直播中',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: SizedBox(
+                            height: 90,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  FormatUtils.safeText(room.title, '直播间'),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    BiliAvatar(url: room.face, radius: 10),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        FormatUtils.safeText(room.uname, ''),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          color: theme
+                                              .colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                    if (area.isNotEmpty) ...[
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: theme.colorScheme
+                                              .surfaceContainerHighest,
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          area,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: theme
+                                                .colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    const SizedBox(width: 12),
+                                    const BiliPlayCountIcon(
+                                      color: BiliTheme.biliPink,
+                                      size: 13,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      room.watchedText.isNotEmpty
+                                          ? room.watchedText
+                                          : FormatUtils.formatCount(
+                                              room.online,
+                                            ),
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: BiliTheme.biliPink,
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            );
-          },
-        );
-      case 3:
-        if (_users.isEmpty) return const Center(child: Text('未找到相关 UP 主'));
-        return ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: _users.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 10),
-          itemBuilder: (context, index) {
-            final u = _users[index];
-            return Card(
-              child: ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                leading: BiliAvatar(url: u.face, radius: 24),
-                title: Text(
-                  u.uname,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  '粉丝 ${FormatUtils.formatCount(u.fans)} · 投稿 ${u.videos}\n${u.sign}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => AppNavigator.openSpace(context, u.mid, uname: u.uname),
-              ),
-            );
-          },
-        );
-      case 4:
-        if (_liveRooms.isEmpty) return const Center(child: Text('未找到相关直播间'));
-        return ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: _liveRooms.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 10),
-          itemBuilder: (context, index) {
-            final room = _liveRooms[index];
-            return Card(
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(12),
-                leading: BiliImage(
-                  url: room.cover,
-                  width: 112,
-                  height: 68,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                title: Text(room.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text('${room.uname} · ${room.areaName}'),
-                trailing: Text(
-                  FormatUtils.formatCount(room.online),
-                  style: const TextStyle(color: BiliTheme.biliPink),
-                ),
-                onTap: () => AppNavigator.openLiveRoom(context, room),
-              ),
-            );
-          },
+              );
+            },
+          ),
         );
       default:
         return const SizedBox.shrink();
     }
+  }
+}
+
+class _SearchHotTrendingItem extends StatefulWidget {
+  final int rank;
+  final HotSearchWord word;
+  final VoidCallback onTap;
+
+  const _SearchHotTrendingItem({
+    required this.rank,
+    required this.word,
+    required this.onTap,
+  });
+
+  @override
+  State<_SearchHotTrendingItem> createState() => _SearchHotTrendingItemState();
+}
+
+class _SearchHotTrendingItemState extends State<_SearchHotTrendingItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final rankColor = switch (widget.rank) {
+      1 => const Color(0xFFFF4D4F),
+      2 => const Color(0xFFFF661A),
+      3 => const Color(0xFFFF922B),
+      _ => isDark ? BiliTheme.darkTextMuted : BiliTheme.lightTextMuted,
+    };
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.press),
+          curve: BiliMotion.easeOut,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? theme.colorScheme.surfaceContainerHighest
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 24,
+                child: Text(
+                  '${widget.rank}',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight:
+                        widget.rank <= 3 ? FontWeight.w800 : FontWeight.w600,
+                    color: rankColor,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              Flexible(
+                child: Text(
+                  widget.word.showName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: _hovered
+                        ? BiliTheme.biliBlue
+                        : theme.colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              if (widget.word.iconUrl.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                BiliImage(
+                  url: widget.word.iconUrl,
+                  height: 15,
+                  fit: BoxFit.contain,
+                  thumbType: BiliThumbType.micro,
+                  borderRadius: BorderRadius.circular(3),
+                  errorWidget: const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
