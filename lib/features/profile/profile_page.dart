@@ -14,7 +14,6 @@ import '../../widgets/bili_icons.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
 import '../auth/qr_login_dialog.dart';
-import 'skin_center_dialog.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -218,14 +217,6 @@ class _ProfilePageState extends State<ProfilePage>
                             runSpacing: 8,
                             alignment: WrapAlignment.end,
                             children: [
-                              OutlinedButton.icon(
-                                onPressed: () => SkinCenterDialog.show(context),
-                                icon: BiliHangerIcon(
-                                  color: theme.colorScheme.onSurface,
-                                  size: 17,
-                                ),
-                                label: const Text('个性皮肤'),
-                              ),
                               OutlinedButton(
                                 onPressed: () => AppNavigator.openSpace(
                                   context,
@@ -1144,17 +1135,31 @@ class _SettingsTabState extends State<_SettingsTab> {
                     child: Column(
                       children: [
                         ListTile(
-                          leading: BiliHangerIcon(
-                            color: theme.colorScheme.onSurfaceVariant,
-                            size: 21,
+                          leading: Icon(
+                            state.isDark
+                                ? Icons.dark_mode_outlined
+                                : Icons.light_mode_outlined,
                           ),
-                          title: const Text('主题皮肤与个性装扮'),
+                          title: const Text('外观模式'),
                           subtitle: Text(
-                            '当前皮肤：${state.skin.name}（${state.skin.subtitle}）',
+                            state.isDark ? '当前：深色模式（夜间护眼）' : '当前：浅色模式（简洁纯白）',
                           ),
-                          trailing: FilledButton.tonal(
-                            onPressed: () => SkinCenterDialog.show(context),
-                            child: const Text('切换皮肤'),
+                          trailing: SegmentedButton<bool>(
+                            segments: const [
+                              ButtonSegment(
+                                value: false,
+                                icon: Icon(Icons.light_mode_outlined, size: 16),
+                                label: Text('浅色'),
+                              ),
+                              ButtonSegment(
+                                value: true,
+                                icon: Icon(Icons.dark_mode_outlined, size: 16),
+                                label: Text('深色'),
+                              ),
+                            ],
+                            selected: {state.isDark},
+                            onSelectionChanged: (set) =>
+                                state.setDarkMode(set.first),
                           ),
                         ),
                         const Divider(height: 1),

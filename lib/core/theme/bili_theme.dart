@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'bili_motion.dart';
-import 'bili_skins.dart';
 
 /// Official Bilibili Web & PC Client Design System Tokens.
 /// - 4-step desktop radius scale: rXs(4), rSm(6), rMd(8), rLg(12).
@@ -92,11 +91,14 @@ class BiliTheme {
   static Color linkColorFor(Brightness brightness) =>
       brightness == Brightness.dark ? biliBlueDark : biliBlueHover;
 
-  static ThemeData buildForSkin(BiliSkin skin, {double fontScale = 1.0}) {
-    final isDark = skin.isDark;
-    final primary = skin.primary;
-    final onPrimary = skin.onPrimary;
-    final secondary = skin.secondary;
+  static ThemeData light() => build(isDark: false);
+
+  static ThemeData dark() => build(isDark: true);
+
+  static ThemeData build({required bool isDark}) {
+    const primary = biliPink;
+    const onPrimary = Colors.white;
+    const secondary = biliBlue;
 
     final colorScheme = isDark
         ? ColorScheme.dark(
@@ -209,7 +211,7 @@ class BiliTheme {
 
     return ThemeData(
       useMaterial3: true,
-      brightness: skin.brightness,
+      brightness: isDark ? Brightness.dark : Brightness.light,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: isDark ? darkCanvas : lightCanvas,
       fontFamily: fontFamily,

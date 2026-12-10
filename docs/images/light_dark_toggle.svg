@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 200" width="900" height="200">
+  <defs>
+    <clipPath id="ldClip">
+      <rect width="900" height="200" rx="14"/>
+    </clipPath>
+    <style>
+      .h { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 14px; }
+      .p { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 400; font-size: 11.5px; }
+      .tag { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 10.5px; }
+
+      @keyframes knobSlide {
+        0%, 24%  { transform: translateX(0px); }
+        46%, 74% { transform: translateX(26px); }
+        96%, 100%{ transform: translateX(0px); }
+      }
+      @keyframes lightGlow {
+        0%, 24%  { opacity: 1; }
+        46%, 74% { opacity: 0.45; }
+        96%, 100%{ opacity: 1; }
+      }
+      @keyframes darkGlow {
+        0%, 24%  { opacity: 0.45; }
+        46%, 74% { opacity: 1; }
+        96%, 100%{ opacity: 0.45; }
+      }
+      .pillKnob { animation: knobSlide 4.4s cubic-bezier(0.19, 1, 0.22, 1) infinite; }
+      .lCard { animation: lightGlow 4.4s cubic-bezier(0.19, 1, 0.22, 1) infinite; }
+      .dCard { animation: darkGlow 4.4s cubic-bezier(0.19, 1, 0.22, 1) infinite; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#ldClip)">
+    <!-- Split Background: Pure Light left / Neutral Night Dark right -->
+    <rect x="0" y="0" width="450" height="200" fill="#F6F7F8"/>
+    <rect x="450" y="0" width="450" height="200" fill="#17181A"/>
+    <line x1="450" y1="0" x2="450" y2="200" stroke="#808896" stroke-opacity="0.22"/>
+
+    <!-- Left Light Mode Window Card -->
+    <g transform="translate(28, 22)" class="lCard">
+      <rect width="380" height="156" rx="10" fill="#FFFFFF" stroke="#E3E5E7"/>
+      <rect x="0" y="0" width="44" height="156" rx="10" fill="#F6F7F8"/>
+      <rect x="36" y="0" width="8" height="156" fill="#F6F7F8"/>
+      <rect x="2" y="26" width="3" height="16" rx="1.5" fill="#FF6699"/>
+      <rect x="14" y="28" width="16" height="12" rx="3" fill="#FF6699" fill-opacity="0.18"/>
+      <rect x="14" y="52" width="16" height="12" rx="3" fill="#C9CCD0" fill-opacity="0.5"/>
+      <rect x="14" y="76" width="16" height="12" rx="3" fill="#C9CCD0" fill-opacity="0.5"/>
+
+      <text x="60" y="28" fill="#FF6699" class="h">简洁白 · 浅色模式</text>
+      <text x="60" y="46" fill="#61666D" class="p">纯白画布 #FFFFFF · 高对比清晰阅读</text>
+
+      <!-- Mini video cards -->
+      <rect x="60" y="62" width="92" height="54" rx="6" fill="#FFECF1"/>
+      <rect x="164" y="62" width="92" height="54" rx="6" fill="#DFF6FD"/>
+      <rect x="268" y="62" width="92" height="54" rx="6" fill="#F1F2F3"/>
+      <rect x="60" y="124" width="76" height="7" rx="3.5" fill="#18191C" fill-opacity="0.72"/>
+      <rect x="164" y="124" width="82" height="7" rx="3.5" fill="#18191C" fill-opacity="0.72"/>
+      <rect x="268" y="124" width="68" height="7" rx="3.5" fill="#18191C" fill-opacity="0.72"/>
+      <rect x="60" y="137" width="48" height="5" rx="2.5" fill="#9499A0"/>
+      <rect x="164" y="137" width="54" height="5" rx="2.5" fill="#9499A0"/>
+      <rect x="268" y="137" width="44" height="5" rx="2.5" fill="#9499A0"/>
+    </g>
+
+    <!-- Right Dark Mode Window Card -->
+    <g transform="translate(492, 22)" class="dCard">
+      <rect width="380" height="156" rx="10" fill="#1E2023" stroke="#2E3036"/>
+      <rect x="0" y="0" width="44" height="156" rx="10" fill="#1C1E21"/>
+      <rect x="36" y="0" width="8" height="156" fill="#1C1E21"/>
+      <rect x="2" y="26" width="3" height="16" rx="1.5" fill="#FF6699"/>
+      <rect x="14" y="28" width="16" height="12" rx="3" fill="#FF6699" fill-opacity="0.24"/>
+      <rect x="14" y="52" width="16" height="12" rx="3" fill="#464A54"/>
+      <rect x="14" y="76" width="16" height="12" rx="3" fill="#464A54"/>
+
+      <text x="60" y="28" fill="#F3F5F8" class="h">深邃夜 · 深色模式</text>
+      <text x="60" y="46" fill="#90969F" class="p">中性暗灰 #17181A · 夜间护眼不刺眼</text>
+
+      <!-- Mini video cards -->
+      <rect x="60" y="62" width="92" height="54" rx="6" fill="#2A2429"/>
+      <rect x="164" y="62" width="92" height="54" rx="6" fill="#1E2A33"/>
+      <rect x="268" y="62" width="92" height="54" rx="6" fill="#262930"/>
+      <rect x="60" y="124" width="76" height="7" rx="3.5" fill="#E7E9EB" fill-opacity="0.82"/>
+      <rect x="164" y="124" width="82" height="7" rx="3.5" fill="#E7E9EB" fill-opacity="0.82"/>
+      <rect x="268" y="124" width="68" height="7" rx="3.5" fill="#E7E9EB" fill-opacity="0.82"/>
+      <rect x="60" y="137" width="48" height="5" rx="2.5" fill="#6F7682"/>
+      <rect x="164" y="137" width="54" height="5" rx="2.5" fill="#6F7682"/>
+      <rect x="268" y="137" width="44" height="5" rx="2.5" fill="#6F7682"/>
+    </g>
+
+    <!-- Center Floating Animated Light/Dark Pill Switch -->
+    <g transform="translate(418, 82)">
+      <rect width="64" height="36" rx="18" fill="#18191C" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+      <circle cx="19" cy="18" r="13" fill="#FF6699" class="pillKnob"/>
+      <circle cx="19" cy="18" r="5" fill="#FFFFFF" fill-opacity="0.9"/>
+      <path d="M46 13 A5.5 5.5 0 1 0 51 22 A4.2 4.2 0 1 1 46 13 Z" fill="#FFFFFF" fill-opacity="0.9"/>
+    </g>
+
+    <rect x="0.5" y="0.5" width="899" height="199" rx="13.5" fill="none" stroke="#808896" stroke-opacity="0.24"/>
+  </g>
+</svg>

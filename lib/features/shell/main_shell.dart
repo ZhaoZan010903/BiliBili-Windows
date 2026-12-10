@@ -18,7 +18,6 @@ import '../home/home_page.dart';
 import '../messages/messages_page.dart';
 import '../partitions/partitions_page.dart';
 import '../profile/profile_page.dart';
-import '../profile/skin_center_dialog.dart';
 import '../short_video/short_video_page.dart';
 
 /// Authentic BILIBILI Windows Desktop Shell:
@@ -153,7 +152,6 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final reduce = BiliMotion.reduceMotion(context);
 
     return CallbackShortcuts(
@@ -169,12 +167,12 @@ class _MainShellState extends State<MainShell> {
         child: DragToResizeArea(
           child: ValueListenableBuilder<ThemePreference>(
             valueListenable: AppState.instance.themeNotifier,
-            builder: (context, _, _) {
+            builder: (context, pref, _) {
               final state = AppState.instance;
-              final skin = state.skin;
-              final primary = skin.primary;
+              final darkMode = pref.isDark;
+              const primary = BiliTheme.biliPink;
               final sidebarBg =
-                  isDark ? BiliTheme.darkSidebar : BiliTheme.lightBg;
+                  darkMode ? BiliTheme.darkSidebar : BiliTheme.lightBg;
               final dropdownWidth = math.min(
                 460.0,
                 math.max(300.0, MediaQuery.sizeOf(context).width - 120),
@@ -305,28 +303,7 @@ class _MainShellState extends State<MainShell> {
                               ),
                               const SizedBox(height: 10),
                               BiliTooltip(
-                                message: '个性皮肤 (${skin.name})',
-                                preferBelow: false,
-                                child: BiliPressScale(
-                                  child: IconButton(
-                                    icon: BiliHangerIcon(
-                                      size: 20,
-                                      color: isDark
-                                          ? BiliTheme.darkTextSecondary
-                                          : BiliTheme.lightTextSecondary,
-                                    ),
-                                    onPressed: () {
-                                      _closeSearchDropdown(unfocus: false);
-                                      FocusManager.instance.primaryFocus
-                                          ?.unfocus();
-                                      SkinCenterDialog.show(context);
-                                    },
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              BiliTooltip(
-                                message: skin.isDark ? '切换浅色' : '切换夜间模式',
+                                message: darkMode ? '切换浅色模式' : '切换深色模式',
                                 preferBelow: false,
                                 child: BiliPressScale(
                                   child: IconButton(
@@ -361,18 +338,17 @@ class _MainShellState extends State<MainShell> {
                                         );
                                       },
                                       child: Icon(
-                                        skin.isDark
+                                        darkMode
                                             ? Icons.light_mode_outlined
                                             : Icons.dark_mode_outlined,
-                                        key: ValueKey(skin.isDark),
+                                        key: ValueKey(darkMode),
                                         size: 19,
-                                        color: isDark
+                                        color: darkMode
                                             ? BiliTheme.darkTextSecondary
                                             : BiliTheme.lightTextSecondary,
                                       ),
                                     ),
-                                    onPressed: () =>
-                                        state.toggleDarkLightQuick(),
+                                    onPressed: () => state.toggleDarkMode(),
                                   ),
                                 ),
                               ),
@@ -1181,31 +1157,19 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final state = AppState.instance;
-    final skin = state.skin;
-    final colored = state.coloredHeader;
-    final captionBrightness = colored ? Brightness.dark : theme.brightness;
-    final fgColor = colored ? Colors.white : theme.colorScheme.onSurface;
-    final brandColor = colored ? Colors.white : skin.primary;
+    final captionBrightness = theme.brightness;
+    final fgColor = theme.colorScheme.onSurface;
+    const brandColor = BiliTheme.biliPink;
 
     return Container(
       height: 54,
       decoration: BoxDecoration(
-        color: colored ? null : theme.scaffoldBackgroundColor,
-        gradient: colored
-            ? LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: skin.bannerGradient,
-              )
-            : null,
-        border: colored
-            ? null
-            : Border(
-                bottom: BorderSide(
-                  color: theme.dividerColor.withValues(alpha: 0.65),
-                ),
-              ),
+        color: theme.scaffoldBackgroundColor,
+        border: Border(
+          bottom: BorderSide(
+            color: theme.dividerColor.withValues(alpha: 0.65),
+          ),
+        ),
       ),
       child: Row(
         children: [
@@ -1247,24 +1211,18 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                               onSubmitted: widget.onSearchSubmit,
                               style: BiliTheme.textStyle(
                                 fontSize: 13,
-                                color: colored
-                                    ? Colors.white
-                                    : theme.colorScheme.onSurface,
+                                color: theme.colorScheme.onSurface,
                               ),
-                              cursorColor:
-                                  colored ? Colors.white : skin.primary,
+                              cursorColor: BiliTheme.biliPink,
                               decoration: InputDecoration(
                                 filled: true,
                                 isDense: true,
-                                fillColor: colored
-                                    ? Colors.white.withValues(alpha: 0.22)
-                                    : theme.colorScheme.surfaceContainerHighest,
+                                fillColor:
+                                    theme.colorScheme.surfaceContainerHighest,
                                 hintText: '搜索你感兴趣的视频、番剧、UP主或 BV 号',
                                 hintStyle: BiliTheme.textStyle(
                                   fontSize: 12.5,
-                                  color: colored
-                                      ? Colors.white.withValues(alpha: 0.85)
-                                      : theme.colorScheme.onSurfaceVariant,
+                                  color: theme.colorScheme.onSurfaceVariant,
                                 ),
                                 contentPadding:
                                     const EdgeInsets.fromLTRB(14, 0, 4, 0),
@@ -1282,9 +1240,8 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                                     padding: EdgeInsets.zero,
                                     icon: BiliSearchVectorIcon(
                                       size: 17,
-                                      color: colored
-                                          ? Colors.white
-                                          : theme.colorScheme.onSurfaceVariant,
+                                      color:
+                                          theme.colorScheme.onSurfaceVariant,
                                     ),
                                     onPressed: () => widget.onSearchSubmit(
                                       widget.searchController.text,
@@ -1298,9 +1255,8 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                                 focusedBorder: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(10),
                                   borderSide: BorderSide(
-                                    color: colored
-                                        ? Colors.white.withValues(alpha: 0.7)
-                                        : theme.dividerColor,
+                                    color: BiliTheme.biliPink
+                                        .withValues(alpha: 0.72),
                                     width: 1.2,
                                   ),
                                 ),
@@ -1342,25 +1298,13 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                               vertical: 1,
                             ),
                             decoration: BoxDecoration(
-                              color: colored
-                                  ? Colors.white
-                                  : const Color(0xFFFF3B30),
+                              color: const Color(0xFFFF3B30),
                               borderRadius: BorderRadius.circular(9),
-                              boxShadow: colored
-                                  ? [
-                                      BoxShadow(
-                                        color: Colors.black
-                                            .withValues(alpha: 0.14),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 1),
-                                      ),
-                                    ]
-                                  : null,
                             ),
                             child: Text(
                               count > 99 ? '99+' : '$count',
                               style: BiliTheme.textStyle(
-                                color: colored ? skin.primary : Colors.white,
+                                color: Colors.white,
                                 fontSize: 10,
                                 fontWeight: FontWeight.w700,
                                 height: 1.15,
@@ -1383,9 +1327,7 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
             child: Container(
               width: 1,
               height: 16,
-              color: colored
-                  ? Colors.white.withValues(alpha: 0.24)
-                  : theme.dividerColor.withValues(alpha: 0.85),
+              color: theme.dividerColor.withValues(alpha: 0.85),
             ),
           ),
           SizedBox(

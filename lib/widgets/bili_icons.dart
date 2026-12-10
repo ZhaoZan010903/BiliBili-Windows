@@ -2416,56 +2416,6 @@ class _LiveEqPainter extends CustomPainter {
       oldDelegate.phase != phase || oldDelegate.color != color;
 }
 
-/// Custom vector dress-up hanger icon for Bilibili Theme Skin Center.
-class BiliHangerIcon extends StatelessWidget {
-  final Color color;
-  final double size;
-
-  const BiliHangerIcon({super.key, required this.color, this.size = 20});
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size.square(size),
-      painter: _HangerPainter(color),
-    );
-  }
-}
-
-class _HangerPainter extends CustomPainter {
-  final Color color;
-  _HangerPainter(this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width;
-    final p = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = s * 0.085
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final hook = Path()
-      ..moveTo(s * 0.42, s * 0.25)
-      ..quadraticBezierTo(s * 0.42, s * 0.14, s * 0.51, s * 0.14)
-      ..quadraticBezierTo(s * 0.60, s * 0.14, s * 0.60, s * 0.23)
-      ..quadraticBezierTo(s * 0.60, s * 0.30, s * 0.50, s * 0.36);
-    canvas.drawPath(hook, p);
-    final body = Path()
-      ..moveTo(s * 0.50, s * 0.36)
-      ..lineTo(s * 0.15, s * 0.67)
-      ..quadraticBezierTo(s * 0.10, s * 0.74, s * 0.19, s * 0.76)
-      ..lineTo(s * 0.81, s * 0.76)
-      ..quadraticBezierTo(s * 0.90, s * 0.74, s * 0.85, s * 0.67)
-      ..close();
-    canvas.drawPath(body, p);
-  }
-
-  @override
-  bool shouldRepaint(covariant _HangerPainter oldDelegate) =>
-      oldDelegate.color != color;
-}
-
 /// Snappy (820ms) playful Bilibili vector small-TV loading indicator.
 class BiliTvLoadingIndicator extends StatefulWidget {
   final double size;

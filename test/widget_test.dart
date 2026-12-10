@@ -1,3 +1,4 @@
+import 'dart:ui' show Brightness;
 import 'package:bili_windows/core/api/auth_api.dart';
 import 'package:bili_windows/core/api/bili_http_client.dart';
 import 'package:bili_windows/core/api/feed_api.dart';
@@ -6,7 +7,6 @@ import 'package:bili_windows/core/api/search_api.dart';
 import 'package:bili_windows/core/api/user_api.dart';
 import 'package:bili_windows/core/api/video_api.dart';
 import 'package:bili_windows/core/api/wbi_signer.dart';
-import 'package:bili_windows/core/theme/bili_skins.dart';
 import 'package:bili_windows/core/theme/bili_theme.dart';
 import 'package:bili_windows/core/utils/bili_image.dart';
 import 'package:bili_windows/core/utils/format_utils.dart';
@@ -250,12 +250,13 @@ void main() {
       expect(cards, isNotEmpty);
     });
 
-    test('all 9 Bilibili skins build valid ThemeData', () {
-      expect(BiliSkins.all.length, 9);
-      for (final skin in BiliSkins.all) {
-        final theme = BiliTheme.buildForSkin(skin, fontScale: 1.0);
-        expect(theme.colorScheme.primary, skin.primary);
-      }
+    test('light and dark Bilibili themes build valid ThemeData', () {
+      final light = BiliTheme.light();
+      final dark = BiliTheme.dark();
+      expect(light.brightness, Brightness.light);
+      expect(dark.brightness, Brightness.dark);
+      expect(light.colorScheme.primary, BiliTheme.biliPink);
+      expect(dark.colorScheme.primary, BiliTheme.biliPink);
     });
   });
 }

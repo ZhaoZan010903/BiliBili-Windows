@@ -30,12 +30,11 @@ class BiliWindowsApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Only rebuild MaterialApp when skin/coloredHeader/fontScale actually changes —
+    // Only rebuild MaterialApp when light/dark mode or fontScale changes —
     // never on unread polls, search history edits, or 60fps danmaku slider drags!
     return ValueListenableBuilder<ThemePreference>(
       valueListenable: AppState.instance.themeNotifier,
       builder: (context, pref, _) {
-        final skin = AppState.instance.skin;
         final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
         return MaterialApp(
           title: '哔哩哔哩 - Flutter Windows',
@@ -48,7 +47,7 @@ class BiliWindowsApp extends StatelessWidget {
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           scrollBehavior: const BiliDesktopScrollBehavior(),
           navigatorObservers: [appRouteObserver],
-          theme: BiliTheme.buildForSkin(skin),
+          theme: BiliTheme.build(isDark: pref.isDark),
           themeAnimationCurve: BiliMotion.easeOutExpo,
           themeAnimationDuration: reduce
               ? Duration.zero

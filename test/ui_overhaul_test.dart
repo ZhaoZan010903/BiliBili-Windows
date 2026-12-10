@@ -1,7 +1,6 @@
 import 'package:bili_windows/core/api/bili_http_client.dart';
 import 'package:bili_windows/core/state/app_state.dart';
 import 'package:bili_windows/core/theme/bili_motion.dart';
-import 'package:bili_windows/core/theme/bili_skins.dart';
 import 'package:bili_windows/core/theme/bili_theme.dart';
 import 'package:bili_windows/core/utils/bili_image.dart';
 import 'package:bili_windows/core/utils/format_utils.dart';
@@ -22,9 +21,8 @@ Widget _wrapApp(
   bool disableAnimations = false,
   double textScale = 1.0,
 }) {
-  final skin = dark ? BiliSkins.all[1] : BiliSkins.all.first;
   return MaterialApp(
-    theme: BiliTheme.buildForSkin(skin),
+    theme: BiliTheme.build(isDark: dark),
     home: MediaQuery(
       data: MediaQueryData(
         size: const Size(1280, 800),

@@ -24,11 +24,11 @@
   <img src="https://img.shields.io/badge/Player-libmpv%204K%20HDR-FF6699?style=flat-square" alt="libmpv" />
   <img src="https://img.shields.io/badge/Danmaku-Protobuf%2060fps-00AEEC?style=flat-square" alt="Danmaku" />
   <img src="https://img.shields.io/badge/Live-WebSocket-2AC864?style=flat-square" alt="Live WS" />
-  <img src="https://img.shields.io/badge/Skins-9%20套主题换肤-8F56E4?style=flat-square" alt="Skins" />
+  <img src="https://img.shields.io/badge/Theme-浅色%20%2F%20深色模式-18191C?style=flat-square" alt="Light / Dark Mode" />
   <img src="https://img.shields.io/badge/RAM-~280%20MB-52C41A?style=flat-square" alt="RAM" />
 </p>
 
-[下载安装包](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) · [播放与弹幕](#播放与弹幕) · [动效与交互](#动效与交互) · [短视频与直播](#短视频直播与评论区) · [主题换肤](#主题换肤) · [安装程序](#安装程序) · [快捷键](#快捷键)
+[下载安装包](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) · [播放与弹幕](#播放与弹幕) · [动效与交互](#动效与交互) · [短视频与直播](#短视频直播与评论区) · [浅色与深色](#浅色与深色) · [安装程序](#安装程序) · [快捷键](#快捷键)
 
 </div>
 
@@ -84,15 +84,15 @@
 
 ---
 
-## 主题换肤
+## 浅色与深色
 
 <div align="center">
-  <img src="docs/images/skins_showcase.jpg" alt="9 Theme Skins Light and Dark Mode" width="860" />
+  <img src="docs/images/light_dark_toggle.svg" alt="Light and Dark Mode Toggle" width="860" />
 </div>
 
 <br/>
 
-内置 **9 套官方风格皮肤**（简洁白、少女粉、深邃夜、哔哩蓝、早苗绿、咸蛋黄、基佬紫、姨妈红、黑金尊享），支持彩色顶栏开关与全站 `紧凑 / 标准 / 舒适` 等比字号调节，暗色界面全套中性灰调校，告别默认紫灰底。
+内置纯净的**浅色（简洁白）**与**深色（深邃夜）**双模式，侧边栏和设置页一键切换，支持全站 `紧凑 / 标准 / 舒适` 等比字号调节；暗色界面全套中性灰调校，长时间看视频、刷评论都护眼。
 
 ---
 

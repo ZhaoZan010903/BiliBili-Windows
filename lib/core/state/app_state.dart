@@ -5,16 +5,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/user_models.dart';
 import '../api/auth_api.dart';
 import '../api/message_api.dart';
-import '../theme/bili_skins.dart';
 
 class ThemePreference {
-  final String skinId;
-  final bool coloredHeader;
+  final bool isDark;
   final double fontScale;
 
   const ThemePreference({
-    required this.skinId,
-    required this.coloredHeader,
+    required this.isDark,
     required this.fontScale,
   });
 
@@ -22,12 +19,11 @@ class ThemePreference {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is ThemePreference &&
-          skinId == other.skinId &&
-          coloredHeader == other.coloredHeader &&
+          isDark == other.isDark &&
           fontScale == other.fontScale;
 
   @override
-  int get hashCode => Object.hash(skinId, coloredHeader, fontScale);
+  int get hashCode => Object.hash(isDark, fontScale);
 }
 
 class DanmakuSettings {
@@ -227,10 +223,7 @@ class AppState extends ChangeNotifier {
 
   SharedPreferences? _prefs;
   BiliUser? _currentUser;
-  String _skinId = BiliSkins.cleanWhite.id;
-  String _lastLightSkinId = BiliSkins.cleanWhite.id;
-  String _lastDarkSkinId = BiliSkins.nightBlack.id;
-  bool _coloredHeader = false;
+  bool _isDark = false;
   double _fontScale = 1.0;
   int _defaultQuality = 80;
   String _preferredCodec = 'AUTO';
@@ -257,8 +250,7 @@ class AppState extends ChangeNotifier {
   /// triggering auth listeners!
   final ValueNotifier<ThemePreference> themeNotifier = ValueNotifier(
     const ThemePreference(
-      skinId: 'clean_white',
-      coloredHeader: false,
+      isDark: false,
       fontScale: 1.0,
     ),
   );
@@ -273,9 +265,7 @@ class AppState extends ChangeNotifier {
   BiliUser? get currentUser => _currentUser;
   int get currentMid => _currentUser?.mid ?? 0;
   bool get isLoggedIn => _currentUser != null;
-  BiliSkin get skin => BiliSkins.byId(_skinId);
-  String get skinId => _skinId;
-  bool get coloredHeader => _coloredHeader && !skin.isDark;
+  bool get isDark => _isDark;
   double get fontScale => _fontScale;
   int get defaultQuality => _defaultQuality;
   String get preferredCodec => _preferredCodec;
@@ -294,13 +284,14 @@ class AppState extends ChangeNotifier {
   /// Fast local-only initialization (safe to await before window.show / runApp).
   Future<void> initLocal() async {
     _prefs = await SharedPreferences.getInstance();
-    _skinId = _prefs?.getString('skin_id') ?? BiliSkins.cleanWhite.id;
-    _lastLightSkinId =
-        _prefs?.getString('last_light_skin_id') ?? BiliSkins.cleanWhite.id;
-    _lastDarkSkinId =
-        _prefs?.getString('last_dark_skin_id') ?? BiliSkins.nightBlack.id;
-    _coloredHeader =
-        _prefs?.getBool('colored_header') ?? skin.defaultColoredHeader;
+    final savedDark = _prefs?.getBool('is_dark');
+    if (savedDark != null) {
+      _isDark = savedDark;
+    } else {
+      // Seamless one-time migration from legacy skin preference
+      final legacySkin = _prefs?.getString('skin_id');
+      _isDark = legacySkin == 'night_black' || legacySkin == 'obsidian_gold';
+    }
     _fontScale = (_prefs?.getDouble('font_scale') ?? 1.0).clamp(0.9, 1.15);
     _defaultQuality = _prefs?.getInt('default_quality') ?? 80;
     _preferredCodec = _prefs?.getString('player_codec') ?? 'AUTO';
@@ -358,8 +349,7 @@ class AppState extends ChangeNotifier {
 
   void _syncThemeNotifier() {
     themeNotifier.value = ThemePreference(
-      skinId: _skinId,
-      coloredHeader: coloredHeader,
+      isDark: _isDark,
       fontScale: _fontScale,
     );
   }
@@ -457,38 +447,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> setSkin(BiliSkin nextSkin) async {
-    _skinId = nextSkin.id;
-    if (nextSkin.isDark) {
-      _lastDarkSkinId = nextSkin.id;
-      await _prefs?.setString('last_dark_skin_id', _lastDarkSkinId);
-    } else {
-      _lastLightSkinId = nextSkin.id;
-      await _prefs?.setString('last_light_skin_id', _lastLightSkinId);
-    }
-    _coloredHeader = nextSkin.defaultColoredHeader;
-    await _prefs?.setString('skin_id', _skinId);
-    await _prefs?.setBool('colored_header', _coloredHeader);
+  Future<void> setDarkMode(bool value) async {
+    if (_isDark == value) return;
+    _isDark = value;
+    await _prefs?.setBool('is_dark', _isDark);
     _syncThemeNotifier();
     notifyListeners();
   }
 
-  Future<void> setColoredHeader(bool value) async {
-    _coloredHeader = value;
-    await _prefs?.setBool('colored_header', value);
-    _syncThemeNotifier();
-    notifyListeners();
-  }
-
-  Future<void> toggleDarkLightQuick() async {
-    if (skin.isDark) {
-      final target = BiliSkins.byId(_lastLightSkinId);
-      await setSkin(target.isDark ? BiliSkins.cleanWhite : target);
-    } else {
-      final target = BiliSkins.byId(_lastDarkSkinId);
-      await setSkin(!target.isDark ? BiliSkins.nightBlack : target);
-    }
-  }
+  Future<void> toggleDarkMode() => setDarkMode(!_isDark);
 
   Future<void> setFontScale(double scale) async {
     _fontScale = scale.clamp(0.9, 1.15);
