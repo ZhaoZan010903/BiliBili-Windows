@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'bili_motion.dart';
 import 'bili_skins.dart';
 
 /// Official Bilibili Web & PC Client Design System Tokens.
-/// Uses `TextLeadingDistribution.even` across all CJK styles so Chinese text
-/// sits optically dead-center inside Windows buttons, tabs, pills, and badges.
+/// - 4-step desktop radius scale: rXs(4), rSm(6), rMd(8), rLg(12).
+/// - Windows-native CJK typography (`Microsoft YaHei UI` with `w400`/`w700` real faces)
+///   and `TextLeadingDistribution.even` for optically dead-center Chinese text.
 class BiliTheme {
   BiliTheme._();
 
@@ -13,6 +15,7 @@ class BiliTheme {
   static const Color biliPinkSoft = Color(0xFFFFECF1); // --Pi1
   static const Color biliPinkDark = Color(0xFFFF6699);
   static const Color biliBlue = Color(0xFF00AEEC); // --Lb5 / --brand_blue
+  static const Color biliBlueDark = Color(0xFF3CC4FF); // WCAG AA on dark surface
   static const Color biliBlueHover = Color(0xFF008AC5); // --Lb6
   static const Color biliBlueSoft = Color(0xFFDFF6FD); // --Lb1
   static const Color rcmdOrange = Color(0xFFFF661A); // --Or5
@@ -29,7 +32,7 @@ class BiliTheme {
   static const Color lightTextSecondary = Color(0xFF61666D); // --text2 / --Ga7
   static const Color lightTextMuted = Color(0xFF686E75); // WCAG AA >= 5.1:1 on white
 
-  // Official Dark Mode Neutrals
+  // Official Dark Mode Neutrals (zero M3 purple tint)
   static const Color darkCanvas = Color(0xFF17181A);
   static const Color darkSidebar = Color(0xFF1C1E21);
   static const Color darkSurface = Color(0xFF1E2023);
@@ -40,29 +43,74 @@ class BiliTheme {
   static const Color darkTextSecondary = Color(0xFFA2A7AE);
   static const Color darkTextMuted = Color(0xFF90969F); // WCAG AA >= 5.4:1 on dark
 
+  // Unified 4-step Desktop Border Radius Scale
+  static const double rXs = 4.0; // Micro tags & badges
+  static const double rSm = 6.0; // Covers, buttons, chips
+  static const double rMd = 8.0; // Cards, inputs, panels
+  static const double rLg = 12.0; // Dialogs, floating popovers
+
   static const String fontFamily = 'Microsoft YaHei UI';
   static const List<String> fontFallback = [
+    'Microsoft YaHei',
+    'Noto Sans SC',
     'PingFang SC',
     'HarmonyOS Sans SC',
-    'Microsoft YaHei',
     'Segoe UI',
     'sans-serif',
   ];
 
+  /// Helper that guarantees `Microsoft YaHei UI`, Windows CJK fallback, and
+  /// `TextLeadingDistribution.even` on standalone `TextStyle`s (`ButtonStyle`,
+  /// `AnimatedDefaultTextStyle`, `TextPainter`, `TextSpan`).
+  static TextStyle textStyle({
+    double? fontSize,
+    FontWeight? fontWeight,
+    Color? color,
+    double? height,
+    double? letterSpacing,
+    List<FontFeature>? fontFeatures,
+    TextDecoration? decoration,
+    Color? decorationColor,
+    List<Shadow>? shadows,
+  }) {
+    return TextStyle(
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFallback,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+      height: height,
+      letterSpacing: letterSpacing,
+      leadingDistribution: TextLeadingDistribution.even,
+      fontFeatures: fontFeatures,
+      decoration: decoration,
+      decorationColor: decorationColor,
+      shadows: shadows,
+    );
+  }
+
+  static Color linkColorFor(Brightness brightness) =>
+      brightness == Brightness.dark ? biliBlueDark : biliBlueHover;
+
   static ThemeData buildForSkin(BiliSkin skin, {double fontScale = 1.0}) {
     final isDark = skin.isDark;
     final primary = skin.primary;
+    final onPrimary = skin.onPrimary;
     final secondary = skin.secondary;
 
     final colorScheme = isDark
         ? ColorScheme.dark(
             primary: primary,
-            onPrimary: Colors.white,
+            onPrimary: onPrimary,
             secondary: secondary,
             onSecondary: Colors.white,
             surface: darkSurface,
             onSurface: darkTextPrimary,
             onSurfaceVariant: darkTextSecondary,
+            surfaceContainerLowest: darkCanvas,
+            surfaceContainerLow: darkSidebar,
+            surfaceContainer: darkSurface,
+            surfaceContainerHigh: darkCard,
             surfaceContainerHighest: darkFill,
             outline: darkDivider,
             outlineVariant: darkDivider,
@@ -70,12 +118,16 @@ class BiliTheme {
           )
         : ColorScheme.light(
             primary: primary,
-            onPrimary: Colors.white,
+            onPrimary: onPrimary,
             secondary: secondary,
             onSecondary: Colors.white,
             surface: lightCanvas,
             onSurface: lightTextPrimary,
             onSurfaceVariant: lightTextSecondary,
+            surfaceContainerLowest: lightCanvas,
+            surfaceContainerLow: lightBg,
+            surfaceContainer: lightBg,
+            surfaceContainerHigh: lightFill,
             surfaceContainerHighest: lightFill,
             outline: lightDivider,
             outlineVariant: lightDivider,
@@ -87,6 +139,74 @@ class BiliTheme {
     final fillCol = isDark ? darkFill : lightFill;
     final divCol = isDark ? darkDivider : lightDivider;
 
+    // Typography hierarchy tuned for Windows `Microsoft YaHei UI` (real w400/w700 faces).
+    // Global scaling is applied uniformly via `MediaQuery.textScaler` in `app.dart`.
+    final baseTextTheme = TextTheme(
+      headlineSmall: textStyle(
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        color: textColor,
+        height: 1.35,
+        letterSpacing: -0.2,
+      ),
+      titleLarge: textStyle(
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        color: textColor,
+        height: 1.38,
+        letterSpacing: -0.15,
+      ),
+      titleMedium: textStyle(
+        fontSize: 15.5,
+        fontWeight: FontWeight.w700,
+        color: textColor,
+        height: 1.38,
+      ),
+      // Official Bilibili PC card title: crisp 14px / 20px Regular
+      titleSmall: textStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w400,
+        color: textColor,
+        height: 20 / 14,
+      ),
+      bodyLarge: textStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w400,
+        color: textColor,
+        height: 1.5,
+      ),
+      bodyMedium: textStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w400,
+        color: textColor,
+        height: 1.5,
+      ),
+      bodySmall: textStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w400,
+        color: subColor,
+        height: 16 / 12,
+      ),
+      labelLarge: textStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        color: textColor,
+        height: 1.3,
+      ),
+      labelMedium: textStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w400,
+        color: subColor,
+        height: 1.25,
+      ),
+      labelSmall: textStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w400,
+        color: subColor,
+        height: 1.2,
+      ),
+    );
+
     return ThemeData(
       useMaterial3: true,
       brightness: skin.brightness,
@@ -95,43 +215,18 @@ class BiliTheme {
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
       splashFactory: NoSplash.splashFactory,
-      textTheme: TextTheme(
-        titleLarge: TextStyle(
-          fontSize: 19 * fontScale,
-          fontWeight: FontWeight.w600,
-          color: textColor,
-          height: 1.4,
-          leadingDistribution: TextLeadingDistribution.even,
-        ),
-        titleMedium: TextStyle(
-          fontSize: 15.5 * fontScale,
-          fontWeight: FontWeight.w600,
-          color: textColor,
-          height: 1.38,
-          leadingDistribution: TextLeadingDistribution.even,
-        ),
-        // Bilibili PC Desktop card title: crisp 14px / 20px
-        titleSmall: TextStyle(
-          fontSize: 14 * fontScale,
-          fontWeight: FontWeight.w500,
-          color: textColor,
-          height: 20 / 14,
-          leadingDistribution: TextLeadingDistribution.even,
-        ),
-        bodyMedium: TextStyle(
-          fontSize: 13.5 * fontScale,
-          fontWeight: FontWeight.w400,
-          color: textColor,
-          height: 1.5,
-          leadingDistribution: TextLeadingDistribution.even,
-        ),
-        bodySmall: TextStyle(
-          fontSize: 12 * fontScale,
-          fontWeight: FontWeight.w400,
-          color: subColor,
-          height: 16 / 12,
-          leadingDistribution: TextLeadingDistribution.even,
-        ),
+      hoverColor: isDark
+          ? Colors.white.withValues(alpha: 0.05)
+          : Colors.black.withValues(alpha: 0.035),
+      highlightColor: Colors.transparent,
+      focusColor: primary.withValues(alpha: 0.14),
+      textTheme: baseTextTheme,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.windows: _BiliPageTransitionsBuilder(),
+          TargetPlatform.linux: _BiliPageTransitionsBuilder(),
+          TargetPlatform.macOS: _BiliPageTransitionsBuilder(),
+        },
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: isDark ? darkSurface : lightCanvas,
@@ -139,22 +234,20 @@ class BiliTheme {
         scrolledUnderElevation: 0,
         elevation: 0,
         foregroundColor: textColor,
-        titleTextStyle: TextStyle(
-          fontFamily: fontFamily,
-          fontFamilyFallback: fontFallback,
-          fontSize: 15 * fontScale,
-          fontWeight: FontWeight.w600,
+        titleTextStyle: textStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
           color: textColor,
-          leadingDistribution: TextLeadingDistribution.even,
         ),
       ),
       cardTheme: CardThemeData(
         color: isDark ? darkCard : lightCanvas,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: divCol.withValues(alpha: 0.75)),
+          borderRadius: BorderRadius.circular(rMd),
+          side: BorderSide(color: divCol.withValues(alpha: 0.78)),
         ),
         margin: EdgeInsets.zero,
       ),
@@ -169,19 +262,13 @@ class BiliTheme {
         indicatorColor: primary,
         indicatorSize: TabBarIndicatorSize.label,
         indicator: _BiliShortUnderlineIndicator(color: primary),
-        labelStyle: TextStyle(
-          fontFamily: fontFamily,
-          fontFamilyFallback: fontFallback,
-          fontSize: 15 * fontScale,
-          fontWeight: FontWeight.w600,
-          leadingDistribution: TextLeadingDistribution.even,
+        labelStyle: textStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
         ),
-        unselectedLabelStyle: TextStyle(
-          fontFamily: fontFamily,
-          fontFamilyFallback: fontFallback,
-          fontSize: 15 * fontScale,
+        unselectedLabelStyle: textStyle(
+          fontSize: 15,
           fontWeight: FontWeight.w400,
-          leadingDistribution: TextLeadingDistribution.even,
         ),
         dividerColor: Colors.transparent,
         overlayColor: WidgetStateProperty.resolveWith((states) {
@@ -199,33 +286,28 @@ class BiliTheme {
         checkmarkColor: primary,
         showCheckmark: false,
         side: BorderSide.none,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        labelStyle: TextStyle(
-          fontSize: 12.5 * fontScale,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
+        labelStyle: textStyle(
+          fontSize: 12.5,
           color: subColor,
           fontWeight: FontWeight.w400,
-          leadingDistribution: TextLeadingDistribution.even,
         ),
-        secondaryLabelStyle: TextStyle(
-          fontSize: 12.5 * fontScale,
+        secondaryLabelStyle: textStyle(
+          fontSize: 12.5,
           color: primary,
-          fontWeight: FontWeight.w600,
-          leadingDistribution: TextLeadingDistribution.even,
+          fontWeight: FontWeight.w700,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: primary,
-          foregroundColor: Colors.white,
+          foregroundColor: onPrimary,
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-          textStyle: TextStyle(
-            fontFamily: fontFamily,
-            fontFamilyFallback: fontFallback,
-            fontSize: 13 * fontScale,
-            fontWeight: FontWeight.w500,
-            leadingDistribution: TextLeadingDistribution.even,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
+          textStyle: textStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
           ),
         ),
       ),
@@ -233,44 +315,200 @@ class BiliTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: textColor,
           side: BorderSide(color: divCol),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-          textStyle: TextStyle(
-            fontFamily: fontFamily,
-            fontFamilyFallback: fontFallback,
-            fontSize: 13 * fontScale,
-            fontWeight: FontWeight.w500,
-            leadingDistribution: TextLeadingDistribution.even,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
+          textStyle: textStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w400,
           ),
         ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: primary,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
+          textStyle: textStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: isDark ? darkCard : lightCanvas,
+          foregroundColor: textColor,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          side: BorderSide(color: divCol),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
+          textStyle: textStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
+          ),
+          side: WidgetStatePropertyAll(BorderSide(color: divCol)),
+          textStyle: WidgetStatePropertyAll(
+            textStyle(fontSize: 12.5, fontWeight: FontWeight.w400),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return primary.withValues(alpha: isDark ? 0.24 : 0.14);
+            }
+            if (states.contains(WidgetState.hovered)) {
+              return isDark
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : Colors.black.withValues(alpha: 0.04);
+            }
+            return Colors.transparent;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) return primary;
+            return textColor;
+          }),
+        ),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return Colors.white;
+          return isDark ? const Color(0xFFB0B5BD) : Colors.white;
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return primary;
+          return isDark ? const Color(0xFF3A3E46) : const Color(0xFFD0D4DA);
+        }),
+        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return primary;
+          return Colors.transparent;
+        }),
+        checkColor: WidgetStatePropertyAll(onPrimary),
+        side: BorderSide(color: isDark ? darkTextMuted : lightBorderBold, width: 1.5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rXs)),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: isDark ? darkSurface : lightCanvas,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        elevation: 16,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.55 : 0.18),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(rLg),
+          side: BorderSide(
+            color: isDark ? darkDivider : lightDivider.withValues(alpha: 0.8),
+          ),
+        ),
+        titleTextStyle: textStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          color: textColor,
+        ),
+        contentTextStyle: textStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w400,
+          color: subColor,
+          height: 1.5,
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: isDark ? darkCard : lightCanvas,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.48 : 0.14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(rMd),
+          side: BorderSide(color: divCol),
+        ),
+        textStyle: textStyle(
+          fontSize: 13,
+          color: textColor,
+        ),
+      ),
+      tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 420),
+        showDuration: const Duration(seconds: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        verticalOffset: 10,
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xF02B2E35) : const Color(0xEB18191C),
+          borderRadius: BorderRadius.circular(rSm),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: isDark ? 0.12 : 0.08),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.22),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        textStyle: textStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w400,
+          color: Colors.white,
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        elevation: 10,
+        width: 380,
+        backgroundColor: isDark ? const Color(0xF2282B31) : const Color(0xF018191C),
+        contentTextStyle: textStyle(
+          fontSize: 13,
+          color: Colors.white,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(rMd),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+        ),
       ),
       scrollbarTheme: ScrollbarThemeData(
         radius: const Radius.circular(4),
-        thickness: WidgetStateProperty.all(5),
-        thumbColor: WidgetStateProperty.all(
-          isDark ? Colors.white24 : Colors.black26,
-        ),
+        thickness: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.dragged)) {
+            return 7.0;
+          }
+          return 5.0;
+        }),
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.dragged)) {
+            return isDark ? Colors.white38 : Colors.black38;
+          }
+          return isDark ? Colors.white24 : Colors.black26;
+        }),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: fillCol,
         isDense: true,
-        hintStyle: TextStyle(
-          fontSize: 13 * fontScale,
+        hintStyle: textStyle(
+          fontSize: 13,
           color: isDark ? darkTextMuted : lightTextMuted,
-          leadingDistribution: TextLeadingDistribution.even,
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(rMd),
           borderSide: BorderSide.none,
         ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(rMd),
+          borderSide: BorderSide(color: Colors.transparent),
+        ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: divCol, width: 1.2),
+          borderRadius: BorderRadius.circular(rMd),
+          borderSide: BorderSide(
+            color: primary.withValues(alpha: 0.72),
+            width: 1.3,
+          ),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       ),
@@ -278,7 +516,39 @@ class BiliTheme {
   }
 }
 
-/// Official Bilibili short centered rounded pink underline (22px x 3px).
+/// Fast-out-slow-in desktop fallback route transition for any unnamed/Material route.
+class _BiliPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _BiliPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final reduce = BiliMotion.reduceMotion(context);
+    final curved = animation.drive(
+      CurveTween(curve: BiliMotion.easeOutExpo),
+    );
+    if (reduce) {
+      return FadeTransition(opacity: curved, child: child);
+    }
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: animation.drive(
+          Tween<Offset>(begin: const Offset(0.018, 0), end: Offset.zero)
+              .chain(CurveTween(curve: BiliMotion.easeOutExpo)),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Official Bilibili short centered rounded pink underline (20px x 3px).
 class _BiliShortUnderlineIndicator extends Decoration {
   final Color color;
 

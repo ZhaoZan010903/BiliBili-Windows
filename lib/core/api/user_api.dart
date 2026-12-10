@@ -20,21 +20,27 @@ class UserApi {
         'ps': 24,
       },
     );
-    final data = Map<String, dynamic>.from(json['data'] as Map);
+    final rawData = json['data'];
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : const <String, dynamic>{};
     final cursor = data['cursor'] is Map
         ? Map<String, dynamic>.from(data['cursor'])
         : const <String, dynamic>{};
-    final list = (data['list'] as List? ?? const [])
+    final rawList = data['list'] as List? ?? const [];
+    final list = rawList
         .whereType<Map>()
         .map((e) => VideoItem.fromHistoryJson(Map<String, dynamic>.from(e)))
         .where((v) => v.bvid.isNotEmpty)
         .toList();
+    final nextMax = FormatUtils.asInt(cursor['max']);
+    final nextViewAt = FormatUtils.asInt(cursor['view_at']);
 
     return (
       items: list,
-      max: (cursor['max'] as num?)?.toInt() ?? 0,
-      viewAt: (cursor['view_at'] as num?)?.toInt() ?? 0,
-      hasMore: list.length >= 20,
+      max: nextMax,
+      viewAt: nextViewAt,
+      hasMore: rawList.length >= 20 && nextMax > 0,
     );
   }
 
@@ -86,7 +92,10 @@ class UserApi {
         'platform': 'web',
       },
     );
-    final data = Map<String, dynamic>.from(json['data'] as Map);
+    final rawData = json['data'];
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : const <String, dynamic>{};
     final medias = (data['medias'] as List? ?? const [])
         .whereType<Map>()
         .map((e) => VideoItem.fromFavMediaJson(Map<String, dynamic>.from(e)))
@@ -130,7 +139,10 @@ class UserApi {
       headers: {'Referer': 'https://space.bilibili.com/$mid'},
       params: {'mid': mid, 'photo': true},
     );
-    final data = Map<String, dynamic>.from(json['data'] as Map);
+    final rawData = json['data'];
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : const <String, dynamic>{};
     final card = data['card'] is Map
         ? Map<String, dynamic>.from(data['card'])
         : const <String, dynamic>{};
@@ -154,7 +166,7 @@ class UserApi {
       sign: card['sign']?.toString() ?? '',
       level: (levelInfo['current_level'] as num?)?.toInt() ?? 0,
       topPhoto: FormatUtils.normalizeUrl(
-        space['l_img']?.toString() ?? space['s_img']?.toString(),
+        FormatUtils.firstNonEmpty([space['l_img'], space['s_img']]),
       ),
       isFollowed: data['following'] == true,
       following: (card['friend'] as num?)?.toInt() ?? 0,
@@ -191,7 +203,10 @@ class UserApi {
           'orderby': order == 'click' ? 'views' : 'pubdate',
         },
       );
-      final data = Map<String, dynamic>.from(json['data'] as Map);
+      final rawData = json['data'];
+      final data = rawData is Map
+          ? Map<String, dynamic>.from(rawData)
+          : const <String, dynamic>{};
       final archives = (data['archives'] as List? ?? const []);
       final items = archives.whereType<Map>().map((raw) {
         final m = Map<String, dynamic>.from(raw);
@@ -211,7 +226,7 @@ class UserApi {
         );
       }).where((v) => v.bvid.isNotEmpty).toList();
       final total = (data['page']?['total'] as num?)?.toInt() ?? items.length;
-      if (items.isNotEmpty) return (items: items, total: total);
+      if (items.isNotEmpty || page > 1) return (items: items, total: total);
     } catch (_) {}
 
     try {
@@ -226,15 +241,22 @@ class UserApi {
           'order': order,
         },
       );
-      final data = Map<String, dynamic>.from(json['data'] as Map);
+      final rawData = json['data'];
+      final data = rawData is Map
+          ? Map<String, dynamic>.from(rawData)
+          : const <String, dynamic>{};
       final vlist = (data['list']?['vlist'] as List? ?? const [])
           .whereType<Map>()
           .map((e) => VideoItem.fromSpaceArcJson(Map<String, dynamic>.from(e)))
           .where((v) => v.bvid.isNotEmpty)
           .toList();
       final total = (data['page']?['count'] as num?)?.toInt() ?? vlist.length;
-      if (vlist.isNotEmpty) return (items: vlist, total: total);
+      if (vlist.isNotEmpty || page > 1) return (items: vlist, total: total);
     } catch (_) {}
+
+    if (page > 1) {
+      return (items: const <VideoItem>[], total: 0);
+    }
 
     // 3rd fallback: official public polymer seasons_series endpoint
     final ssJson = await _client.getJson(

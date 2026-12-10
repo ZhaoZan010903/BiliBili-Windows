@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/user_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
+import '../../core/theme/bili_motion.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -25,15 +26,28 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  int _activeTabIndex = 0;
+  bool _loggingOut = false;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
+    _tabController = TabController(
+      length: 5,
+      vsync: this,
+      animationDuration: const Duration(milliseconds: 200),
+    )..addListener(_onTabChanged);
+  }
+
+  void _onTabChanged() {
+    if (_tabController.index != _activeTabIndex && mounted) {
+      setState(() => _activeTabIndex = _tabController.index);
+    }
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -221,11 +235,20 @@ class _ProfilePageState extends State<ProfilePage>
                                 child: const Text('个人空间'),
                               ),
                               TextButton.icon(
-                                onPressed: () async {
-                                  await AppState.instance.logout();
-                                },
+                                onPressed: _loggingOut
+                                    ? null
+                                    : () async {
+                                        setState(() => _loggingOut = true);
+                                        try {
+                                          await AppState.instance.logout();
+                                        } finally {
+                                          if (mounted) {
+                                            setState(() => _loggingOut = false);
+                                          }
+                                        }
+                                      },
                                 icon: const Icon(Icons.logout, size: 17),
-                                label: const Text('退出登录'),
+                                label: Text(_loggingOut ? '正在退出...' : '退出登录'),
                               ),
                             ],
                           ),
@@ -255,11 +278,26 @@ class _ProfilePageState extends State<ProfilePage>
               child: TabBarView(
                 controller: _tabController,
                 children: [
-                  _HistoryTab(key: ValueKey('history_$mid')),
-                  _WatchLaterTab(key: ValueKey('watch_later_$mid')),
-                  _FavoritesTab(key: ValueKey('favorites_$mid')),
-                  _FollowingsTab(key: ValueKey('followings_$mid')),
-                  const _SettingsTab(),
+                  TickerMode(
+                    enabled: _activeTabIndex == 0,
+                    child: _HistoryTab(key: ValueKey('history_$mid')),
+                  ),
+                  TickerMode(
+                    enabled: _activeTabIndex == 1,
+                    child: _WatchLaterTab(key: ValueKey('watch_later_$mid')),
+                  ),
+                  TickerMode(
+                    enabled: _activeTabIndex == 2,
+                    child: _FavoritesTab(key: ValueKey('favorites_$mid')),
+                  ),
+                  TickerMode(
+                    enabled: _activeTabIndex == 3,
+                    child: _FollowingsTab(key: ValueKey('followings_$mid')),
+                  ),
+                  TickerMode(
+                    enabled: _activeTabIndex == 4,
+                    child: const _SettingsTab(),
+                  ),
                 ],
               ),
             ),
@@ -667,6 +705,7 @@ class _FavoritesTabState extends State<_FavoritesTab>
   int? _activeFolderId;
   List<VideoItem> _items = [];
   int _lastMid = 0;
+  int _folderLoadSeq = 0;
   bool _loading = false;
   String? _error;
 
@@ -693,6 +732,7 @@ class _FavoritesTabState extends State<_FavoritesTab>
     final nextMid = AppState.instance.currentMid;
     if (nextMid == _lastMid) return;
     _lastMid = nextMid;
+    _folderLoadSeq++;
     setState(() {
       _folders = [];
       _activeFolderId = null;
@@ -707,13 +747,18 @@ class _FavoritesTabState extends State<_FavoritesTab>
     final user = AppState.instance.currentUser;
     if (user == null) return;
     final midAtCall = user.mid;
+    final seq = ++_folderLoadSeq;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final folders = await UserApi.fetchFavFolders(user.mid);
-      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      if (!mounted ||
+          seq != _folderLoadSeq ||
+          AppState.instance.currentMid != midAtCall) {
+        return;
+      }
       setState(() {
         _folders = folders;
         _activeFolderId = folders.isNotEmpty ? folders.first.id : null;
@@ -724,7 +769,11 @@ class _FavoritesTabState extends State<_FavoritesTab>
         setState(() => _loading = false);
       }
     } catch (e) {
-      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      if (!mounted ||
+          seq != _folderLoadSeq ||
+          AppState.instance.currentMid != midAtCall) {
+        return;
+      }
       setState(() {
         _loading = false;
         _error = FormatUtils.friendlyError(e);
@@ -734,19 +783,30 @@ class _FavoritesTabState extends State<_FavoritesTab>
 
   Future<void> _loadFolderItems(int mediaId) async {
     final midAtCall = AppState.instance.currentMid;
+    final seq = ++_folderLoadSeq;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final res = await UserApi.fetchFavFolderItems(mediaId: mediaId);
-      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      if (!mounted ||
+          seq != _folderLoadSeq ||
+          _activeFolderId != mediaId ||
+          AppState.instance.currentMid != midAtCall) {
+        return;
+      }
       setState(() {
         _items = res.items;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted || AppState.instance.currentMid != midAtCall) return;
+      if (!mounted ||
+          seq != _folderLoadSeq ||
+          _activeFolderId != mediaId ||
+          AppState.instance.currentMid != midAtCall) {
+        return;
+      }
       setState(() {
         _loading = false;
         _error = FormatUtils.friendlyError(e);
@@ -779,7 +839,12 @@ class _FavoritesTabState extends State<_FavoritesTab>
                 final f = _folders[index];
                 final selected = f.id == _activeFolderId;
                 return ChoiceChip(
-                  label: Text('${f.title} (${f.mediaCount})'),
+                  label: Text(
+                    '${f.title} (${f.mediaCount})',
+                    style: const TextStyle(
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
                   selected: selected,
                   onSelected: (_) {
                     if (!selected) {
@@ -952,10 +1017,15 @@ class _FollowingsTabState extends State<_FollowingsTab>
       return const _LoginRequiredHint(label: '关注列表');
     }
     if (_loading) {
-      return const BiliListSkeleton(
-        itemCount: 6,
-        padding: EdgeInsets.all(16),
-        avatarSize: 44,
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: const BiliListSkeleton(
+            itemCount: 6,
+            padding: EdgeInsets.all(16),
+            avatarSize: 44,
+          ),
+        ),
       );
     }
     if (_error != null && _users.isEmpty) {
@@ -970,33 +1040,38 @@ class _FollowingsTabState extends State<_FollowingsTab>
 
     return Scrollbar(
       controller: _scrollController,
-      child: ListView.separated(
-        controller: _scrollController,
-        padding: const EdgeInsets.all(16),
-        itemCount: _users.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          final u = _users[index];
-          return Card(
-            child: ListTile(
-              leading: BiliAvatar(url: u.face, radius: 22),
-              title: Text(
-                FormatUtils.safeText(u.uname, 'UP 主'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(
-                FormatUtils.safeText(u.sign, '这个人很懒，什么都没有写'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () =>
-                  AppNavigator.openSpace(context, u.mid, uname: u.uname),
-            ),
-          );
-        },
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: ListView.separated(
+            controller: _scrollController,
+            padding: const EdgeInsets.all(16),
+            itemCount: _users.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final u = _users[index];
+              return Card(
+                child: ListTile(
+                  leading: BiliAvatar(url: u.face, radius: 22),
+                  title: Text(
+                    FormatUtils.safeText(u.uname, 'UP 主'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(
+                    FormatUtils.safeText(u.sign, '这个人很懒，什么都没有写'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      AppNavigator.openSpace(context, u.mid, uname: u.uname),
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }
@@ -1011,6 +1086,32 @@ class _SettingsTab extends StatefulWidget {
 
 class _SettingsTabState extends State<_SettingsTab> {
   final ScrollController _scrollController = ScrollController();
+  late final Listenable _settingsListenable;
+
+  static const List<(List<String>, String)> _shortcuts = [
+    (['Space'], '播放 / 暂停'),
+    (['←', '→'], '快退 / 快进 5 秒'),
+    (['长按 →'], '按住 2x 倍速播放'),
+    (['↑', '↓'], '调节音量 ±5%'),
+    (['F', 'W', 'T'], '全屏 / 网页全屏 / 宽屏'),
+    (['D', 'C', 'M'], '弹幕开关 / 弹幕设置 / 静音'),
+    (['Q'], '长按一键三连'),
+    (['[', ']'], '上一P / 下一P'),
+    ([',', '.'], '逐帧后退 / 前进'),
+    (['S'], '保存当前画面截图'),
+    (['Ctrl', 'K'], '快速聚焦全局搜索'),
+    (['?'], '打开快捷键帮助面板'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _settingsListenable = Listenable.merge([
+      AppState.instance.themeNotifier,
+      AppState.instance.danmakuNotifier,
+      AppState.instance,
+    ]);
+  }
 
   @override
   void dispose() {
@@ -1021,15 +1122,14 @@ class _SettingsTabState extends State<_SettingsTab> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        AppState.instance.themeNotifier,
-        AppState.instance.danmakuNotifier,
-        AppState.instance,
-      ]),
+      listenable: _settingsListenable,
       builder: (context, _) {
         final theme = Theme.of(context);
+        final isDark = theme.brightness == Brightness.dark;
         final state = AppState.instance;
         final dm = state.danmakuSettings;
+        final qualityLabel = BiliConstants.qualityLabels[state.defaultQuality] ??
+            '画质 ${state.defaultQuality}';
 
         return Scrollbar(
           controller: _scrollController,
@@ -1082,22 +1182,58 @@ class _SettingsTabState extends State<_SettingsTab> {
                           leading: const Icon(Icons.high_quality_outlined),
                           title: const Text('默认偏好画质'),
                           subtitle: const Text('实际画质受当前登录账号权限及片源支持决定'),
-                          trailing: DropdownButton<int>(
-                            value: state.defaultQuality,
-                            underline: const SizedBox(),
-                            items: const [120, 116, 112, 80, 64, 32]
-                                .map(
-                                  (qn) => DropdownMenuItem(
-                                    value: qn,
-                                    child: Text(
-                                      BiliConstants.qualityLabels[qn] ?? '$qn',
+                          trailing: BiliOriginMenuButton<int>(
+                            minWidth: 168,
+                            maxHeight: 360,
+                            tooltip: '选择默认偏好画质',
+                            items: [
+                              for (final entry
+                                  in BiliConstants.qualityLabels.entries)
+                                BiliOriginMenuItem<int>(
+                                  value: entry.key,
+                                  label: entry.value,
+                                  selected: entry.key == state.defaultQuality,
+                                ),
+                            ],
+                            onSelected: (qn) => state.setDefaultQuality(qn),
+                            child: Container(
+                              height: 34,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? BiliTheme.darkFill
+                                    : BiliTheme.lightFill,
+                                borderRadius:
+                                    BorderRadius.circular(BiliTheme.rSm),
+                                border: Border.all(
+                                  color: theme.dividerColor
+                                      .withValues(alpha: 0.8),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    qualityLabel,
+                                    style: BiliTheme.textStyle(
+                                      fontSize: 12.5,
+                                      color: theme.colorScheme.onSurface,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
                                   ),
-                                )
-                                .toList(),
-                            onChanged: (v) {
-                              if (v != null) state.setDefaultQuality(v);
-                            },
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                         const Divider(height: 1),
@@ -1123,20 +1259,81 @@ class _SettingsTabState extends State<_SettingsTab> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            '播放器快捷键说明',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.keyboard_outlined,
+                                size: 18,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text(
+                                '播放器与全局快捷键',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 10),
-                          const Text('• Space：播放 / 暂停'),
-                          const Text('• ← / →：快退 / 快进 5 秒'),
-                          const Text('• ↑ / ↓：调节音量 ±5%'),
-                          const Text('• F / 双击画面：进入或退出全屏，Esc 退出全屏'),
-                          const Text('• D：开关弹幕，M：静音切换'),
-                          const Text('• Ctrl + K：快速聚焦全局搜索'),
+                          const SizedBox(height: 12),
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final twoCol = constraints.maxWidth >= 500;
+                              final itemWidth = twoCol
+                                  ? (constraints.maxWidth - 16) / 2
+                                  : constraints.maxWidth;
+                              return Wrap(
+                                spacing: 16,
+                                runSpacing: 10,
+                                children: [
+                                  for (final item in _shortcuts)
+                                    SizedBox(
+                                      width: itemWidth,
+                                      child: Row(
+                                        children: [
+                                          for (int i = 0;
+                                              i < item.$1.length;
+                                              i++) ...[
+                                            if (i > 0)
+                                              Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 3,
+                                                ),
+                                                child: Text(
+                                                  item.$1.first == 'Ctrl'
+                                                      ? '+'
+                                                      : '/',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: theme.colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                                ),
+                                              ),
+                                            _KeycapBadge(label: item.$1[i]),
+                                          ],
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Text(
+                                              item.$2,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: BiliTheme.textStyle(
+                                                fontSize: 12.5,
+                                                color: theme.colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
                         ],
                       ),
                     ),
@@ -1147,6 +1344,46 @@ class _SettingsTabState extends State<_SettingsTab> {
           ),
         );
       },
+    );
+  }
+}
+
+class _KeycapBadge extends StatelessWidget {
+  final String label;
+
+  const _KeycapBadge({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return Container(
+      constraints: const BoxConstraints(minWidth: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 3),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: isDark ? BiliTheme.darkFill : BiliTheme.lightBg,
+        borderRadius: BorderRadius.circular(BiliTheme.rXs),
+        border: Border.all(
+          color: isDark ? BiliTheme.darkDivider : BiliTheme.lightBorderBold,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.08),
+            offset: const Offset(0, 1),
+            blurRadius: 0,
+          ),
+        ],
+      ),
+      child: Text(
+        label,
+        style: BiliTheme.textStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+          color: theme.colorScheme.onSurface,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
     );
   }
 }

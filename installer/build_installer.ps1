@@ -73,9 +73,9 @@ $zipMB = [math]::Round((Get-Item $payloadZip).Length / 1MB, 2)
 Write-Output "      payload.zip created ($zipMB MB)"
 
 # 3. Compile single-file Setup EXE embedding payload.zip + artwork + ICO
-$setupExe = Join-Path $distDir "BiliBili-Desktop-Setup-1.0.0-x64.exe"
+$setupExe = Join-Path $distDir "BiliBili-Desktop-Setup-1.0.1-x64.exe"
 if (Test-Path $setupExe) { Remove-Item -Force $setupExe }
-Write-Output "[3/3] Compiling single-file BiliBili-Desktop-Setup-1.0.0-x64.exe..."
+Write-Output "[3/3] Compiling single-file BiliBili-Desktop-Setup-1.0.1-x64.exe..."
 & $csc /nologo /target:winexe /platform:x64 /optimize+ `
     "/win32icon:$icoFile" `
     "/win32manifest:$manifest" `

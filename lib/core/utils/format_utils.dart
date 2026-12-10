@@ -49,6 +49,25 @@ class FormatUtils {
     return '${v.toStringAsFixed(1)}分';
   }
 
+  /// Safely parses `int` from `num` or numeric `String` (handles Bilibili's `"--"` play counts).
+  static int asInt(dynamic value, [int fallback = 0]) {
+    if (value == null) return fallback;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString().trim()) ?? fallback;
+  }
+
+  /// Returns the first non-null, non-empty string among [candidates].
+  /// Guards against Bilibili APIs returning `""` instead of `null` before fallback keys.
+  static String firstNonEmpty(List<dynamic> candidates, [String fallback = '']) {
+    for (final c in candidates) {
+      if (c == null) continue;
+      final s = c.toString().trim();
+      if (s.isNotEmpty && s.toLowerCase() != 'null') return s;
+    }
+    return fallback;
+  }
+
   /// Converts raw exceptions (`DioException`, `BiliApiException`) into concise user messages.
   static String friendlyError(Object? error, [String fallback = '加载失败，请稍后重试']) {
     if (error == null) return fallback;
@@ -60,11 +79,14 @@ class FormatUtils {
     if (raw.contains('TimeoutException') || raw.contains('timeout')) {
       return '请求超时，请稍后重试';
     }
-    if (raw.startsWith('BiliApiException:')) {
-      return raw.replaceFirst('BiliApiException:', '').trim();
+    final apiMatch = RegExp(r'^BiliApiException(?:\([^)]*\))?:\s*').firstMatch(raw);
+    if (apiMatch != null) {
+      final msg = raw.substring(apiMatch.end).trim();
+      return msg.isNotEmpty ? msg : fallback;
     }
     if (raw.startsWith('Exception:')) {
-      return raw.replaceFirst('Exception:', '').trim();
+      final msg = raw.replaceFirst('Exception:', '').trim();
+      return msg.isNotEmpty ? msg : fallback;
     }
     if (raw.length > 80) return '${raw.substring(0, 78)}…';
     return raw;

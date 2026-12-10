@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/feed_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
+import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/video_models.dart';
@@ -53,14 +55,16 @@ class _PartitionsPageState extends State<PartitionsPage> {
         !_loading &&
         !_loadingMore &&
         _sortMode == 0) {
-      _page++;
       _loadFeed(append: true);
     }
   }
 
   Future<void> _loadFeed({bool append = false}) async {
-    if (append && (!_hasMore || _loadingMore || _sortMode == 1)) return;
+    if (append && (!_hasMore || _loading || _loadingMore || _sortMode == 1)) {
+      return;
+    }
     final seq = ++_loadSeq;
+    final nextPage = append ? _page + 1 : 1;
 
     if (!append) {
       setState(() {
@@ -81,12 +85,13 @@ class _PartitionsPageState extends State<PartitionsPage> {
       final list = _sortMode == 0
           ? await FeedApi.fetchRegionFeed(
               rid: _selectedRid,
-              page: _page,
+              page: nextPage,
               pageSize: 24,
             )
           : await FeedApi.fetchRegionHot(rid: _selectedRid);
       if (!mounted || seq != _loadSeq) return;
       setState(() {
+        _page = nextPage;
         if (!append) {
           _items
             ..clear()
@@ -110,8 +115,6 @@ class _PartitionsPageState extends State<PartitionsPage> {
         _loadingMore = false;
         if (!append) {
           _error = FormatUtils.friendlyError(e);
-        } else {
-          _page = (_page - 1).clamp(1, 9999);
         }
       });
     }
@@ -120,73 +123,66 @@ class _PartitionsPageState extends State<PartitionsPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final partitions =
         BiliConstants.partitions.where((p) => p.rid != 0).toList();
-    final activePartition = partitions.firstWhere(
-      (p) => p.rid == _selectedRid,
-      orElse: () => partitions.first,
-    );
+    final activeIndex = partitions
+        .indexWhere((p) => p.rid == _selectedRid)
+        .clamp(0, partitions.length - 1);
+    final activePartition = partitions[activeIndex];
     final textScale =
         MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    const railSlotHeight = 40.0;
 
     return Row(
       children: [
-        // Left partition rail (dedicated ScrollController + Scrollbar)
+        // Left partition rail (dedicated ScrollController + Scrollbar + spring pill)
         Container(
           width: 148,
           decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
+            color: isDark ? BiliTheme.darkSidebar : BiliTheme.lightBg,
             border: Border(
               right:
-                  BorderSide(color: theme.dividerColor.withValues(alpha: 0.6)),
+                  BorderSide(color: theme.dividerColor.withValues(alpha: 0.7)),
             ),
           ),
           child: Scrollbar(
             controller: _railScrollController,
-            child: ListView.builder(
+            child: SingleChildScrollView(
               controller: _railScrollController,
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-              itemCount: partitions.length,
-              itemBuilder: (context, index) {
-                final p = partitions[index];
-                final selected = p.rid == _selectedRid;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: ListTile(
-                    dense: true,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    selected: selected,
-                    selectedTileColor:
-                        theme.colorScheme.primary.withValues(alpha: 0.12),
-                    selectedColor: theme.colorScheme.primary,
-                    leading: BiliPartitionVectorIcon(
-                      rid: p.rid,
-                      color: selected
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurfaceVariant,
-                      size: 18,
-                    ),
-                    title: Text(
-                      p.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight:
-                            selected ? FontWeight.w600 : FontWeight.w400,
-                      ),
-                    ),
-                    onTap: () {
-                      if (!selected) {
-                        setState(() => _selectedRid = p.rid);
-                        _loadFeed();
-                      }
-                    },
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Stack(
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final p in partitions)
+                        _PartitionRailTile(
+                          partition: p,
+                          height: railSlotHeight,
+                          selected: p.rid == _selectedRid,
+                          onTap: () {
+                            if (p.rid != _selectedRid) {
+                              setState(() => _selectedRid = p.rid);
+                              _loadFeed();
+                            }
+                          },
+                        ),
+                    ],
                   ),
-                );
-              },
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    child: BiliSpringPillIndicator(
+                      index: activeIndex,
+                      slotHeight: railSlotHeight,
+                      pillWidth: 3.0,
+                      pillHeight: 18.0,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -198,6 +194,13 @@ class _PartitionsPageState extends State<PartitionsPage> {
                 height: 48,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 alignment: Alignment.centerLeft,
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: theme.dividerColor.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ),
                 child: Row(
                   children: [
                     Flexible(
@@ -281,32 +284,40 @@ class _PartitionsPageState extends State<PartitionsPage> {
                                               padding:
                                                   const EdgeInsets.fromLTRB(
                                                 16,
-                                                4,
+                                                12,
                                                 16,
                                                 16,
                                               ),
                                               sliver: SliverGrid(
+                                                key: ValueKey<String>(
+                                                  '${_selectedRid}_$_sortMode',
+                                                ),
                                                 delegate:
                                                     SliverChildBuilderDelegate(
                                                   (context, index) {
                                                     final video = _items[index];
-                                                    return VideoCard(
-                                                      video: video,
-                                                      onTap: () => AppNavigator
-                                                          .openVideo(
-                                                        context,
-                                                        bvid: video.bvid,
-                                                        aid: video.aid,
-                                                        cid: video.cid,
-                                                        title: video.title,
-                                                        cover: video.cover,
-                                                      ),
-                                                      onUpTap: () =>
-                                                          AppNavigator
-                                                              .openSpace(
-                                                        context,
-                                                        video.ownerMid,
-                                                        uname: video.ownerName,
+                                                    return BiliStaggerItem(
+                                                      index: index,
+                                                      child: VideoCard(
+                                                        video: video,
+                                                        onTap: () =>
+                                                            AppNavigator
+                                                                .openVideo(
+                                                          context,
+                                                          bvid: video.bvid,
+                                                          aid: video.aid,
+                                                          cid: video.cid,
+                                                          title: video.title,
+                                                          cover: video.cover,
+                                                        ),
+                                                        onUpTap: () =>
+                                                            AppNavigator
+                                                                .openSpace(
+                                                          context,
+                                                          video.ownerMid,
+                                                          uname:
+                                                              video.ownerName,
+                                                        ),
                                                       ),
                                                     );
                                                   },
@@ -339,12 +350,10 @@ class _PartitionsPageState extends State<PartitionsPage> {
                                                         )
                                                       : _hasMore
                                                           ? TextButton.icon(
-                                                              onPressed: () {
-                                                                _page++;
-                                                                _loadFeed(
-                                                                  append: true,
-                                                                );
-                                                              },
+                                                              onPressed: () =>
+                                                                  _loadFeed(
+                                                                append: true,
+                                                              ),
                                                               icon: const Icon(
                                                                 Icons
                                                                     .expand_more,
@@ -385,6 +394,96 @@ class _PartitionsPageState extends State<PartitionsPage> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PartitionRailTile extends StatefulWidget {
+  final BiliPartition partition;
+  final double height;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _PartitionRailTile({
+    required this.partition,
+    required this.height,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  State<_PartitionRailTile> createState() => _PartitionRailTileState();
+}
+
+class _PartitionRailTileState extends State<_PartitionRailTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final selected = widget.selected;
+    final primary = theme.colorScheme.primary;
+    final bg = selected
+        ? primary.withValues(alpha: isDark ? 0.16 : 0.11)
+        : (_hovered
+            ? (isDark
+                ? Colors.white.withValues(alpha: 0.05)
+                : Colors.black.withValues(alpha: 0.04))
+            : Colors.transparent);
+
+    return SizedBox(
+      height: widget.height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: BiliPressScale(
+            pressedScale: 0.97,
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+              curve: BiliMotion.easeOutExpo,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(BiliTheme.rMd),
+              ),
+              child: Row(
+                children: [
+                  BiliPartitionVectorIcon(
+                    rid: widget.partition.rid,
+                    color: selected
+                        ? primary
+                        : (_hovered
+                            ? theme.colorScheme.onSurface
+                            : theme.colorScheme.onSurfaceVariant),
+                    size: 17,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      widget.partition.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: BiliTheme.textStyle(
+                        fontSize: 13.5,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w400,
+                        color: selected
+                            ? primary
+                            : theme.colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

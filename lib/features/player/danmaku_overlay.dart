@@ -122,6 +122,7 @@ class _ActiveDanmaku {
 }
 
 class DanmakuOverlay extends StatefulWidget {
+  final String? mediaKey;
   final List<DanmakuItem> danmakus;
   final ValueNotifier<Duration> positionNotifier;
   final ValueNotifier<bool> playingNotifier;
@@ -137,6 +138,7 @@ class DanmakuOverlay extends StatefulWidget {
 
   const DanmakuOverlay({
     super.key,
+    this.mediaKey,
     required this.danmakus,
     required this.positionNotifier,
     required this.playingNotifier,
@@ -156,23 +158,28 @@ class DanmakuOverlay extends StatefulWidget {
 }
 
 class DanmakuOverlayState extends State<DanmakuOverlay>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const double _topPadding = 10.0;
   static const double _duplicateWindowSec = 2.5;
   static const int _maxActiveDanmaku = 180;
-  static const double _pillEstimatedWidth = 204.0;
+  static const double _pillEstimatedWidth = 256.0;
   static const double _pillHeight = 32.0;
 
   late final Ticker _ticker;
+  late final AnimationController _pillAnimCtrl;
+  late final CurvedAnimation _pillCurve;
   final ValueNotifier<int> _repaintTick = ValueNotifier<int>(0);
   final _DanmakuClock _clock = _DanmakuClock();
   final List<_ActiveDanmaku> _active = [];
+  final List<({String text, double timeSec, int mode, int color, int dmid})>
+      _recentInstantSelf = [];
 
   int _cursor = 0;
   double _lastRawPosSec = 0.0;
   Duration? _lastTickElapsed;
   double _canvasWidth = 800.0;
   double _canvasHeight = 450.0;
+  double _textScale = 1.0;
   double _lastStyledWidth = 800.0;
   double _lastBoundsHeight = 450.0;
   bool _hasWeightMetadata = true;
@@ -185,6 +192,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
   // Interactive hover/click inspection state (pauses only the inspected danmaku).
   _ActiveDanmaku? _inspected;
   _ActiveDanmaku? _pendingHoverTarget;
+  DanmakuItem? _lastPillItem;
+  Rect? _lastPillRect;
+  bool _lastPillShowAbove = true;
   Offset _lastPointerPos = Offset.zero;
   Timer? _hoverIntentTimer;
   Timer? _dismissTimer;
@@ -205,6 +215,28 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
   @override
   void initState() {
     super.initState();
+    _ticker = createTicker(_onTick);
+    _pillAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 145),
+      reverseDuration: const Duration(milliseconds: 115),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed &&
+            _inspected == null &&
+            _lastPillItem != null &&
+            mounted) {
+          setState(() {
+            _lastPillItem = null;
+            _lastPillRect = null;
+          });
+        }
+      });
+    _pillCurve = CurvedAnimation(
+      parent: _pillAnimCtrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
+
     _rebuildFilterCaches(widget.settings);
     _detectWeightMetadata();
     final initSec = widget.isLive
@@ -214,7 +246,6 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _lastRawPosSec = initSec;
     _seekCursor(initSec);
 
-    _ticker = createTicker(_onTick);
     widget.playingNotifier.addListener(_onPlayingChanged);
     widget.positionNotifier.addListener(_onPositionChangedWhilePaused);
     widget.controller?.addListener(_onInstantDanmaku);
@@ -238,14 +269,35 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       widget.positionNotifier.addListener(_onPositionChangedWhilePaused);
     }
 
-    if (!identical(oldWidget.danmakus, widget.danmakus)) {
+    final mediaKeyChanged = widget.mediaKey != oldWidget.mediaKey;
+    final clearedWithoutKey = widget.mediaKey == null &&
+        oldWidget.mediaKey == null &&
+        widget.danmakus.isEmpty &&
+        oldWidget.danmakus.isNotEmpty;
+
+    if (mediaKeyChanged || clearedWithoutKey) {
+      if (mediaKeyChanged) {
+        _likedKeys.clear();
+      }
+      _recentInstantSelf.clear();
       _detectWeightMetadata();
       final nowSec = widget.isLive
-          ? _clock.positionSec
+          ? 0.0
           : widget.positionNotifier.value.inMilliseconds / 1000.0;
       _clock.positionSec = nowSec;
       _lastRawPosSec = nowSec;
       _seekCursor(nowSec);
+      _repaintTick.value++;
+    } else if (!identical(oldWidget.danmakus, widget.danmakus)) {
+      // Same media (e.g. sending or liking a danmaku): preserve all active
+      // on-screen danmaku and only binary-search update the spawn cursor.
+      _detectWeightMetadata();
+      final nowSec = widget.isLive
+          ? _clock.positionSec
+          : (_ticker.isActive
+              ? _clock.positionSec
+              : widget.positionNotifier.value.inMilliseconds / 1000.0);
+      _updateCursorPreservingActive(nowSec);
       _repaintTick.value++;
     }
 
@@ -358,8 +410,10 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     widget.controller?.removeListener(_onInstantDanmaku);
     widget.playingNotifier.removeListener(_onPlayingChanged);
     widget.positionNotifier.removeListener(_onPositionChangedWhilePaused);
-    _ticker.dispose();
     _clearActive();
+    _ticker.dispose();
+    _pillCurve.dispose();
+    _pillAnimCtrl.dispose();
     _repaintTick.dispose();
     super.dispose();
   }
@@ -493,19 +547,73 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _pendingHoverTarget = null;
     _hoveringPill = false;
     _pillRect = null;
+    _lastPillItem = null;
+    _lastPillRect = null;
+    _pillAnimCtrl.value = 0.0;
   }
 
   void _clearActive() {
     _clearInspectionRefs();
+    _recentInstantSelf.clear();
     for (final a in _active) {
       a.dispose();
     }
     _active.clear();
   }
 
+  void _recordInstantSelf(DanmakuItem item) {
+    if (!item.isSelf) return;
+    _recentInstantSelf.add((
+      text: item.text.trim(),
+      timeSec: item.timeSec,
+      mode: item.mode,
+      color: item.color,
+      dmid: item.dmid,
+    ));
+    if (_recentInstantSelf.length > 32) {
+      _recentInstantSelf.removeAt(0);
+    }
+  }
+
+  bool _wasRecentlyInjectedSelf(DanmakuItem item) {
+    if (!item.isSelf) return false;
+    final trimmed = item.text.trim();
+    for (int i = _recentInstantSelf.length - 1; i >= 0; i--) {
+      final rec = _recentInstantSelf[i];
+      if (item.dmid > 0 && rec.dmid > 0 && item.dmid == rec.dmid) {
+        return true;
+      }
+      if (rec.text == trimmed &&
+          rec.mode == item.mode &&
+          rec.color == item.color &&
+          (rec.timeSec - item.timeSec).abs() <= 3.0) {
+        return true;
+      }
+    }
+    for (int i = _active.length - 1; i >= 0; i--) {
+      final existing = _active[i].item;
+      if (!existing.isSelf) continue;
+      if (item.dmid > 0 && existing.dmid > 0 && item.dmid == existing.dmid) {
+        return true;
+      }
+      if (existing.text.trim() == trimmed &&
+          existing.mode == item.mode &&
+          existing.color == item.color &&
+          (existing.timeSec - item.timeSec).abs() <= 3.0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _onInstantDanmaku() {
     final added = widget.controller?.drainLiveAdded() ?? const [];
     if (added.isEmpty) return;
+    if (!widget.settings.enabled ||
+        !widget.visible ||
+        (widget.isLive && !widget.playingNotifier.value)) {
+      return;
+    }
     final nowSec = widget.isLive
         ? _clock.positionSec
         : (_ticker.isActive
@@ -513,9 +621,25 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
             : widget.positionNotifier.value.inMilliseconds / 1000.0);
     _clock.positionSec = nowSec;
     for (final item in added) {
-      _spawn(item, nowSec, itemIndexHint: 0);
+      if (_spawn(item, nowSec, itemIndexHint: 0) && item.isSelf) {
+        _recordInstantSelf(item);
+      }
     }
     _repaintTick.value++;
+  }
+
+  void _updateCursorPreservingActive(double sec) {
+    int low = 0;
+    int high = widget.danmakus.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (widget.danmakus[mid].timeSec <= sec) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    _cursor = low;
   }
 
   void _seekCursor(double sec) {
@@ -581,6 +705,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
           widget.danmakus[_cursor].timeSec <= currentSec) {
         final idx = _cursor;
         final item = widget.danmakus[_cursor++];
+        if (_wasRecentlyInjectedSelf(item)) {
+          continue;
+        }
         if (currentSec - item.timeSec <= 1.2 && spawnedThisFrame < 6) {
           if (_spawn(item, currentSec, itemIndexHint: idx)) {
             spawnedThisFrame++;
@@ -669,7 +796,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     if (!identical(hit, _pendingHoverTarget)) {
       _pendingHoverTarget = hit;
       _hoverIntentTimer?.cancel();
-      _hoverIntentTimer = Timer(const Duration(milliseconds: 180), () {
+      _hoverIntentTimer = Timer(const Duration(milliseconds: 110), () {
         if (!mounted ||
             !widget.interactive ||
             !widget.settings.enabled ||
@@ -722,9 +849,20 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     target.pausedAtSec = _clock.positionSec;
     _inspected = target;
     _copiedFlash = false;
-    _pillRect = _computePillRect(target);
+    final layout = _computePillLayout(target);
+    _pillRect = layout.rect;
+    _lastPillItem = target.item;
+    _lastPillRect = layout.rect;
+    _lastPillShowAbove = layout.showAbove;
     _repaintTick.value++;
-    if (mounted) setState(() {});
+    if (mounted) {
+      if (BiliMotion.reduceMotion(context)) {
+        _pillAnimCtrl.value = 1.0;
+      } else {
+        _pillAnimCtrl.forward(from: 0.0);
+      }
+      setState(() {});
+    }
   }
 
   void _resumeDanmaku(_ActiveDanmaku d) {
@@ -755,19 +893,33 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _hoveringPill = false;
     _pillRect = null;
     _repaintTick.value++;
-    if (mounted) setState(() {});
+    if (mounted) {
+      if (BiliMotion.reduceMotion(context)) {
+        _pillAnimCtrl.value = 0.0;
+        _lastPillItem = null;
+        _lastPillRect = null;
+      } else {
+        _pillAnimCtrl.reverse();
+      }
+      setState(() {});
+    }
   }
 
-  Rect _computePillRect(_ActiveDanmaku target) {
+  ({Rect rect, bool showAbove}) _computePillLayout(_ActiveDanmaku target) {
     final rect = target.hitRect(_canvasWidth, _clock.positionSec);
-    final pillW = math.min(_pillEstimatedWidth, math.max(140.0, _canvasWidth - 16.0));
+    final scaledW = _pillEstimatedWidth * _textScale.clamp(1.0, 1.4);
+    final pillW = math.min(scaledW, math.max(140.0, _canvasWidth - 16.0));
     final maxLeft = math.max(8.0, _canvasWidth - pillW - 8.0);
     final left = (rect.center.dx - pillW / 2.0).clamp(8.0, maxLeft);
     final showAbove = rect.top >= _pillHeight + 12.0;
+    final maxTop = math.max(6.0, _canvasHeight - _pillHeight - 6.0);
     final top = showAbove
-        ? (rect.top - _pillHeight - 6.0).clamp(6.0, _canvasHeight - _pillHeight - 6.0)
-        : (rect.bottom + 6.0).clamp(6.0, _canvasHeight - _pillHeight - 6.0);
-    return Rect.fromLTWH(left, top, pillW, _pillHeight);
+        ? (rect.top - _pillHeight - 6.0).clamp(6.0, maxTop)
+        : (rect.bottom + 6.0).clamp(6.0, maxTop);
+    return (
+      rect: Rect.fromLTWH(left, top, pillW, _pillHeight),
+      showAbove: showAbove,
+    );
   }
 
   String _likeKeyFor(DanmakuItem item) =>
@@ -775,10 +927,15 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
   Future<void> _handleLikeInspected(DanmakuItem item) async {
     final key = _likeKeyFor(item);
+    final alreadyLiked = _likedKeys.contains(key);
     setState(() => _likedKeys.add(key));
     try {
       await widget.onLikeDanmaku?.call(item);
-    } catch (_) {}
+    } catch (_) {
+      if (!alreadyLiked && mounted) {
+        setState(() => _likedKeys.remove(key));
+      }
+    }
   }
 
   void _handleCopyInspected(DanmakuItem item) {
@@ -1019,7 +1176,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
             fontSize: fontSize,
             fontWeight: weight,
             height: 1.15,
-            fontFamily: 'Microsoft YaHei UI',
+            fontFamily: BiliTheme.fontFamily,
+            fontFamilyFallback: BiliTheme.fontFallback,
+            leadingDistribution: TextLeadingDistribution.even,
             foreground: strokePaint,
           ),
           children: badgeText != null
@@ -1029,6 +1188,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
                     style: TextStyle(
                       fontSize: badgeSize,
                       fontWeight: FontWeight.w700,
+                      fontFamily: BiliTheme.fontFamily,
+                      fontFamilyFallback: BiliTheme.fontFallback,
+                      leadingDistribution: TextLeadingDistribution.even,
                       fontFeatures: const [FontFeature.tabularFigures()],
                       foreground: strokePaint,
                     ),
@@ -1070,7 +1232,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
           fontSize: fontSize,
           fontWeight: weight,
           height: 1.15,
-          fontFamily: 'Microsoft YaHei UI',
+          fontFamily: BiliTheme.fontFamily,
+          fontFamilyFallback: BiliTheme.fontFallback,
+          leadingDistribution: TextLeadingDistribution.even,
           color: baseColor,
           shadows: shadows,
         ),
@@ -1081,6 +1245,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
                   style: TextStyle(
                     fontSize: badgeSize,
                     fontWeight: FontWeight.w700,
+                    fontFamily: BiliTheme.fontFamily,
+                    fontFamilyFallback: BiliTheme.fontFallback,
+                    leadingDistribution: TextLeadingDistribution.even,
                     fontFeatures: const [FontFeature.tabularFigures()],
                     color: baseColor,
                     shadows: shadows,
@@ -1293,88 +1460,136 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     return null;
   }
 
-  Widget _buildInspectionPill(_ActiveDanmaku inspected) {
-    final pillRect = _computePillRect(inspected);
-    _pillRect = pillRect;
-    final item = inspected.item;
+  Widget _buildInspectionPill(BuildContext context) {
+    final active = _inspected;
+    Rect? pillRect = _lastPillRect;
+    bool showAbove = _lastPillShowAbove;
+    DanmakuItem? item = _lastPillItem;
+
+    if (active != null) {
+      final layout = _computePillLayout(active);
+      pillRect = layout.rect;
+      showAbove = layout.showAbove;
+      item = active.item;
+      _pillRect = pillRect;
+      _lastPillRect = pillRect;
+      _lastPillShowAbove = showAbove;
+      _lastPillItem = item;
+    }
+
+    if (item == null || pillRect == null) {
+      return const SizedBox.shrink();
+    }
+
     final liked = _likedKeys.contains(_likeKeyFor(item));
     final blockLabel = item.midHash.trim().isNotEmpty ? '屏蔽发送者' : '屏蔽文本';
+    final reduce = BiliMotion.reduceMotion(context);
+    final isVisible = active != null;
+    final scaleOrigin =
+        showAbove ? Alignment.bottomCenter : Alignment.topCenter;
+    final dyStart = showAbove ? 4.0 : -4.0;
+    final targetItem = item;
 
     return Positioned(
       left: pillRect.left,
       top: pillRect.top,
-      child: MouseRegion(
-        onEnter: (_) {
-          _hoveringPill = true;
-          _dismissTimer?.cancel();
-        },
-        onExit: (_) {
-          _hoveringPill = false;
-          _scheduleDismiss(const Duration(milliseconds: 140));
-        },
-        child: Material(
-          color: Colors.transparent,
-          child: Container(
-            height: _pillHeight,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xEB18191C),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white24, width: 0.9),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x88000000),
-                  blurRadius: 12,
-                  offset: Offset(0, 4),
+      child: IgnorePointer(
+        ignoring: !isVisible,
+        child: AnimatedBuilder(
+          animation: _pillCurve,
+          builder: (context, child) {
+            final t = _pillCurve.value;
+            if (t <= 0.001 && !isVisible) {
+              return const SizedBox.shrink();
+            }
+            return Opacity(
+              opacity: t.clamp(0.0, 1.0),
+              child: reduce
+                  ? child
+                  : Transform.translate(
+                      offset: Offset(0, (1.0 - t) * dyStart),
+                      child: Transform.scale(
+                        scale: 0.94 + 0.06 * t,
+                        alignment: scaleOrigin,
+                        child: child,
+                      ),
+                    ),
+            );
+          },
+          child: MouseRegion(
+            onEnter: (_) {
+              _hoveringPill = true;
+              _dismissTimer?.cancel();
+            },
+            onExit: (_) {
+              _hoveringPill = false;
+              _scheduleDismiss(const Duration(milliseconds: 140));
+            },
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                height: _pillHeight,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xEB18191C),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.white24, width: 0.9),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x88000000),
+                      blurRadius: 12,
+                      offset: Offset(0, 4),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _pillActionButton(
-                  icon: BiliLikeVectorIcon(
-                    active: liked,
-                    color: liked ? BiliTheme.biliPink : Colors.white,
-                    size: 13,
-                  ),
-                  label: liked ? '已赞' : '赞',
-                  color: liked ? BiliTheme.biliPink : Colors.white,
-                  onTap: () => _handleLikeInspected(item),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _pillActionButton(
+                      icon: BiliLikeVectorIcon(
+                        active: liked,
+                        color: liked ? BiliTheme.biliPink : Colors.white,
+                        size: 13,
+                      ),
+                      label: liked ? '已赞' : '赞',
+                      color: liked ? BiliTheme.biliPink : Colors.white,
+                      onTap: () => _handleLikeInspected(targetItem),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 12,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      color: Colors.white24,
+                    ),
+                    _pillActionButton(
+                      icon: Icon(
+                        _copiedFlash ? Icons.check_rounded : Icons.copy_rounded,
+                        size: 13,
+                        color: _copiedFlash ? BiliTheme.biliBlue : Colors.white,
+                      ),
+                      label: _copiedFlash ? '已复制' : '复制',
+                      color: _copiedFlash ? BiliTheme.biliBlue : Colors.white,
+                      onTap: () => _handleCopyInspected(targetItem),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 12,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      color: Colors.white24,
+                    ),
+                    _pillActionButton(
+                      icon: const Icon(
+                        Icons.block_rounded,
+                        size: 13,
+                        color: Colors.white70,
+                      ),
+                      label: blockLabel,
+                      color: Colors.white,
+                      onTap: () => _handleBlockInspected(targetItem),
+                    ),
+                  ],
                 ),
-                Container(
-                  width: 1,
-                  height: 12,
-                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                  color: Colors.white24,
-                ),
-                _pillActionButton(
-                  icon: Icon(
-                    _copiedFlash ? Icons.check_rounded : Icons.copy_rounded,
-                    size: 13,
-                    color: _copiedFlash ? BiliTheme.biliBlue : Colors.white,
-                  ),
-                  label: _copiedFlash ? '已复制' : '复制',
-                  color: _copiedFlash ? BiliTheme.biliBlue : Colors.white,
-                  onTap: () => _handleCopyInspected(item),
-                ),
-                Container(
-                  width: 1,
-                  height: 12,
-                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                  color: Colors.white24,
-                ),
-                _pillActionButton(
-                  icon: const Icon(
-                    Icons.block_rounded,
-                    size: 13,
-                    color: Colors.white70,
-                  ),
-                  label: blockLabel,
-                  color: Colors.white,
-                  onTap: () => _handleBlockInspected(item),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1388,28 +1603,24 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     required Color color,
     required VoidCallback onTap,
   }) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              icon,
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                ),
+    return BiliPressScale(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            icon,
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: BiliTheme.textStyle(
+                color: color,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1417,13 +1628,14 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
   @override
   Widget build(BuildContext context) {
+    _textScale = MediaQuery.textScalerOf(context).scale(1.0);
     return AnimatedOpacity(
       opacity: widget.settings.enabled ? 1.0 : 0.0,
       duration: BiliMotion.resolveDuration(
         context,
         const Duration(milliseconds: 140),
       ),
-      curve: BiliMotion.easeOut,
+      curve: BiliMotion.easeOutExpo,
       onEnd: () {
         if (!widget.settings.enabled && mounted) {
           _clearActive();
@@ -1462,8 +1674,8 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
               ),
               if (widget.interactive &&
                   widget.settings.enabled &&
-                  _inspected != null)
-                _buildInspectionPill(_inspected!),
+                  (_inspected != null || _lastPillItem != null))
+                _buildInspectionPill(context),
             ],
           );
         },

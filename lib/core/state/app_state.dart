@@ -248,6 +248,9 @@ class AppState extends ChangeNotifier {
 
   Timer? _danmakuSaveTimer;
   Timer? _playerPrefsSaveTimer;
+  Timer? _unreadPollTimer;
+  int _authEpoch = 0;
+  bool _logoutInFlight = false;
 
   /// Scoped ValueNotifiers prevent unrelated mutations (danmaku slider drag,
   /// unread polling, search history) from rebuilding the root MaterialApp or
@@ -361,14 +364,35 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  void _syncUnreadPollTimer() {
+    if (_currentUser != null) {
+      _unreadPollTimer ??= Timer.periodic(
+        const Duration(seconds: 75),
+        (_) => unawaited(refreshUnread()),
+      );
+    } else {
+      _unreadPollTimer?.cancel();
+      _unreadPollTimer = null;
+    }
+  }
+
   Future<void> refreshUser() async {
-    final prevMid = _currentUser?.mid ?? 0;
-    _currentUser = await AuthApi.fetchCurrentUser();
-    final nextMid = _currentUser?.mid ?? 0;
-    if (prevMid != nextMid || authNotifier.value?.mid != nextMid) {
+    final epoch = ++_authEpoch;
+    BiliUser? fetched;
+    try {
+      fetched = await AuthApi.fetchCurrentUser();
+    } catch (_) {
+      // Transient network failure: preserve existing session instead of falsely logging out.
+      return;
+    }
+    if (epoch != _authEpoch) return;
+    final changed = _currentUser != fetched;
+    _currentUser = fetched;
+    if (authNotifier.value != _currentUser) {
       authNotifier.value = _currentUser;
     }
-    notifyListeners();
+    _syncUnreadPollTimer();
+    if (changed) notifyListeners();
     if (_currentUser != null) {
       await refreshUnread();
     } else if (_unread.total != 0) {
@@ -380,8 +404,10 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshUnread() async {
     if (_currentUser == null) return;
+    final epoch = _authEpoch;
     try {
       final next = await MessageApi.fetchUnreadSummary();
+      if (epoch != _authEpoch || _currentUser == null) return;
       if (next != _unread) {
         _unread = next;
         unreadNotifier.value = next;
@@ -392,12 +418,43 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    await AuthApi.logout();
-    _currentUser = null;
-    _unread = const UnreadSummary();
-    authNotifier.value = null;
-    unreadNotifier.value = _unread;
-    notifyListeners();
+    if (_logoutInFlight) return;
+    _logoutInFlight = true;
+    _authEpoch++;
+    _unreadPollTimer?.cancel();
+    _unreadPollTimer = null;
+    try {
+      await AuthApi.logout();
+      _currentUser = null;
+      _unread = const UnreadSummary();
+      authNotifier.value = null;
+      unreadNotifier.value = _unread;
+      notifyListeners();
+    } finally {
+      _logoutInFlight = false;
+    }
+  }
+
+  /// Flushes any debounced player/danmaku settings immediately (call before window close).
+  Future<void> flushPendingSaves() async {
+    final p = _prefs;
+    if (p == null) return;
+    final hadPlayerPending = _playerPrefsSaveTimer?.isActive ?? false;
+    final hadDmPending = _danmakuSaveTimer?.isActive ?? false;
+    _playerPrefsSaveTimer?.cancel();
+    _danmakuSaveTimer?.cancel();
+    if (hadPlayerPending) {
+      await Future.wait([
+        p.setDouble('player_volume', _playerVolume),
+        p.setDouble('player_speed', _playerSpeed),
+        p.setDouble('sub_font_size', _subtitleFontSize),
+        p.setDouble('sub_bg_opacity', _subtitleBgOpacity),
+        p.setDouble('sub_bottom_margin', _subtitleBottomMargin),
+      ]);
+    }
+    if (hadDmPending) {
+      await _persistDanmakuSettings(_danmakuSettings);
+    }
   }
 
   Future<void> setSkin(BiliSkin nextSkin) async {

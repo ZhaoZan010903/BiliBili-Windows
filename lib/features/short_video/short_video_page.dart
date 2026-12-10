@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -63,14 +64,20 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   final List<StreamSubscription> _subs = [];
 
   // RouteAware & memory release lifecycle
-  ModalRoute<void>? _subscribedRoute;
+  PageRoute<dynamic>? _subscribedRoute;
   bool _routeCovered = false;
   bool _stoppedForBackground = false;
+  bool _disposed = false;
   Duration _savedPosition = Duration.zero;
   int _playSeq = 0;
   int _openedPlaySeq = 0;
   Timer? _firstFrameFallbackTimer;
   int _resolvedAid = 0;
+
+  // Slim scrubber drag isolation (zero libmpv seek flood while dragging)
+  bool _scrubbing = false;
+  double _scrubValueMs = 0.0;
+  bool _pointerOverRail = false;
 
   List<DanmakuItem> _danmakus = const [];
   bool _loadingStream = false;
@@ -84,13 +91,14 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   bool _following = false;
   int _likeDelta = 0;
 
-  // GPU-composited slide-in comment drawer (cached CurvedAnimations -> zero build() listener leaks)
+  // GPU-composited slide-in comment drawer (cached CurvedAnimations + interactive drag-to-close)
   late final AnimationController _drawerCtrl;
   late final CurvedAnimation _drawerScrimCurved;
   late final CurvedAnimation _drawerSlideCurved;
-  late final Animation<Offset> _drawerSlideOffset;
   bool _showComments = false;
   bool _drawerMounted = false;
+  bool _drawerUsesDirectValue = false;
+  double _drawerDragDx = 0.0;
 
   // Concurrent Bilibili pink thumbs-up multi-tap bursts (<= 6), snappy 190ms tap disambiguator & 2x hold
   static const int _maxLikeBursts = 6;
@@ -114,6 +122,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     );
     _videoController = VideoController(_player);
     _player.setPlaylistMode(PlaylistMode.single);
+    _player.setVolume(AppState.instance.playerVolume);
     _subs.add(_player.stream.position.listen((d) {
       _position.value = d;
       if (!_firstFrameReady.value &&
@@ -147,7 +156,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     _drawerCtrl = AnimationController(
       vsync: this,
       duration: BiliMotion.drawer,
-      reverseDuration: const Duration(milliseconds: 200),
+      reverseDuration: BiliMotion.drawerExit,
     )..addStatusListener((status) {
         if (status == AnimationStatus.dismissed && _drawerMounted && mounted) {
           setState(() => _drawerMounted = false);
@@ -155,26 +164,30 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       });
     _drawerScrimCurved = CurvedAnimation(
       parent: _drawerCtrl,
-      curve: BiliMotion.easeOut,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
     );
     _drawerSlideCurved = CurvedAnimation(
       parent: _drawerCtrl,
       curve: BiliMotion.easeDrawer,
-      reverseCurve: BiliMotion.easeOut,
+      reverseCurve: BiliMotion.easeDrawerExit,
     );
-    _drawerSlideOffset = Tween<Offset>(
-      begin: const Offset(1.0, 0.0),
-      end: Offset.zero,
-    ).animate(_drawerSlideCurved);
 
     _loadFeed(initial: true);
+    if (_effectivelyActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _effectivelyActive) {
+          _focusNode.requestFocus();
+        }
+      });
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final route = ModalRoute.of(context);
-    if (route != null && route != _subscribedRoute) {
+    if (route is PageRoute<dynamic> && route != _subscribedRoute) {
       if (_subscribedRoute != null) {
         appRouteObserver.unsubscribe(this);
       }
@@ -190,6 +203,12 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       if (!widget.isTabActive) {
         _releasePlayerForBackground();
       } else if (_effectivelyActive) {
+        _player.setVolume(AppState.instance.playerVolume);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _effectivelyActive) {
+            _focusNode.requestFocus();
+          }
+        });
         if (_stoppedForBackground) {
           _resumeFromBackground();
         } else if (_feed.isNotEmpty) {
@@ -209,12 +228,20 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   void didPopNext() {
     _routeCovered = false;
     if (widget.isTabActive) {
+      _player.setVolume(AppState.instance.playerVolume);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _effectivelyActive) {
+          _focusNode.requestFocus();
+        }
+      });
       _resumeFromBackground();
     }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _playSeq++;
     _wheelResetTimer?.cancel();
     _singleTapTimer?.cancel();
     _comboResetTimer?.cancel();
@@ -241,6 +268,27 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     super.dispose();
   }
 
+  void _resetHoldInteractions({bool notify = true}) {
+    _singleTapTimer?.cancel();
+    _comboResetTimer?.cancel();
+    _inDoubleTapCombo = false;
+    _tripleCtrl.endHold(isTapUp: false, fromKeyboard: true);
+    if (_holdFastForward || _scrubbing) {
+      if (notify && mounted && !_disposed) {
+        setState(() {
+          _holdFastForward = false;
+          _scrubbing = false;
+        });
+      } else {
+        _holdFastForward = false;
+        _scrubbing = false;
+      }
+    }
+    if (!_disposed) {
+      _player.setRate(1.0);
+    }
+  }
+
   /// Releases libmpv's decode buffers completely when Shorts goes to background
   /// (leaving tab or another route pushed on top) to prevent 48 MiB leak & audio bleed.
   void _releasePlayerForBackground() {
@@ -248,12 +296,15 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     _openedPlaySeq = 0;
     _firstFrameFallbackTimer?.cancel();
     _firstFrameReady.value = false;
+    _resetHoldInteractions();
     final currentPos = _position.value;
     if (currentPos > Duration.zero) {
       _savedPosition = currentPos;
     }
     _stoppedForBackground = true;
-    _player.stop();
+    if (!_disposed) {
+      _player.stop();
+    }
   }
 
   void _resumeFromBackground() {
@@ -265,10 +316,12 @@ class _ShortVideoPageState extends State<ShortVideoPage>
 
   void _openComments() {
     if (_showComments) return;
+    _resetHoldInteractions();
     final reduce = BiliMotion.reduceMotion(context);
     setState(() {
       _showComments = true;
       _drawerMounted = true;
+      _drawerUsesDirectValue = false;
     });
     if (reduce) {
       _drawerCtrl.value = 1.0;
@@ -280,13 +333,92 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   void _closeComments() {
     if (!_showComments) return;
     final reduce = BiliMotion.reduceMotion(context);
-    setState(() => _showComments = false);
+    setState(() {
+      _showComments = false;
+      _drawerUsesDirectValue = false;
+    });
     if (reduce) {
       _drawerCtrl.value = 0.0;
       setState(() => _drawerMounted = false);
     } else {
       _drawerCtrl.reverse();
     }
+  }
+
+  void _onDrawerDragStart(DragStartDetails details, double drawerWidth) {
+    if (!_drawerMounted) return;
+    final liveProgress = _drawerUsesDirectValue
+        ? _drawerCtrl.value
+        : _drawerSlideCurved.value;
+    _drawerCtrl.stop();
+    _drawerCtrl.value = liveProgress.clamp(0.0, 1.0);
+    _drawerUsesDirectValue = true;
+    _drawerDragDx = (1.0 - _drawerCtrl.value) * drawerWidth;
+  }
+
+  void _onDrawerDragUpdate(DragUpdateDetails details, double drawerWidth) {
+    if (!_drawerMounted) return;
+    _drawerDragDx = (_drawerDragDx + details.delta.dx).clamp(0.0, drawerWidth);
+    _drawerCtrl.value = (1.0 - _drawerDragDx / drawerWidth).clamp(0.0, 1.0);
+  }
+
+  void _onDrawerDragEnd(DragEndDetails details, double drawerWidth) {
+    if (!_drawerMounted) return;
+    final velocityPx = details.primaryVelocity ?? 0.0;
+    final draggedFraction = 1.0 - _drawerCtrl.value;
+    final shouldDismiss = draggedFraction > 0.35 || velocityPx > 320.0;
+    final normalizedVelocity = -velocityPx / math.max(drawerWidth, 1.0);
+    final reduce = BiliMotion.reduceMotion(context);
+
+    if (shouldDismiss) {
+      setState(() {
+        _showComments = false;
+        _drawerUsesDirectValue = true;
+      });
+      if (reduce) {
+        _drawerCtrl.value = 0.0;
+        if (mounted) setState(() => _drawerMounted = false);
+        return;
+      }
+      final sim = SpringSimulation(
+        BiliMotion.springFluid,
+        _drawerCtrl.value,
+        0.0,
+        normalizedVelocity,
+      );
+      _drawerCtrl.animateWith(sim).whenComplete(() {
+        if (mounted && !_showComments && _drawerCtrl.value <= 0.01) {
+          setState(() {
+            _drawerMounted = false;
+            _drawerUsesDirectValue = false;
+          });
+        }
+      });
+    } else {
+      setState(() {
+        _showComments = true;
+        _drawerUsesDirectValue = true;
+      });
+      if (reduce) {
+        _drawerCtrl.value = 1.0;
+        return;
+      }
+      final sim = SpringSimulation(
+        BiliMotion.springFluid,
+        _drawerCtrl.value,
+        1.0,
+        normalizedVelocity,
+      );
+      _drawerCtrl.animateWith(sim).whenComplete(() {
+        if (mounted && _showComments) {
+          _drawerUsesDirectValue = false;
+        }
+      });
+    }
+  }
+
+  void _onDrawerDragCancel(double drawerWidth) {
+    _onDrawerDragEnd(DragEndDetails(), drawerWidth);
   }
 
   void _toggleComments() {
@@ -323,9 +455,11 @@ class _ShortVideoPageState extends State<ShortVideoPage>
         });
 
       int trimmedPrefix = 0;
+      final canTrimNow = !_pageController.hasClients ||
+          !_pageController.position.isScrollingNotifier.value;
       setState(() {
         _feed.addAll(fresh);
-        if (_feed.length > _maxFeedItems && _currentIndex > 20) {
+        if (canTrimNow && _feed.length > _maxFeedItems && _currentIndex > 20) {
           final excess = _feed.length - _maxFeedItems;
           trimmedPrefix = excess.clamp(0, _currentIndex - 10);
           if (trimmedPrefix > 0) {
@@ -339,14 +473,12 @@ class _ShortVideoPageState extends State<ShortVideoPage>
         _feedError = null;
       });
 
-      if (trimmedPrefix > 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _pageController.hasClients) {
-            _suppressPageChange = true;
-            _pageController.jumpToPage(_currentIndex);
-            _suppressPageChange = false;
-          }
-        });
+      // Synchronously realign PageController in the same frame before layout/paint
+      // so trimming the feed prefix never flashes a wrong video for 1 frame!
+      if (trimmedPrefix > 0 && _pageController.hasClients) {
+        _suppressPageChange = true;
+        _pageController.jumpToPage(_currentIndex);
+        _suppressPageChange = false;
       }
 
       if (initial && _feed.isNotEmpty && _effectivelyActive) {
@@ -380,11 +512,14 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     _openedPlaySeq = 0;
     _firstFrameFallbackTimer?.cancel();
     _firstFrameReady.value = false;
+    _resetHoldInteractions(notify: false);
 
     setState(() {
       _loadingStream = true;
       _streamError = null;
       _resolvedAid = item.aid;
+      _holdFastForward = false;
+      _scrubbing = false;
       if (!isResume) {
         _savedPosition = Duration.zero;
         _danmakus = const [];
@@ -453,11 +588,38 @@ class _ShortVideoPageState extends State<ShortVideoPage>
         play: _effectivelyActive,
       );
 
+      if (!mounted ||
+          _disposed ||
+          seq != _playSeq ||
+          _currentIndex != targetIdx ||
+          !_effectivelyActive) {
+        if (!_disposed) {
+          try {
+            await _player.stop();
+          } catch (_) {}
+        }
+        return;
+      }
+
+      await _player.setRate(1.0);
+      await _player.setVolume(AppState.instance.playerVolume);
+
       if (isResume && mounted && seq == _playSeq && _effectivelyActive) {
         await _player.seek(resumePosition);
       }
 
-      if (!mounted || seq != _playSeq || _currentIndex != targetIdx) return;
+      if (!mounted ||
+          _disposed ||
+          seq != _playSeq ||
+          _currentIndex != targetIdx ||
+          !_effectivelyActive) {
+        if (!_disposed) {
+          try {
+            await _player.stop();
+          } catch (_) {}
+        }
+        return;
+      }
       _openedPlaySeq = seq;
       setState(() => _loadingStream = false);
       _firstFrameFallbackTimer?.cancel();
@@ -503,18 +665,19 @@ class _ShortVideoPageState extends State<ShortVideoPage>
 
   void _goToPage(int index) {
     if (index < 0 || index >= _feed.length) return;
-    _pageController.animateToPage(
-      index,
-      duration: BiliMotion.resolveDuration(
+    unawaited(
+      BiliSafeScroll.animateToPage(
         context,
-        const Duration(milliseconds: 260),
+        _pageController,
+        index,
+        duration: const Duration(milliseconds: 260),
+        curve: BiliMotion.easeDrawer,
       ),
-      curve: BiliMotion.easeDrawer,
     );
   }
 
   void _onWheelScroll(PointerScrollEvent event) {
-    if (_showComments) return;
+    if (_showComments || _pointerOverRail) return;
     final dy = event.scrollDelta.dy;
     if (dy == 0) return;
 
@@ -621,7 +784,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     _inDoubleTapCombo = false;
     _singleTapTimer?.cancel();
     _singleTapTimer = Timer(const Duration(milliseconds: 190), () {
-      if (!mounted) return;
+      if (!mounted || !_effectivelyActive || _showComments) return;
       _focusNode.requestFocus();
       _player.playOrPause();
     });
@@ -633,11 +796,20 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     return ok == true;
   }
 
+  bool _isSameCurrentVideo(int targetIdx, String targetBvid) =>
+      mounted &&
+      _currentIndex == targetIdx &&
+      targetIdx >= 0 &&
+      targetIdx < _feed.length &&
+      _feed[targetIdx].bvid == targetBvid;
+
   Future<void> _toggleLike({bool forceLike = false}) async {
     if (_feed.isEmpty) return;
     if (forceLike && _liked) return;
+    final targetIdx = _currentIndex;
+    final item = _feed[targetIdx];
     if (!await _ensureLogin()) return;
-    final item = _feed[_currentIndex];
+    if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
     final next = forceLike ? true : !_liked;
     final prevLiked = _liked;
     final prevDelta = _likeDelta;
@@ -649,21 +821,24 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       await VideoApi.toggleLike(bvid: item.bvid, like: next);
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _liked = prevLiked;
-        _likeDelta = prevDelta;
-      });
-      _toast(FormatUtils.friendlyError(e, '点赞失败，请稍后重试'));
+      if (_isSameCurrentVideo(targetIdx, item.bvid)) {
+        setState(() {
+          _liked = prevLiked;
+          _likeDelta = prevDelta;
+        });
+      }
+      _toast(FormatUtils.friendlyError(e, '点赞失败，请稍后重试'), isError: true);
     }
   }
 
   /// Authentic Bilibili 1:1 One-Click Triple (`一键三连`) on Short Video rail.
   Future<void> _executeTripleLike() async {
     if (_feed.isEmpty || _tripleCtrl.busy) return;
-    if (!await _ensureLogin()) return;
-
-    final item = _feed[_currentIndex];
     final targetIdx = _currentIndex;
+    final item = _feed[targetIdx];
+    if (!await _ensureLogin()) return;
+    if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
+
     _tripleCtrl.busy = true;
 
     final prevLiked = _liked;
@@ -682,7 +857,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
 
     try {
       final res = await VideoApi.tripleLike(bvid: item.bvid);
-      if (!mounted || _currentIndex != targetIdx) return;
+      if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
       setState(() {
         _liked = prevLiked || res.like;
         _likeDelta = prevLikeDelta + (_liked && !prevLiked ? 1 : 0);
@@ -694,72 +869,88 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       });
       _toast('一键三连成功！感谢支持 UP 主');
     } catch (e) {
-      if (!mounted || _currentIndex != targetIdx) return;
-      setState(() {
-        _liked = prevLiked;
-        _coins = prevCoins;
-        _favored = prevFavored;
-        _likeDelta = prevLikeDelta;
-      });
-      _toast(FormatUtils.friendlyError(e, '一键三连失败，请稍后重试'));
+      if (!mounted) return;
+      if (_isSameCurrentVideo(targetIdx, item.bvid)) {
+        setState(() {
+          _liked = prevLiked;
+          _coins = prevCoins;
+          _favored = prevFavored;
+          _likeDelta = prevLikeDelta;
+        });
+      }
+      _toast(
+        FormatUtils.friendlyError(e, '一键三连失败，请稍后重试'),
+        isError: true,
+      );
     } finally {
-      _tripleCtrl.busy = false;
+      if (!_disposed) {
+        _tripleCtrl.busy = false;
+      }
     }
   }
 
   Future<void> _toggleFollow() async {
     if (_feed.isEmpty) return;
+    final targetIdx = _currentIndex;
+    final item = _feed[targetIdx];
     if (!await _ensureLogin()) return;
-    final item = _feed[_currentIndex];
+    if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
     final next = !_following;
     try {
       await VideoApi.modifyFollow(fid: item.ownerMid, follow: next);
-      if (mounted) {
-        setState(() => _following = next);
-        _toast(next ? '已关注 ${item.ownerName}' : '已取消关注');
-      }
+      if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
+      setState(() => _following = next);
+      _toast(next ? '已关注 ${item.ownerName}' : '已取消关注');
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '关注操作失败'));
+      if (mounted) {
+        _toast(FormatUtils.friendlyError(e, '关注操作失败'), isError: true);
+      }
     }
   }
 
   Future<void> _quickCoin() async {
     if (_feed.isEmpty) return;
+    final targetIdx = _currentIndex;
+    final item = _feed[targetIdx];
     if (!await _ensureLogin()) return;
+    if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
     if (_coins >= 2) {
       _toast('该视频已投满 2 枚硬币');
       return;
     }
-    final item = _feed[_currentIndex];
     try {
       await VideoApi.addCoin(bvid: item.bvid, multiply: 1, alsoLike: true);
-      if (mounted) {
-        setState(() {
-          _coins += 1;
-          if (!_liked) {
-            _liked = true;
-            _likeDelta += 1;
-          }
-        });
-        _toast('已投币 1 枚并点赞！');
-      }
+      if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
+      setState(() {
+        _coins += 1;
+        if (!_liked) {
+          _liked = true;
+          _likeDelta += 1;
+        }
+      });
+      _toast('已投币 1 枚并点赞！');
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '投币失败，请稍后重试'));
+      if (mounted) {
+        _toast(FormatUtils.friendlyError(e, '投币失败，请稍后重试'), isError: true);
+      }
     }
   }
 
   Future<void> _quickFavorite() async {
     if (_feed.isEmpty) return;
+    final targetIdx = _currentIndex;
+    final item = _feed[targetIdx];
     if (!await _ensureLogin()) return;
+    if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
     final me = AppState.instance.currentUser;
     if (me == null) return;
-    final item = _feed[_currentIndex];
     final aid = _resolvedAid > 0 ? _resolvedAid : item.aid;
     try {
       final folders = await VideoApi.fetchFavFoldersForVideo(
         mid: me.mid,
         aid: aid,
       );
+      if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
       if (folders.isEmpty) return;
       final next = !_favored;
       await VideoApi.dealFavorite(
@@ -767,12 +958,13 @@ class _ShortVideoPageState extends State<ShortVideoPage>
         addFolderIds: next ? [folders.first.id] : const [],
         delFolderIds: next ? const [] : [folders.first.id],
       );
-      if (mounted) {
-        setState(() => _favored = next);
-        _toast(next ? '已收藏到默认收藏夹' : '已取消收藏');
-      }
+      if (!_isSameCurrentVideo(targetIdx, item.bvid)) return;
+      setState(() => _favored = next);
+      _toast(next ? '已收藏到默认收藏夹' : '已取消收藏');
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '收藏操作失败，请稍后重试'));
+      if (mounted) {
+        _toast(FormatUtils.friendlyError(e, '收藏操作失败，请稍后重试'), isError: true);
+      }
     }
   }
 
@@ -794,11 +986,17 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       return KeyEventResult.ignored;
     }
 
-    if (event is KeyDownEvent) {
-      if (event.logicalKey == LogicalKeyboardKey.escape && _showComments) {
+    // Isolate comment drawer: only Escape closes it; block story keys behind the drawer!
+    if (_showComments) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape) {
         _closeComments();
         return KeyEventResult.handled;
       }
+      return KeyEventResult.ignored;
+    }
+
+    if (event is KeyDownEvent) {
       if (event.logicalKey == LogicalKeyboardKey.keyQ) {
         if (!_tripleCtrl.isHolding) {
           _tripleCtrl.startHold(fromKeyboard: true);
@@ -828,11 +1026,9 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     return KeyEventResult.ignored;
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
+    BiliToast.show(context, msg, isError: isError);
   }
 
   @override
@@ -874,6 +1070,11 @@ class _ShortVideoPageState extends State<ShortVideoPage>
 
     return Focus(
       focusNode: _focusNode,
+      onFocusChange: (hasFocus) {
+        if (!hasFocus) {
+          _resetHoldInteractions();
+        }
+      },
       onKeyEvent: _handleKey,
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -884,46 +1085,45 @@ class _ShortVideoPageState extends State<ShortVideoPage>
             fit: StackFit.expand,
             children: [
               // Main Cinema Story Stage
-              Listener(
-                onPointerSignal: (sig) {
-                  if (sig is PointerScrollEvent) _onWheelScroll(sig);
-                },
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Ambient blurred backdrop isolated in RepaintBoundary with micro thumb (10x less VRAM!)
-                    RepaintBoundary(
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-                        child: ColorFiltered(
-                          colorFilter: ColorFilter.mode(
-                            Colors.black.withValues(alpha: 0.68),
-                            BlendMode.darken,
-                          ),
-                          child: BiliImage(
-                            url: current.cover,
-                            fit: BoxFit.cover,
-                            thumbType: BiliThumbType.micro,
-                          ),
+              Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Ambient blurred backdrop isolated in RepaintBoundary with micro thumb (10x less VRAM!)
+                  RepaintBoundary(
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                      child: ColorFiltered(
+                        colorFilter: ColorFilter.mode(
+                          Colors.black.withValues(alpha: 0.68),
+                          BlendMode.darken,
+                        ),
+                        child: BiliImage(
+                          url: current.cover,
+                          fit: BoxFit.cover,
+                          thumbType: BiliThumbType.micro,
                         ),
                       ),
                     ),
+                  ),
 
-                    // Vertical Story PageView
-                    PageView.builder(
+                  // Vertical Story PageView (decisive spring snap; wheel owned exclusively by slide listener)
+                  ScrollConfiguration(
+                    behavior: const _BiliStoryScrollBehavior(),
+                    child: PageView.builder(
                       controller: _pageController,
                       scrollDirection: Axis.vertical,
+                      physics: const _BiliStoryScrollPhysics(),
                       itemCount: _feed.length,
                       onPageChanged: (idx) {
                         if (_suppressPageChange) return;
-                        _singleTapTimer?.cancel();
-                        _comboResetTimer?.cancel();
-                        _inDoubleTapCombo = false;
+                        _resetHoldInteractions(notify: false);
                         _firstFrameFallbackTimer?.cancel();
                         _openedPlaySeq = 0;
                         _firstFrameReady.value = false;
                         setState(() {
                           _currentIndex = idx;
+                          _holdFastForward = false;
+                          _scrubbing = false;
                           _likeBursts.clear();
                         });
                         _playCurrentVideo();
@@ -937,25 +1137,29 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                         return _buildStorySlide(item, isActive);
                       },
                     ),
+                  ),
 
-                    // Concurrent Bilibili Pink Thumbs-Up Multi-Tap Bursts (<= 6)
-                    for (final burst in _likeBursts)
-                      _BiliLikeBurst(
-                        key: ValueKey('like-burst-${burst.id}'),
-                        entry: burst,
-                        onFinished: () {
-                          if (!mounted) return;
-                          setState(() {
-                            _likeBursts.removeWhere((e) => e.id == burst.id);
-                          });
-                        },
-                      ),
+                  // Concurrent Bilibili Pink Thumbs-Up Multi-Tap Bursts (<= 6)
+                  for (final burst in _likeBursts)
+                    _BiliLikeBurst(
+                      key: ValueKey('like-burst-${burst.id}'),
+                      entry: burst,
+                      onFinished: () {
+                        if (!mounted) return;
+                        setState(() {
+                          _likeBursts.removeWhere((e) => e.id == burst.id);
+                        });
+                      },
+                    ),
 
-                    // Right-side Floating 1:1 Bilibili Action Rail (overflow-safe on short windows)
-                    Positioned(
-                      right: 16,
-                      top: 16,
-                      bottom: 20,
+                  // Right-side Floating 1:1 Bilibili Action Rail (overflow-safe & wheel-isolated)
+                  Positioned(
+                    right: 16,
+                    top: 16,
+                    bottom: 20,
+                    child: MouseRegion(
+                      onEnter: (_) => _pointerOverRail = true,
+                      onExit: (_) => _pointerOverRail = false,
                       child: Align(
                         alignment: Alignment.bottomCenter,
                         child: ConstrainedBox(
@@ -970,33 +1174,33 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                         ),
                       ),
                     ),
+                  ),
 
-                    // Top Hint Pill
-                    Positioned(
-                      top: 14,
-                      left: 18,
-                      child: IgnorePointer(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black45,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Text(
-                            '短视频 Story · 滚轮或 ↑/↓ 切换 · 双击点赞 · 长按 Q 三连',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 11.5,
-                            ),
+                  // Top Hint Pill
+                  Positioned(
+                    top: 14,
+                    left: 18,
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black45,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: const Text(
+                          '短视频 Story · 滚轮或 ↑/↓ 切换 · 双击点赞 · 长按 Q 三连',
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11.5,
                           ),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
 
               // Subtle click-away scrim when comment drawer is open
@@ -1005,8 +1209,15 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                   right: drawerWidth,
                   child: IgnorePointer(
                     ignoring: !_showComments,
-                    child: FadeTransition(
-                      opacity: _drawerScrimCurved,
+                    child: AnimatedBuilder(
+                      animation: _drawerCtrl,
+                      builder: (context, child) {
+                        final opacity = (_drawerUsesDirectValue
+                                ? _drawerCtrl.value
+                                : _drawerScrimCurved.value)
+                            .clamp(0.0, 1.0);
+                        return Opacity(opacity: opacity, child: child);
+                      },
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: _closeComments,
@@ -1018,7 +1229,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                   ),
                 ),
 
-              // GPU-Composited Slide-In Comment Drawer (zero layout reflow & zero listener leak!)
+              // GPU-Composited Slide-In Comment Drawer with 1:1 Interactive Drag-to-Close
               if (_drawerMounted)
                 Positioned(
                   top: 0,
@@ -1026,8 +1237,18 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                   right: 0,
                   width: drawerWidth,
                   child: RepaintBoundary(
-                    child: SlideTransition(
-                      position: _drawerSlideOffset,
+                    child: AnimatedBuilder(
+                      animation: _drawerCtrl,
+                      builder: (context, child) {
+                        final t = (_drawerUsesDirectValue
+                                ? _drawerCtrl.value
+                                : _drawerSlideCurved.value)
+                            .clamp(0.0, 1.0);
+                        return FractionalTranslation(
+                          translation: Offset(1.0 - t, 0.0),
+                          child: child,
+                        );
+                      },
                       child: Material(
                         elevation: 16,
                         color: theme.colorScheme.surface,
@@ -1037,22 +1258,78 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                               left: BorderSide(color: theme.dividerColor),
                             ),
                           ),
-                          child: BiliCommentSection(
-                            key: ValueKey('short-comments-$currentAid'),
-                            oid: currentAid,
-                            ownerMid: current.ownerMid,
-                            ownerName: current.ownerName,
-                            ownerFace: current.ownerFace,
-                            compact: true,
-                            headerTitle: '评论',
-                            onRequireLogin: _ensureLogin,
-                            onClose: _closeComments,
-                            onSeekTimestamp: (target) {
-                              _player.seek(target);
-                              _toast(
-                                '已跳转至 ${FormatUtils.formatDurationObj(target)}',
-                              );
-                            },
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              BiliCommentSection(
+                                key: ValueKey('short-comments-$currentAid'),
+                                oid: currentAid,
+                                ownerMid: current.ownerMid,
+                                ownerName: current.ownerName,
+                                ownerFace: current.ownerFace,
+                                compact: true,
+                                headerTitle: '评论',
+                                onRequireLogin: _ensureLogin,
+                                onClose: _closeComments,
+                                onSeekTimestamp: (target) {
+                                  _player.seek(target);
+                                  _toast(
+                                    '已跳转至 ${FormatUtils.formatDurationObj(target)}',
+                                  );
+                                },
+                              ),
+                              // Top header horizontal drag-to-close zone
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 44,
+                                height: 46,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onHorizontalDragStart: (d) =>
+                                      _onDrawerDragStart(d, drawerWidth),
+                                  onHorizontalDragUpdate: (d) =>
+                                      _onDrawerDragUpdate(d, drawerWidth),
+                                  onHorizontalDragEnd: (d) =>
+                                      _onDrawerDragEnd(d, drawerWidth),
+                                  onHorizontalDragCancel: () =>
+                                      _onDrawerDragCancel(drawerWidth),
+                                ),
+                              ),
+                              // Left-edge drag handle strip (1:1 Apple fluid close gesture)
+                              Positioned(
+                                top: 0,
+                                bottom: 0,
+                                left: 0,
+                                width: 18,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.resizeLeftRight,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onHorizontalDragStart: (d) =>
+                                        _onDrawerDragStart(d, drawerWidth),
+                                    onHorizontalDragUpdate: (d) =>
+                                        _onDrawerDragUpdate(d, drawerWidth),
+                                    onHorizontalDragEnd: (d) =>
+                                        _onDrawerDragEnd(d, drawerWidth),
+                                    onHorizontalDragCancel: () =>
+                                        _onDrawerDragCancel(drawerWidth),
+                                    child: Center(
+                                      child: Container(
+                                        width: 4,
+                                        height: 36,
+                                        decoration: BoxDecoration(
+                                          color: theme.colorScheme.onSurface
+                                              .withValues(alpha: 0.16),
+                                          borderRadius:
+                                              BorderRadius.circular(2),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -1068,83 +1345,101 @@ class _ShortVideoPageState extends State<ShortVideoPage>
 
   Widget _buildStorySlide(VideoItem item, bool isActive) {
     final safeOwner = FormatUtils.safeText(item.ownerName, '未知 UP 主');
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        if (isActive)
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: _handleStageTapUp,
-            onLongPressStart: (_) {
-              _singleTapTimer?.cancel();
-              _comboResetTimer?.cancel();
-              _inDoubleTapCombo = false;
-              _focusNode.requestFocus();
-              setState(() => _holdFastForward = true);
-              _player.setRate(2.0);
-            },
-            onLongPressEnd: (_) {
-              setState(() => _holdFastForward = false);
-              _player.setRate(1.0);
-            },
-            onLongPressCancel: () {
-              setState(() => _holdFastForward = false);
-              _player.setRate(1.0);
-            },
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // Current video cover stays smoothly rendered underneath until first video frame arrives (zero black flash!)
-                ValueListenableBuilder<bool>(
-                  valueListenable: _firstFrameReady,
-                  builder: (context, ready, child) {
-                    return AnimatedOpacity(
-                      opacity: ready ? 0.0 : 1.0,
-                      duration: BiliMotion.resolveDuration(
-                        context,
-                        const Duration(milliseconds: 180),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerSignal: (sig) {
+        if (sig is PointerScrollEvent) {
+          // Claim PointerScrollEvent in the pointer signal resolver before PageView's
+          // Scrollable sees it so mouse wheel never fights our story smoother.
+          GestureBinding.instance.pointerSignalResolver.register(sig, (event) {
+            if (event is PointerScrollEvent) {
+              _onWheelScroll(event);
+            }
+          });
+        }
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (isActive)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: _handleStageTapUp,
+              onLongPressStart: (_) {
+                if (_showComments) return;
+                _singleTapTimer?.cancel();
+                _comboResetTimer?.cancel();
+                _inDoubleTapCombo = false;
+                _focusNode.requestFocus();
+                setState(() => _holdFastForward = true);
+                _player.setRate(2.0);
+              },
+              onLongPressEnd: (_) {
+                setState(() => _holdFastForward = false);
+                _player.setRate(1.0);
+              },
+              onLongPressCancel: () {
+                setState(() => _holdFastForward = false);
+                _player.setRate(1.0);
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Current video cover stays smoothly rendered underneath until first video frame arrives (zero black flash!)
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _firstFrameReady,
+                    builder: (context, ready, child) {
+                      return AnimatedOpacity(
+                        opacity: ready ? 0.0 : 1.0,
+                        duration: BiliMotion.resolveDuration(
+                          context,
+                          const Duration(milliseconds: 180),
+                        ),
+                        curve: BiliMotion.easeOutExpo,
+                        child: child,
+                      );
+                    },
+                    child: Center(
+                      child: BiliImage(
+                        url: item.cover,
+                        fit: BoxFit.contain,
+                        thumbType: BiliThumbType.cover,
                       ),
-                      curve: BiliMotion.easeOut,
-                      child: child,
-                    );
-                  },
-                  child: Center(
-                    child: BiliImage(
-                      url: item.cover,
-                      fit: BoxFit.contain,
-                      thumbType: BiliThumbType.cover,
                     ),
                   ),
-                ),
-                ValueListenableBuilder<bool>(
-                  valueListenable: _firstFrameReady,
-                  builder: (context, ready, child) {
-                    return AnimatedOpacity(
-                      opacity: ready ? 1.0 : 0.0,
-                      duration: BiliMotion.resolveDuration(
-                        context,
-                        const Duration(milliseconds: 160),
-                      ),
-                      curve: BiliMotion.easeOut,
-                      child: child,
-                    );
-                  },
-                  child: Video(
-                    controller: _videoController,
-                    controls: NoVideoControls,
-                    fit: BoxFit.contain,
-                    fill: Colors.transparent,
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _firstFrameReady,
+                    builder: (context, ready, child) {
+                      return AnimatedOpacity(
+                        opacity: ready ? 1.0 : 0.0,
+                        duration: BiliMotion.resolveDuration(
+                          context,
+                          const Duration(milliseconds: 160),
+                        ),
+                        curve: BiliMotion.easeOutExpo,
+                        child: child,
+                      );
+                    },
+                    child: Video(
+                      controller: _videoController,
+                      controls: NoVideoControls,
+                      fit: BoxFit.contain,
+                      fill: Colors.transparent,
+                    ),
                   ),
-                ),
-                ValueListenableBuilder<DanmakuSettings>(
-                  valueListenable: AppState.instance.danmakuNotifier,
-                  builder: (context, dmSettings, _) => DanmakuOverlay(
-                    danmakus: _danmakus,
-                    positionNotifier: _position,
-                    playingNotifier: _playing,
-                    settings: dmSettings,
+                  ValueListenableBuilder<DanmakuSettings>(
+                    valueListenable: AppState.instance.danmakuNotifier,
+                    builder: (context, dmSettings, _) => DanmakuOverlay(
+                      mediaKey: 'short-${item.bvid}-${item.cid}',
+                      danmakus: _danmakus,
+                      positionNotifier: _position,
+                      playingNotifier: _playing,
+                      settings: dmSettings,
+                      playbackSpeed: _holdFastForward ? 2.0 : 1.0,
+                      visible: _effectivelyActive,
+                      interactive: false,
+                    ),
                   ),
-                ),
                 // Animated paused Bilibili small-TV watermark indicator (160ms easeOut opacity + 0.90 -> 1.0 scale)
                 ValueListenableBuilder<bool>(
                   valueListenable: _playing,
@@ -1269,28 +1564,21 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                 Row(
                   children: [
                     Flexible(
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => AppNavigator.openSpace(
-                            context,
-                            item.ownerMid,
-                            uname: safeOwner,
-                          ),
-                          child: Text(
-                            safeOwner,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              shadows: [
-                                Shadow(color: Colors.black54, blurRadius: 4),
-                              ],
-                            ),
-                          ),
+                      child: BiliHoverLink(
+                        text: safeOwner,
+                        hoverColor: BiliTheme.biliBlueDark,
+                        onTap: () => AppNavigator.openSpace(
+                          context,
+                          item.ownerMid,
+                          uname: safeOwner,
+                        ),
+                        style: BiliTheme.textStyle(
+                          color: Colors.white,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          shadows: const [
+                            Shadow(color: Colors.black54, blurRadius: 4),
+                          ],
                         ),
                       ),
                     ),
@@ -1335,6 +1623,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
           ),
         ),
       ],
+      ),
     );
   }
 
@@ -1392,8 +1681,8 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                       context,
                       const Duration(milliseconds: 160),
                     ),
-                    switchInCurve: BiliMotion.easeOut,
-                    switchOutCurve: BiliMotion.easeOut,
+                    switchInCurve: BiliMotion.easeOutExpo,
+                    switchOutCurve: BiliMotion.easeOutExit,
                     transitionBuilder: (child, anim) {
                       if (BiliMotion.reduceMotion(context)) {
                         return FadeTransition(opacity: anim, child: child);
@@ -1401,7 +1690,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                       return FadeTransition(
                         opacity: anim,
                         child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.72, end: 1.0)
+                          scale: Tween<double>(begin: 0.88, end: 1.0)
                               .animate(anim),
                           child: child,
                         ),
@@ -1550,17 +1839,19 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       valueListenable: _duration,
       builder: (context, dur, _) {
         final maxMs = dur.inMilliseconds.toDouble();
+        final safeMax = maxMs > 0 ? maxMs : 1.0;
         return ValueListenableBuilder<Duration>(
           valueListenable: _position,
           builder: (context, pos, _) {
-            final val = pos.inMilliseconds.toDouble().clamp(
-              0.0,
-              maxMs > 0 ? maxMs : 1.0,
-            );
+            final val = (_scrubbing
+                    ? _scrubValueMs
+                    : pos.inMilliseconds.toDouble())
+                .clamp(0.0, safeMax);
+            final displayPos = Duration(milliseconds: val.round());
             return Row(
               children: [
                 Text(
-                  FormatUtils.formatDurationObj(pos),
+                  FormatUtils.formatDurationObj(displayPos),
                   style: const TextStyle(
                     color: Colors.white70,
                     fontSize: 11.5,
@@ -1583,10 +1874,24 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                     ),
                     child: Slider(
                       min: 0,
-                      max: maxMs > 0 ? maxMs : 1.0,
+                      max: safeMax,
                       value: val,
-                      onChanged: (v) =>
-                          _player.seek(Duration(milliseconds: v.round())),
+                      onChangeStart: (v) {
+                        setState(() {
+                          _scrubbing = true;
+                          _scrubValueMs = v;
+                        });
+                      },
+                      onChanged: (v) {
+                        setState(() => _scrubValueMs = v);
+                      },
+                      onChangeEnd: (v) {
+                        setState(() {
+                          _scrubbing = false;
+                          _scrubValueMs = v;
+                        });
+                        _player.seek(Duration(milliseconds: v.round()));
+                      },
                     ),
                   ),
                 ),
@@ -1928,4 +2233,42 @@ class _StoryNavChevronPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _StoryNavChevronPainter oldDelegate) =>
       oldDelegate.up != up || oldDelegate.color != color;
+}
+
+/// Decisive Apple-like critically-tuned vertical story snap physics.
+class _BiliStoryScrollPhysics extends PageScrollPhysics {
+  const _BiliStoryScrollPhysics({super.parent});
+
+  @override
+  _BiliStoryScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return _BiliStoryScrollPhysics(parent: buildParent(ancestor));
+  }
+
+  @override
+  SpringDescription get spring => SpringDescription.withDampingRatio(
+        mass: 1.0,
+        stiffness: 320.0,
+        ratio: 0.96,
+      );
+}
+
+/// Preserves touch/mouse/trackpad drag on the vertical Story PageView while hiding scrollbars.
+class _BiliStoryScrollBehavior extends MaterialScrollBehavior {
+  const _BiliStoryScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.trackpad,
+      };
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) =>
+      child;
 }

@@ -243,19 +243,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   final TextEditingController _danmakuInput = TextEditingController();
   final ScrollController _postRollScrollCtrl = ScrollController();
 
-  // Anchors for every control-bar popover + DanmakuOverlay hit-testing
+  // Anchor for hover volume popover + DanmakuOverlay hit-testing
   final GlobalKey _playerStackKey = GlobalKey();
   final GlobalKey<DanmakuOverlayState> _danmakuOverlayKey = GlobalKey();
   final LayerLink _volumeLayerLink = LayerLink();
-  final LayerLink _episodesLink = LayerLink();
-  final LayerLink _chaptersLink = LayerLink();
-  final LayerLink _subtitleLink = LayerLink();
-  final LayerLink _dmStyleLink = LayerLink();
-  final LayerLink _dmSettingsLink = LayerLink();
-  final LayerLink _qualityLink = LayerLink();
-  final LayerLink _speedLink = LayerLink();
-  final LayerLink _settingsLink = LayerLink();
-  final LayerLink _liveLineLink = LayerLink();
   final GlobalKey _episodesBtnKey = GlobalKey();
   final GlobalKey _chaptersBtnKey = GlobalKey();
   final GlobalKey _subtitleBtnKey = GlobalKey();
@@ -275,15 +266,25 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   final ValueNotifier<bool> _buffering = ValueNotifier(false);
   final ValueNotifier<bool> _showBufferingIndicator = ValueNotifier(false);
 
-  // Center play/pause ripple & post-roll countdown animation controllers
+  // Cached merged listenables (never created inline inside build())
+  late final Listenable _bufferPosListenable;
+  late final Listenable _miniProgressListenable;
+  late final Listenable _playerSettingsListenable;
+
+  // Center play/pause ripple, controls chrome sync, HUD & post-roll controllers
   late final AnimationController _rippleCtrl;
   late final AnimationController _postRollCountdownCtrl;
+  late final AnimationController _controlsAnimCtrl;
+  late final CurvedAnimation _controlsCurve;
+  late final AnimationController _hudCtrl;
+  late final CurvedAnimation _hudCurve;
   bool _rippleShowsPlay = true;
 
   double _volume = 85;
   double _lastNonZeroVolume = 85;
   double _speed = 1.0;
   bool _showRemainingTime = false;
+  double _lastPlayerWidth = 800.0;
   double _lastPlayerHeight = 450.0;
 
   // Embedded danmaku bar state (synced with optional parent contract)
@@ -323,27 +324,33 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   String _mpvEstimatedFps = '--';
   String _mpvFrameDrops = '0';
   String _mpvAvSync = '--';
+  bool _pollingStats = false;
 
   // Ending / Post-Roll Overlay (`播完后界面`)
   bool _showPostRoll = false;
   int _autoNextCountdown = 0;
   Timer? _autoNextTimer;
+  double _lastTripleHudProgress = 0.0;
 
   // Native WindowManager listener for OS fullscreen resync & blur cleanup
   Window? _listenedWindow;
   ListenerId? _windowListenerId;
 
-  // RouteAware lifecycle
-  ModalRoute<void>? _subscribedRoute;
+  // RouteAware lifecycle (PageRoute only; guards against background audio bleed)
+  PageRoute<dynamic>? _subscribedRoute;
+  bool _isRouteCovered = false;
   bool _wasPlayingBeforeCover = false;
 
-  // Subtitles state (primary + bilingual secondary + persisted styling)
+  // Subtitles state (primary + bilingual secondary + race guards + bounded cache)
+  static const int _maxSubtitleCacheEntries = 12;
   SubtitleTrackInfo? _activeSubtitleTrack;
   SubtitleTrackInfo? _secondarySubtitleTrack;
   List<SubtitleCue> _subtitleCues = const [];
   List<SubtitleCue> _secondarySubtitleCues = const [];
   bool _loadingSubtitle = false;
   bool _loadingSecondarySubtitle = false;
+  int _primarySubSeq = 0;
+  int _secondarySubSeq = 0;
   final Map<String, List<SubtitleCue>> _subtitleCache = {};
   double _subFontSize = 18.0;
   double _subBgOpacity = 0.62;
@@ -353,6 +360,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   bool _resumeDismissed = false;
   Timer? _resumeHideTimer;
   String? _screenshotSavedPath;
+  String? _lastScreenshotPath;
   Timer? _screenshotToastTimer;
 
   // Controls visibility, buffering debounce & HUD (with cached message for smooth fade-out)
@@ -360,6 +368,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   bool _scrubbing = false;
   String? _hudMessage;
   String _lastHudMessage = '';
+  bool _hudInstantEnter = false;
   Timer? _hideControlsTimer;
   Timer? _hudTimer;
   Timer? _bufferingDebounceTimer;
@@ -372,11 +381,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   int _openSeq = 0;
   int _videoMirrorIndex = 0;
   int _audioMirrorIndex = 0;
+  bool _failoverInProgress = false;
   String? _internalError;
 
   final List<StreamSubscription> _subs = [];
 
   Duration get currentPosition => _position.value;
+  bool get isPlaying => _playing.value;
 
   bool get _canSendDanmaku =>
       widget.onSendDanmakuEx != null || widget.onSendDanmaku != null;
@@ -392,7 +403,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _revealControls();
   }
 
-  bool _controlsFocused = false;
+  bool _topControlsFocused = false;
+  bool _bottomControlsFocused = false;
+  bool get _controlsFocused => _topControlsFocused || _bottomControlsFocused;
 
   bool get _hasPinnedControls =>
       _scrubbing ||
@@ -408,7 +421,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     super.initState();
     _volume = AppState.instance.playerVolume;
     _lastNonZeroVolume = _volume > 0 ? _volume : 85.0;
-    _speed = AppState.instance.playerSpeed;
+    _speed = widget.isLive ? 1.0 : AppState.instance.playerSpeed;
     _subFontSize = AppState.instance.subtitleFontSize;
     _subBgOpacity = AppState.instance.subtitleBgOpacity;
     _subBottomMargin = AppState.instance.subtitleBottomMargin;
@@ -417,6 +430,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _dmSendFontSize = widget.danmakuSendFontSize ?? 25;
     _pendingSeekPosition = widget.initialPosition;
 
+    _bufferPosListenable = Listenable.merge([_buffered, _position]);
+    _miniProgressListenable = Listenable.merge([_position, _duration, _buffered]);
+    _playerSettingsListenable = Listenable.merge([
+      AppState.instance,
+      AppState.instance.danmakuNotifier,
+    ]);
+
     _rippleCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
@@ -424,6 +444,32 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _postRollCountdownCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 5),
+    );
+    _controlsAnimCtrl = AnimationController(
+      vsync: this,
+      value: 1.0,
+      duration: const Duration(milliseconds: 180),
+      reverseDuration: const Duration(milliseconds: 140),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed && !_showControls && mounted) {
+          setState(() {});
+        }
+      });
+    _controlsCurve = CurvedAnimation(
+      parent: _controlsAnimCtrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
+    _hudCtrl = AnimationController(
+      vsync: this,
+      value: 0.0,
+      duration: const Duration(milliseconds: 150),
+      reverseDuration: const Duration(milliseconds: 140),
+    );
+    _hudCurve = CurvedAnimation(
+      parent: _hudCtrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
     );
 
     _player = Player(
@@ -502,11 +548,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   void _onNativeWindowEvent(WindowEvent event) {
     if (!mounted) return;
     if (event is WindowExitedFullScreenEvent) {
+      if (_isRouteCovered) return;
       _enteredOsFullscreen = false;
       if (widget.isFullscreen) {
         widget.onToggleFullscreen?.call(false);
       }
     } else if (event is WindowEnteredFullScreenEvent) {
+      if (_isRouteCovered) return;
       _enteredOsFullscreen = true;
       if (!widget.isFullscreen) {
         widget.onToggleFullscreen?.call(true);
@@ -516,6 +564,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       if (_fastForwardActive) {
         _endHoldFastForward();
       }
+      widget.onTripleShortcutEnd?.call();
     }
   }
 
@@ -523,31 +572,33 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final route = ModalRoute.of(context);
-    if (route != _subscribedRoute) {
+    if (route is PageRoute<dynamic> && route != _subscribedRoute) {
       if (_subscribedRoute != null) {
         appRouteObserver.unsubscribe(this);
       }
-      if (route != null) {
-        appRouteObserver.subscribe(this, route);
-        _subscribedRoute = route;
-      }
+      appRouteObserver.subscribe(this, route);
+      _subscribedRoute = route;
     }
   }
 
   @override
   void didPushNext() {
+    _isRouteCovered = true;
     _wasPlayingBeforeCover = _playing.value;
     if (_playing.value) {
       _player.pause();
     }
+    _rightArrowDownAt = null;
     if (_fastForwardActive) {
       _endHoldFastForward();
     }
+    widget.onTripleShortcutEnd?.call();
     _dismissPostRoll();
   }
 
   @override
   void didPopNext() {
+    _isRouteCovered = false;
     if (_wasPlayingBeforeCover) {
       _wasPlayingBeforeCover = false;
       if (mounted) {
@@ -586,6 +637,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       _audioMirrorIndex = 0;
       _internalError = null;
       _resumeDismissed = false;
+      _primarySubSeq++;
+      _secondarySubSeq++;
+      _subtitleCache.clear();
       _activeSubtitleTrack = null;
       _secondarySubtitleTrack = null;
       _subtitleCues = const [];
@@ -666,6 +720,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   void dispose() {
     appRouteObserver.unsubscribe(this);
     _openSeq++;
+    _rightArrowDownAt = null;
+    widget.onTripleShortcutEnd?.call();
     _hideControlsTimer?.cancel();
     _hudTimer?.cancel();
     _bufferingDebounceTimer?.cancel();
@@ -700,6 +756,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     }
     _rippleCtrl.dispose();
     _postRollCountdownCtrl.dispose();
+    _controlsCurve.dispose();
+    _controlsAnimCtrl.dispose();
+    _hudCurve.dispose();
+    _hudCtrl.dispose();
     _position.dispose();
     _duration.dispose();
     _buffered.dispose();
@@ -775,6 +835,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       _activePopover = _PlayerPopover.none;
       _autoNextCountdown = shouldCountdown ? 5 : 0;
     });
+    _syncControlsAnim(true);
 
     if (shouldCountdown) {
       _postRollCountdownCtrl.forward(from: 0.0);
@@ -889,65 +950,107 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   Future<void> _onPlayerStreamError(String err) async {
-    if (!mounted || err.trim().isEmpty) return;
+    if (!mounted || err.trim().isEmpty || _failoverInProgress) return;
     final lower = err.toLowerCase();
-    final isAudioFailure = (lower.contains('audio') ||
-            lower.contains('m4a') ||
-            lower.contains('.m4s') ||
-            lower.contains('302')) &&
-        _audioMirrorIndex + 1 < _allAudioUrls.length;
+    final audioUrls = _allAudioUrls;
+    final activeAudioUrl = audioUrls.isNotEmpty
+        ? audioUrls[_audioMirrorIndex.clamp(0, audioUrls.length - 1)]
+            .toLowerCase()
+        : '';
+    final activeAudioPath = activeAudioUrl.isNotEmpty
+        ? (Uri.tryParse(activeAudioUrl)?.path.toLowerCase() ?? '')
+        : '';
 
-    if (isAudioFailure) {
-      _audioMirrorIndex++;
-      final nextAudio = _allAudioUrls[_audioMirrorIndex];
-      _showHud('音频线路异常，正在切换备用音轨 #${_audioMirrorIndex + 1}...');
-      final seq = _openSeq;
-      try {
-        await _player.setAudioTrack(AudioTrack.uri(nextAudio));
-        return;
-      } catch (_) {
-        if (!mounted || seq != _openSeq) return;
-        final vUrls = _allVideoUrls;
-        if (vUrls.isNotEmpty) {
-          final vIdx = _videoMirrorIndex.clamp(0, vUrls.length - 1);
-          await _openMirrorUrl(
-            vUrls[vIdx],
-            audioUrlOverride: nextAudio,
-            preservePosition: _position.value > const Duration(seconds: 2),
-            playAfterOpen: _playing.value,
-          );
-          return;
-        }
-      }
-    }
+    final matchesAudioStream = lower.contains('audio-files') ||
+        lower.contains('audio track') ||
+        lower.contains('m4a') ||
+        lower.contains('30216') ||
+        lower.contains('30232') ||
+        lower.contains('30280') ||
+        lower.contains('30250') ||
+        lower.contains('30251') ||
+        (activeAudioUrl.isNotEmpty && lower.contains(activeAudioUrl)) ||
+        (activeAudioPath.length > 12 && lower.contains(activeAudioPath));
 
-    if (lower.contains('loading failed') ||
+    final isAudioFailure =
+        matchesAudioStream && _audioMirrorIndex + 1 < audioUrls.length;
+
+    final isStreamFailure = lower.contains('loading failed') ||
         lower.contains('failed to open') ||
         lower.contains('http') ||
         lower.contains('403') ||
-        lower.contains('404')) {
-      final vUrls = _allVideoUrls;
-      if (_videoMirrorIndex + 1 < vUrls.length) {
-        _videoMirrorIndex++;
-        _showHud('线路异常，正在切换备用线路 #${_videoMirrorIndex + 1}...');
-        await _openMirrorUrl(
-          vUrls[_videoMirrorIndex],
-          preservePosition: _position.value > const Duration(seconds: 2),
-          playAfterOpen: true,
-        );
-      } else if (_audioMirrorIndex + 1 < _allAudioUrls.length &&
-          vUrls.isNotEmpty) {
+        lower.contains('404');
+
+    if (!isAudioFailure && !isStreamFailure) return;
+
+    final seq = _openSeq;
+    _failoverInProgress = true;
+    try {
+      if (isAudioFailure) {
         _audioMirrorIndex++;
-        _showHud('音轨线路异常，正在切换备用音轨 #${_audioMirrorIndex + 1}...');
-        await _openMirrorUrl(
-          vUrls[_videoMirrorIndex.clamp(0, vUrls.length - 1)],
-          audioUrlOverride: _allAudioUrls[_audioMirrorIndex],
-          preservePosition: _position.value > const Duration(seconds: 2),
-          playAfterOpen: true,
-        );
-      } else {
-        setState(() => _internalError = '视频流播放异常，请点击重试或切换画质');
+        final nextAudio = audioUrls[_audioMirrorIndex];
+        _showHud('音频线路异常，正在切换备用音轨 #${_audioMirrorIndex + 1}...');
+        try {
+          await _player.setAudioTrack(AudioTrack.uri(nextAudio));
+          return;
+        } catch (_) {
+          if (!mounted || seq != _openSeq) return;
+          final vUrls = _allVideoUrls;
+          if (vUrls.isNotEmpty) {
+            final vIdx = _videoMirrorIndex.clamp(0, vUrls.length - 1);
+            await _openMirrorUrl(
+              vUrls[vIdx],
+              audioUrlOverride: nextAudio,
+              preservePosition: _position.value > const Duration(seconds: 2),
+              playAfterOpen: _playing.value,
+            );
+            return;
+          }
+        }
       }
+
+      if (isStreamFailure) {
+        if (!mounted || seq != _openSeq) return;
+        final vUrls = _allVideoUrls;
+        if (_videoMirrorIndex + 1 < vUrls.length) {
+          _videoMirrorIndex++;
+          _showHud('线路异常，正在切换备用线路 #${_videoMirrorIndex + 1}...');
+          await _openMirrorUrl(
+            vUrls[_videoMirrorIndex],
+            preservePosition: _position.value > const Duration(seconds: 2),
+            playAfterOpen: true,
+          );
+        } else if (_audioMirrorIndex + 1 < audioUrls.length &&
+            vUrls.isNotEmpty) {
+          _audioMirrorIndex++;
+          _showHud('音轨线路异常，正在切换备用音轨 #${_audioMirrorIndex + 1}...');
+          await _openMirrorUrl(
+            vUrls[_videoMirrorIndex.clamp(0, vUrls.length - 1)],
+            audioUrlOverride: audioUrls[_audioMirrorIndex],
+            preservePosition: _position.value > const Duration(seconds: 2),
+            playAfterOpen: true,
+          );
+        } else {
+          if (mounted) {
+            setState(() => _internalError = '视频流播放异常，请点击重试或切换画质');
+          }
+        }
+      }
+    } finally {
+      _failoverInProgress = false;
+    }
+  }
+
+  Future<bool> _safeSetProperty(
+    NativePlayer native,
+    String key,
+    String value,
+  ) async {
+    try {
+      await native.setProperty(key, value);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -988,47 +1091,68 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       bool nativeAudioConfigured = false;
       if (_player.platform is NativePlayer) {
         final native = _player.platform as NativePlayer;
-        await native.setProperty('hwdec', 'auto-safe');
+        await _safeSetProperty(native, 'hwdec', 'auto-safe');
         if (!mounted || seq != _openSeq) return;
-        await native.setProperty('hr-seek', 'yes');
-        await native.setProperty('demuxer-max-bytes', '48MiB');
-        await native.setProperty('demuxer-max-back-bytes', '16MiB');
-        await native.setProperty('referrer', _effectiveReferer);
-        await native.setProperty('user-agent', BiliConstants.userAgent);
-        await native.setProperty('audio-files', audioUrl);
+        await _safeSetProperty(native, 'hr-seek', 'yes');
+        await _safeSetProperty(native, 'demuxer-max-bytes', '48MiB');
+        await _safeSetProperty(native, 'demuxer-max-back-bytes', '16MiB');
+        await _safeSetProperty(native, 'referrer', _effectiveReferer);
+        await _safeSetProperty(native, 'user-agent', BiliConstants.userAgent);
+        nativeAudioConfigured =
+            await _safeSetProperty(native, 'audio-files', audioUrl);
         await _applyAspectProperty(native);
         await _applyLoudnessNormProperty(native);
-        nativeAudioConfigured = true;
       }
       if (!mounted || seq != _openSeq) return;
 
+      final shouldPlayNow = playAfterOpen && !_isRouteCovered;
       await _player.open(
         Media(
           vUrl,
           httpHeaders: _effectiveMediaHeaders,
           start: resumePos > const Duration(seconds: 2) ? resumePos : null,
         ),
-        play: playAfterOpen,
+        play: shouldPlayNow,
       );
-      if (!mounted || seq != _openSeq) return;
+      if (!mounted || seq != _openSeq || _isRouteCovered) {
+        if (_isRouteCovered && playAfterOpen) {
+          _wasPlayingBeforeCover = true;
+        }
+        try {
+          await _player.pause();
+        } catch (_) {}
+        return;
+      }
 
       // Fallback external audio attachment if NativePlayer property wasn't used.
       if (!nativeAudioConfigured && audioUrls.isNotEmpty) {
         await _attachExternalAudioWithFallback(seq, audioUrls);
-        if (!mounted || seq != _openSeq) return;
+        if (!mounted || seq != _openSeq || _isRouteCovered) {
+          if (_isRouteCovered) {
+            try {
+              await _player.pause();
+            } catch (_) {}
+          }
+          return;
+        }
       }
 
       _loadedMediaKey = widget.mediaKey;
       _pendingSeekPosition = Duration.zero;
 
-      await _player.setRate(_fastForwardActive ? _fastForwardRate : _speed);
+      await _player.setRate(
+        widget.isLive ? 1.0 : (_fastForwardActive ? _fastForwardRate : _speed),
+      );
       if (!mounted || seq != _openSeq) return;
       await _player.setVolume(_volume);
       if (!mounted || seq != _openSeq) return;
       await _player.setPlaylistMode(
-        _singleLoop ? PlaylistMode.single : PlaylistMode.none,
+        (!widget.isLive && _singleLoop)
+            ? PlaylistMode.single
+            : PlaylistMode.none,
       );
     } catch (e) {
+      _loadedStreamKey = null;
       if (!mounted || seq != _openSeq) return;
       setState(
         () => _internalError = FormatUtils.friendlyError(e, '播放器打开流失败，请重试'),
@@ -1074,9 +1198,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
   Future<void> _toggleLoudnessNorm(bool enabled) async {
     await AppState.instance.setLoudnessNorm(enabled);
+    if (!mounted) return;
     if (_player.platform is NativePlayer) {
       await _applyLoudnessNormProperty(_player.platform as NativePlayer);
     }
+    if (!mounted) return;
     _showHud(enabled ? '音量均衡已开启' : '音量均衡已关闭');
   }
 
@@ -1085,6 +1211,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     if (_player.platform is NativePlayer) {
       await _applyAspectProperty(_player.platform as NativePlayer);
     }
+    if (!mounted) return;
     final label = switch (mode) {
       _AspectMode.auto => '自适应',
       _AspectMode.r16x9 => '16:9',
@@ -1100,11 +1227,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   Future<void> _toggleSingleLoop() async {
+    if (widget.isLive) return;
     final next = !_singleLoop;
     setState(() => _singleLoop = next);
     await _player.setPlaylistMode(
       next ? PlaylistMode.single : PlaylistMode.none,
     );
+    if (!mounted) return;
     _showHud(next ? '洗脑循环已开启' : '洗脑循环已关闭');
   }
 
@@ -1137,44 +1266,52 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   Future<void> _pollMpvStats() async {
-    if (_player.platform is NativePlayer) {
-      final native = _player.platform as NativePlayer;
-      String readOrFallback(String val, String fb) {
-        final t = val.trim();
-        return t.isEmpty || t.toLowerCase() == 'no' ? fb : t;
-      }
+    if (_pollingStats) return;
+    _pollingStats = true;
+    try {
+      if (_player.platform is NativePlayer) {
+        final native = _player.platform as NativePlayer;
+        String readOrFallback(String val, String fb) {
+          final t = val.trim();
+          return t.isEmpty || t.toLowerCase() == 'no' ? fb : t;
+        }
 
-      try {
-        final results = await Future.wait([
-          native.getProperty('hwdec-current').catchError((_) => ''),
-          native.getProperty('estimated-vf-fps').catchError((_) => ''),
-          native.getProperty('frame-drop-count').catchError((_) => ''),
-          native.getProperty('avsync').catchError((_) => ''),
-        ]);
-        if (!mounted || !_showStatsOverlay) return;
-        final fpsNum = double.tryParse(results[1].trim());
-        final avNum = double.tryParse(results[3].trim());
-        setState(() {
-          _mpvHwdecCurrent = readOrFallback(results[0], '软解 (SW)');
-          _mpvEstimatedFps = fpsNum != null && fpsNum > 0
-              ? '${fpsNum.toStringAsFixed(1)} fps'
-              : (widget.activeVideoFps ?? '--');
-          _mpvFrameDrops = results[2].trim().isNotEmpty ? results[2].trim() : '0';
-          _mpvAvSync = avNum != null
-              ? '${(avNum * 1000).toStringAsFixed(1)} ms'
-              : '--';
-        });
-        return;
-      } catch (_) {}
-    }
-    if (mounted && _showStatsOverlay) {
-      setState(() {});
+        try {
+          final results = await Future.wait([
+            native.getProperty('hwdec-current').catchError((_) => ''),
+            native.getProperty('estimated-vf-fps').catchError((_) => ''),
+            native.getProperty('frame-drop-count').catchError((_) => ''),
+            native.getProperty('avsync').catchError((_) => ''),
+          ]);
+          if (!mounted || !_showStatsOverlay) return;
+          final fpsNum = double.tryParse(results[1].trim());
+          final avNum = double.tryParse(results[3].trim());
+          setState(() {
+            _mpvHwdecCurrent = readOrFallback(results[0], '软解 (SW)');
+            _mpvEstimatedFps = fpsNum != null && fpsNum > 0
+                ? '${fpsNum.toStringAsFixed(1)} fps'
+                : (widget.activeVideoFps ?? '--');
+            _mpvFrameDrops =
+                results[2].trim().isNotEmpty ? results[2].trim() : '0';
+            _mpvAvSync = avNum != null
+                ? '${(avNum * 1000).toStringAsFixed(1)} ms'
+                : '--';
+          });
+          return;
+        } catch (_) {}
+      }
+      if (mounted && _showStatsOverlay) {
+        setState(() {});
+      }
+    } finally {
+      _pollingStats = false;
     }
   }
 
   Future<void> _captureScreenshot() async {
     try {
       final bytes = await _player.screenshot(format: 'image/png');
+      if (!mounted) return;
       if (bytes == null || bytes.isEmpty) {
         _showHud('截图失败：尚未解码出画面帧');
         return;
@@ -1201,16 +1338,19 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
           File('${targetDir.path}${Platform.pathSeparator}bili_$stamp.png');
       await file.writeAsBytes(bytes, flush: true);
       await Clipboard.setData(ClipboardData(text: file.path));
+      if (!mounted) return;
 
       _screenshotToastTimer?.cancel();
-      if (mounted) {
-        setState(() => _screenshotSavedPath = file.path);
-      }
+      setState(() {
+        _screenshotSavedPath = file.path;
+        _lastScreenshotPath = file.path;
+      });
       _screenshotToastTimer = Timer(const Duration(milliseconds: 4500), () {
         if (mounted) setState(() => _screenshotSavedPath = null);
       });
       _showHud('截图已保存并复制路径');
     } catch (e) {
+      if (!mounted) return;
       _showHud(FormatUtils.friendlyError(e, '截图失败，请稍后重试'));
     }
   }
@@ -1227,23 +1367,41 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   // SUBTITLES (PRIMARY + BILINGUAL SECONDARY + PERSISTED STYLE)
   // ===========================================================================
 
-  Future<void> _selectSubtitleTrack(SubtitleTrackInfo? track) async {
+  void _cacheSubtitle(String url, List<SubtitleCue> cues) {
+    _subtitleCache.remove(url);
+    _subtitleCache[url] = cues;
+    while (_subtitleCache.length > _maxSubtitleCacheEntries) {
+      _subtitleCache.remove(_subtitleCache.keys.first);
+    }
+  }
+
+  Future<void> _selectSubtitleTrack(
+    SubtitleTrackInfo? track, {
+    bool instantHud = false,
+  }) async {
+    final seq = ++_primarySubSeq;
+    final expectedMediaKey = widget.mediaKey;
+
     if (track == null) {
+      _secondarySubSeq++;
       setState(() {
         _activeSubtitleTrack = null;
         _secondarySubtitleTrack = null;
         _subtitleCues = const [];
         _secondarySubtitleCues = const [];
         _loadingSubtitle = false;
+        _loadingSecondarySubtitle = false;
       });
-      _showHud('字幕已关闭');
+      _showHud('字幕已关闭', instant: instantHud);
       return;
     }
 
     // If selecting the same track currently assigned as secondary, clear secondary.
     if (_secondarySubtitleTrack?.subtitleUrl == track.subtitleUrl) {
+      _secondarySubSeq++;
       _secondarySubtitleTrack = null;
       _secondarySubtitleCues = const [];
+      _loadingSecondarySubtitle = false;
     }
 
     final cached = _subtitleCache[track.subtitleUrl];
@@ -1253,7 +1411,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         _subtitleCues = cached;
         _loadingSubtitle = false;
       });
-      _showHud('已切换字幕：${track.lanDoc}');
+      _showHud('已切换字幕：${track.lanDoc}', instant: instantHud);
       return;
     }
 
@@ -1262,16 +1420,26 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       _loadingSubtitle = true;
     });
     final cues = await VideoApi.fetchSubtitleCues(track.subtitleUrl);
-    if (!mounted) return;
-    _subtitleCache[track.subtitleUrl] = cues;
+    if (!mounted ||
+        seq != _primarySubSeq ||
+        widget.mediaKey != expectedMediaKey) {
+      return;
+    }
+    _cacheSubtitle(track.subtitleUrl, cues);
     setState(() {
       _subtitleCues = cues;
       _loadingSubtitle = false;
     });
-    _showHud(cues.isEmpty ? '字幕加载为空' : '已开启字幕：${track.lanDoc}');
+    _showHud(
+      cues.isEmpty ? '字幕加载为空' : '已开启字幕：${track.lanDoc}',
+      instant: instantHud,
+    );
   }
 
   Future<void> _selectSecondarySubtitleTrack(SubtitleTrackInfo? track) async {
+    final seq = ++_secondarySubSeq;
+    final expectedMediaKey = widget.mediaKey;
+
     if (track == null) {
       setState(() {
         _secondarySubtitleTrack = null;
@@ -1298,8 +1466,12 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       _loadingSecondarySubtitle = true;
     });
     final cues = await VideoApi.fetchSubtitleCues(track.subtitleUrl);
-    if (!mounted) return;
-    _subtitleCache[track.subtitleUrl] = cues;
+    if (!mounted ||
+        seq != _secondarySubSeq ||
+        widget.mediaKey != expectedMediaKey) {
+      return;
+    }
+    _cacheSubtitle(track.subtitleUrl, cues);
     setState(() {
       _secondarySubtitleCues = cues;
       _loadingSecondarySubtitle = false;
@@ -1309,13 +1481,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
   void _toggleSubtitleShortcut() {
     if (widget.subtitleTracks.isEmpty) {
-      _showHud('当前视频无官方字幕');
+      _showHud('当前视频无官方字幕', instant: true);
       return;
     }
     if (_activeSubtitleTrack != null) {
-      _selectSubtitleTrack(null);
+      _selectSubtitleTrack(null, instantHud: true);
     } else {
-      _selectSubtitleTrack(widget.subtitleTracks.first);
+      _selectSubtitleTrack(widget.subtitleTracks.first, instantHud: true);
     }
   }
 
@@ -1363,17 +1535,59 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   void _endHoldFastForward() {
     if (!_fastForwardActive) return;
     setState(() => _fastForwardActive = false);
-    _player.setRate(_speed);
+    _player.setRate(widget.isLive ? 1.0 : _speed);
   }
 
-  void _showHud(String msg) {
+  void _syncControlsAnim(bool visible) {
+    if (!mounted) return;
+    final reduce = BiliMotion.reduceMotion(context);
+    if (visible) {
+      if (reduce) {
+        _controlsAnimCtrl.value = 1.0;
+      } else {
+        _controlsAnimCtrl.forward();
+      }
+    } else {
+      if (reduce) {
+        _controlsAnimCtrl.value = 0.0;
+      } else {
+        _controlsAnimCtrl.reverse();
+      }
+    }
+  }
+
+  void _setControlsVisible(bool visible) {
+    if (_showControls != visible) {
+      setState(() => _showControls = visible);
+    }
+    _syncControlsAnim(visible);
+  }
+
+  void _showHud(String msg, {bool instant = false}) {
+    if (!mounted) return;
     _hudTimer?.cancel();
+    final reduce = BiliMotion.reduceMotion(context);
     setState(() {
       _hudMessage = msg;
       _lastHudMessage = msg;
+      _hudInstantEnter = instant;
     });
+    if (instant || reduce) {
+      _hudCtrl.value = 1.0;
+    } else {
+      _hudCtrl.forward();
+    }
     _hudTimer = Timer(const Duration(milliseconds: 1200), () {
-      if (mounted) setState(() => _hudMessage = null);
+      if (!mounted) return;
+      setState(() {
+        _hudMessage = null;
+        _hudInstantEnter = false;
+      });
+      if (BiliMotion.reduceMotion(context)) {
+        _hudCtrl.value = 0.0;
+      } else {
+        _hudCtrl.reverse();
+      }
     });
   }
 
@@ -1381,15 +1595,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _hideControlsTimer?.cancel();
     _hideControlsTimer = Timer(const Duration(seconds: 3), () {
       if (mounted && _playing.value && !_hasPinnedControls) {
-        setState(() => _showControls = false);
+        _setControlsVisible(false);
       }
     });
   }
 
   void _revealControls() {
-    if (!_showControls) {
-      setState(() => _showControls = true);
-    }
+    _setControlsVisible(true);
     _scheduleHideControls();
   }
 
@@ -1402,6 +1614,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         _volumeHovering = false;
       }
     });
+    _syncControlsAnim(true);
     _scheduleHideControls();
   }
 
@@ -1412,6 +1625,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         _volumeHovering = true;
         _showControls = true;
       });
+      _syncControlsAnim(true);
     }
   }
 
@@ -1495,7 +1709,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _togglePlayPause(showHudText: false, triggerRipple: true);
   }
 
-  void _seekRelative(int seconds) {
+  void _seekRelative(int seconds, {bool fromKeyboard = false}) {
     if (widget.isLive) return;
     _dismissPostRoll();
     _danmakuOverlayKey.currentState?.dismissInspection();
@@ -1507,11 +1721,12 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _player.seek(clamped);
     _showHud(
       '${seconds > 0 ? '+' : ''}${seconds}s (${FormatUtils.formatDurationObj(clamped)})',
+      instant: fromKeyboard,
     );
     _revealControls();
   }
 
-  void _seekToPercent(int digit) {
+  void _seekToPercent(int digit, {bool fromKeyboard = false}) {
     if (widget.isLive || _duration.value <= Duration.zero) return;
     _dismissPostRoll();
     _danmakuOverlayKey.currentState?.dismissInspection();
@@ -1519,19 +1734,24 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     final targetMs = (_duration.value.inMilliseconds * (pct / 100.0)).round();
     final target = Duration(milliseconds: targetMs);
     _player.seek(target);
-    _showHud('跳转至 $pct% (${FormatUtils.formatDurationObj(target)})');
+    _showHud(
+      '跳转至 $pct% (${FormatUtils.formatDurationObj(target)})',
+      instant: fromKeyboard,
+    );
     _revealControls();
   }
 
-  Future<void> _frameStep(int direction) async {
+  Future<void> _frameStep(int direction, {bool fromKeyboard = false}) async {
     if (widget.isLive) return;
     _dismissPostRoll();
     if (_playing.value) await _player.pause();
+    if (!mounted) return;
     if (_player.platform is NativePlayer) {
       try {
         final native = _player.platform as NativePlayer;
         await native.command([direction > 0 ? 'frame-step' : 'frame-back-step']);
-        _showHud(direction > 0 ? '下一帧 →' : '← 上一帧');
+        if (!mounted) return;
+        _showHud(direction > 0 ? '下一帧 →' : '← 上一帧', instant: fromKeyboard);
         return;
       } catch (_) {}
     }
@@ -1539,10 +1759,15 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     final target = _position.value + delta;
     final clamped = target < Duration.zero ? Duration.zero : target;
     await _player.seek(clamped);
-    _showHud(direction > 0 ? '下一帧 →' : '← 上一帧');
+    if (!mounted) return;
+    _showHud(direction > 0 ? '下一帧 →' : '← 上一帧', instant: fromKeyboard);
   }
 
-  void _setVolume(double value, {bool showHud = true}) {
+  void _setVolume(
+    double value, {
+    bool showHud = true,
+    bool instantHud = false,
+  }) {
     final next = value.clamp(0.0, 100.0);
     setState(() {
       _volume = next;
@@ -1551,24 +1776,31 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _player.setVolume(next);
     AppState.instance.setPlayerVolume(next);
     if (showHud) {
-      _showHud(next == 0 ? '已静音' : '音量 ${next.round()}%');
+      _showHud(
+        next == 0 ? '已静音' : '音量 ${next.round()}%',
+        instant: instantHud,
+      );
     }
   }
 
-  void _adjustVolume(double delta) {
-    _setVolume(_volume + delta);
+  void _adjustVolume(double delta, {bool fromKeyboard = false}) {
+    _setVolume(_volume + delta, instantHud: fromKeyboard);
   }
 
-  void _toggleMute() {
+  void _toggleMute({bool fromKeyboard = false}) {
     if (_volume > 0) {
       _lastNonZeroVolume = _volume;
-      _setVolume(0);
+      _setVolume(0, instantHud: fromKeyboard);
     } else {
-      _setVolume(_lastNonZeroVolume > 0 ? _lastNonZeroVolume : 80);
+      _setVolume(
+        _lastNonZeroVolume > 0 ? _lastNonZeroVolume : 80,
+        instantHud: fromKeyboard,
+      );
     }
   }
 
   void _setSpeed(double rate) {
+    if (widget.isLive) return;
     setState(() => _speed = rate);
     _player.setRate(rate);
     AppState.instance.setPlayerSpeed(rate);
@@ -1723,60 +1955,81 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   Future<void> _showContextMenu(Offset globalPos) async {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
     final playing = _playing.value;
     final hasShare = widget.shareUrl != null && widget.shareUrl!.isNotEmpty;
-    final selected = await showMenu<String>(
+    final selected = await showBiliOriginMenu<String>(
       context: context,
-      color: const Color(0xF01C1E22),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: Colors.white12),
-      ),
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
-        Offset.zero & overlay.size,
-      ),
+      anchor: globalPos,
+      minWidth: 184,
+      maxWidth: 244,
+      maxHeight: 420,
       items: [
-        _ctxMenuItem(
-          'play',
-          playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-          playing ? '暂停播放 (Space)' : '继续播放 (Space)',
+        BiliOriginMenuItem(
+          value: 'play',
+          icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          label: playing ? '暂停播放 (Space)' : '继续播放 (Space)',
         ),
-        _ctxMenuItem(
-          'mirror',
-          Icons.flip_rounded,
-          _mirrored ? '关闭镜像翻转' : '开启镜像翻转',
+        BiliOriginMenuItem(
+          value: 'mirror',
+          icon: Icons.flip_rounded,
+          label: _mirrored ? '关闭镜像翻转' : '开启镜像翻转',
+          selected: _mirrored,
+          dividerBefore: true,
         ),
         if (!widget.isLive)
-          _ctxMenuItem(
-            'loop',
-            Icons.repeat_one_rounded,
-            _singleLoop ? '关闭洗脑循环' : '开启洗脑循环',
+          BiliOriginMenuItem(
+            value: 'loop',
+            icon: Icons.repeat_one_rounded,
+            label: _singleLoop ? '关闭洗脑循环' : '开启洗脑循环',
+            selected: _singleLoop,
           ),
         if (widget.onToggleLightsOff != null)
-          _ctxMenuItem(
-            'lights',
-            widget.lightsOff ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-            widget.lightsOff ? '开灯模式' : '关灯模式',
+          BiliOriginMenuItem(
+            value: 'lights',
+            icon: widget.lightsOff
+                ? Icons.light_mode_rounded
+                : Icons.dark_mode_rounded,
+            label: widget.lightsOff ? '开灯模式' : '关灯模式',
+            selected: widget.lightsOff,
           ),
-        _ctxMenuItem('screenshot', Icons.camera_alt_outlined, '截取当前画面 (S)'),
-        _ctxMenuItem(
-          'ontop',
-          Icons.push_pin_outlined,
-          _alwaysOnTop ? '取消窗口置顶' : '窗口置顶小窗',
+        const BiliOriginMenuItem(
+          value: 'screenshot',
+          icon: Icons.camera_alt_outlined,
+          label: '截取当前画面 (S)',
+          dividerBefore: true,
         ),
-        _ctxMenuItem(
-          'stats',
-          Icons.analytics_outlined,
-          _showStatsOverlay ? '关闭视频统计信息' : '视频统计信息',
+        BiliOriginMenuItem(
+          value: 'ontop',
+          icon: Icons.push_pin_outlined,
+          label: _alwaysOnTop ? '取消窗口置顶' : '窗口置顶小窗',
+          selected: _alwaysOnTop,
+        ),
+        BiliOriginMenuItem(
+          value: 'stats',
+          icon: Icons.analytics_outlined,
+          label: _showStatsOverlay ? '关闭视频统计信息' : '视频统计信息',
+          selected: _showStatsOverlay,
         ),
         if (hasShare && !widget.isLive)
-          _ctxMenuItem('copy_t', Icons.schedule_rounded, '复制空降坐标'),
+          const BiliOriginMenuItem(
+            value: 'copy_t',
+            icon: Icons.schedule_rounded,
+            label: '复制空降坐标',
+            dividerBefore: true,
+          ),
         if (hasShare)
-          _ctxMenuItem('copy', Icons.link_rounded, '复制视频链接'),
-        _ctxMenuItem('shortcuts', Icons.keyboard_rounded, '快捷键说明 (?)'),
+          BiliOriginMenuItem(
+            value: 'copy',
+            icon: Icons.link_rounded,
+            label: '复制视频链接',
+            dividerBefore: widget.isLive,
+          ),
+        const BiliOriginMenuItem(
+          value: 'shortcuts',
+          icon: Icons.keyboard_rounded,
+          label: '快捷键说明 (?)',
+          dividerBefore: true,
+        ),
       ],
     );
 
@@ -1814,23 +2067,6 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         _showShortcutsDialog();
         break;
     }
-  }
-
-  PopupMenuItem<String> _ctxMenuItem(String value, IconData icon, String label) {
-    return PopupMenuItem<String>(
-      value: value,
-      height: 36,
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: Colors.white70),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: const TextStyle(color: Colors.white, fontSize: 12.5),
-          ),
-        ],
-      ),
-    );
   }
 
   bool _isTextInputFocused() {
@@ -1932,8 +2168,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       if (event is KeyUpEvent) {
         if (_fastForwardActive) {
           _endHoldFastForward();
-        } else {
-          _seekRelative(5);
+        } else if (_rightArrowDownAt != null) {
+          _seekRelative(5, fromKeyboard: true);
         }
         _rightArrowDownAt = null;
         return KeyEventResult.handled;
@@ -1946,19 +2182,27 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     }
 
     if (key == LogicalKeyboardKey.space) {
-      if (event is KeyDownEvent) _togglePlayPause(showHudText: false);
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null &&
+          primary != _focusNode &&
+          primary.context != null) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent) {
+        _togglePlayPause(showHudText: false, triggerRipple: false);
+      }
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
-      _seekRelative(-5);
+      _seekRelative(-5, fromKeyboard: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
-      _adjustVolume(5);
+      _adjustVolume(5, fromKeyboard: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
-      _adjustVolume(-5);
+      _adjustVolume(-5, fromKeyboard: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyF && event is KeyDownEvent) {
@@ -1996,7 +2240,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       }
     }
     if (key == LogicalKeyboardKey.keyM && event is KeyDownEvent) {
-      _toggleMute();
+      _toggleMute(fromKeyboard: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyD &&
@@ -2005,7 +2249,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       final cur = AppState.instance.danmakuSettings;
       AppState.instance
           .updateDanmakuSettings(cur.copyWith(enabled: !cur.enabled));
-      _showHud(cur.enabled ? '弹幕已关闭' : '弹幕已开启');
+      _showHud(cur.enabled ? '弹幕已关闭' : '弹幕已开启', instant: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyC &&
@@ -2025,11 +2269,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.comma && event is KeyDownEvent) {
-      _frameStep(-1);
+      _frameStep(-1, fromKeyboard: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.period && event is KeyDownEvent) {
-      _frameStep(1);
+      _frameStep(1, fromKeyboard: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.bracketLeft &&
@@ -2048,7 +2292,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     if (event is KeyDownEvent && !widget.isLive) {
       final digit = _digitFromKey(key);
       if (digit != null) {
-        _seekToPercent(digit);
+        _seekToPercent(digit, fromKeyboard: true);
         return KeyEventResult.handled;
       }
     }
@@ -2059,7 +2303,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   // ANCHORED POPOVER POSITIONING (TRIGGER-ALIGNED & CLAMPED TO PLAYER BOUNDS)
   // ===========================================================================
 
-  ({double left, Alignment origin}) _resolvePopoverAnchor({
+  ({double left, double safeW, Alignment origin}) _resolvePopoverAnchor({
     required _PlayerPopover popover,
     required GlobalKey triggerKey,
     required double popoverWidth,
@@ -2084,14 +2328,18 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
           .clamp(-0.88, 0.88);
       final res = (left: left, origin: Alignment(relX, 1.0));
       _cachedPopoverAnchors[popover] = res;
-      return res;
+      return (left: left, safeW: safeW, origin: res.origin);
     }
 
     final cached = _cachedPopoverAnchors[popover];
     if (cached != null) {
-      return (left: cached.left.clamp(12.0, maxLeft), origin: cached.origin);
+      return (
+        left: cached.left.clamp(12.0, maxLeft),
+        safeW: safeW,
+        origin: cached.origin,
+      );
     }
-    return (left: maxLeft, origin: Alignment.bottomRight);
+    return (left: maxLeft, safeW: safeW, origin: Alignment.bottomRight);
   }
 
   Widget _buildAnchoredPopover({
@@ -2099,7 +2347,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     required GlobalKey triggerKey,
     required double popoverWidth,
     required double playerWidth,
-    required WidgetBuilder builder,
+    required Widget Function(BuildContext context, double safeWidth) builder,
   }) {
     final anchor = _resolvePopoverAnchor(
       popover: popover,
@@ -2109,11 +2357,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
     return Positioned(
       left: anchor.left,
-      bottom: 70,
+      bottom: widget.isLive ? 56.0 : 86.0,
       child: BiliOriginPopover(
         visible: _activePopover == popover,
         origin: anchor.origin,
-        builder: builder,
+        builder: (ctx) => builder(ctx, anchor.safeW),
       ),
     );
   }
@@ -2130,9 +2378,12 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       focusNode: _focusNode,
       autofocus: true,
       onFocusChange: (hasFocus) {
-        if (!hasFocus && _fastForwardActive) {
-          _endHoldFastForward();
+        if (!hasFocus) {
           _rightArrowDownAt = null;
+          if (_fastForwardActive) {
+            _endHoldFastForward();
+          }
+          widget.onTripleShortcutEnd?.call();
         }
       },
       onKeyEvent: _handleKeyEvent,
@@ -2159,22 +2410,29 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   ? SystemMouseCursors.none
                   : SystemMouseCursors.basic,
               onHover: (e) {
+                final dmState = _danmakuOverlayKey.currentState;
+                final wasControlsShown = _showControls;
                 _revealControls();
                 if (_danmakuAvailable &&
                     !_showPostRoll &&
                     _activePopover == _PlayerPopover.none &&
                     !_volumeHovering &&
                     !_scrubbing &&
-                    e.localPosition.dy > 50 &&
-                    e.localPosition.dy < _lastPlayerHeight - 76) {
-                  _danmakuOverlayKey.currentState
-                      ?.handlePointerHover(e.localPosition);
+                    dmState != null) {
+                  final inMini = _lastPlayerWidth < 460 || widget.isPipMode;
+                  final overControlChrome = wasControlsShown &&
+                      ((!inMini && e.localPosition.dy <= 52) ||
+                          e.localPosition.dy >=
+                              _lastPlayerHeight - (inMini ? 56 : 76));
+                  if (dmState.isInspecting || !overControlChrome) {
+                    dmState.handlePointerHover(e.localPosition);
+                  }
                 }
               },
               onExit: (_) {
                 _danmakuOverlayKey.currentState?.handlePointerExit();
                 if (playing && !_hasPinnedControls) {
-                  setState(() => _showControls = false);
+                  _setControlsVisible(false);
                 }
               },
               child: child!,
@@ -2188,9 +2446,21 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     constraints.maxWidth > 0 ? constraints.maxWidth : 800.0;
                 final playerHeight =
                     constraints.maxHeight > 0 ? constraints.maxHeight : 450.0;
+                _lastPlayerWidth = playerWidth;
                 _lastPlayerHeight = playerHeight;
-                final popoverMaxHeight =
-                    (playerHeight * 0.68).clamp(200.0, 420.0);
+                final isMiniPlayer = playerWidth < 460 || widget.isPipMode;
+                final popoverMaxHeight = math.min(
+                  420.0,
+                  math.max(110.0, playerHeight - 92.0),
+                );
+                final progressPaintingEnabled = _showControls ||
+                    _activePopover != _PlayerPopover.none ||
+                    !_controlsAnimCtrl.isDismissed;
+                final showResumeToast = !widget.isLive &&
+                    !isMiniPlayer &&
+                    widget.resumeTimeMs > 5000 &&
+                    !_resumeDismissed &&
+                    !_showPostRoll;
 
                 return Stack(
                   key: _playerStackKey,
@@ -2236,6 +2506,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         builder: (context, dmSettings, _) {
                           return DanmakuOverlay(
                             key: _danmakuOverlayKey,
+                            mediaKey: widget.mediaKey,
                             danmakus: widget.danmakus,
                             positionNotifier: _position,
                             playingNotifier: _playing,
@@ -2245,10 +2516,19 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                             playbackSpeed:
                                 _fastForwardActive ? _fastForwardRate : _speed,
                             isLive: widget.isLive,
-                            interactive: !_showPostRoll,
+                            interactive: !_showPostRoll && !isMiniPlayer,
                             onLikeDanmaku: (item) async {
-                              await widget.onLikeDanmaku?.call(item);
-                              if (mounted) _showHud('已点赞弹幕');
+                              try {
+                                await widget.onLikeDanmaku?.call(item);
+                                if (mounted) _showHud('已点赞弹幕');
+                              } catch (e) {
+                                if (mounted) {
+                                  _showHud(
+                                    FormatUtils.friendlyError(e, '弹幕点赞失败'),
+                                  );
+                                }
+                                rethrow;
+                              }
                             },
                             onBlockSender: (hash) {
                               widget.onBlockDanmakuSender?.call(hash);
@@ -2272,24 +2552,21 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     // 4. Official CC / AI & Bilingual Subtitle Overlay (GPU-composited lift)
                     if (!widget.isLive && hasActiveSubs)
                       Positioned(
-                        left: 36,
-                        right: 36,
-                        bottom: _subBottomMargin,
+                        left: isMiniPlayer ? 12 : 36,
+                        right: isMiniPlayer ? 12 : 36,
+                        bottom: isMiniPlayer ? 12 : _subBottomMargin,
                         child: IgnorePointer(
-                          child: TweenAnimationBuilder<double>(
-                            tween: Tween<double>(
-                              end: _showControls
-                                  ? math.max(0.0, 86.0 - _subBottomMargin)
-                                  : 0.0,
-                            ),
-                            duration: BiliMotion.resolveDuration(
-                              context,
-                              const Duration(milliseconds: 180),
-                            ),
-                            curve: BiliMotion.easeOut,
-                            builder: (context, lift, child) {
+                          child: AnimatedBuilder(
+                            animation: _controlsCurve,
+                            builder: (context, child) {
+                              final baseBottom =
+                                  isMiniPlayer ? 12.0 : _subBottomMargin;
+                              final targetClearance =
+                                  isMiniPlayer ? 56.0 : 86.0;
+                              final maxLift =
+                                  math.max(0.0, targetClearance - baseBottom);
                               return Transform.translate(
-                                offset: Offset(0, -lift),
+                                offset: Offset(0, -maxLift * _controlsCurve.value),
                                 child: child,
                               );
                             },
@@ -2310,6 +2587,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                     secondaryText.isEmpty) {
                                   return const SizedBox.shrink();
                                 }
+                                final effectiveFont = isMiniPlayer
+                                    ? (_subFontSize * 0.72).clamp(11.0, 14.0)
+                                    : _subFontSize;
                                 return Center(
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
@@ -2329,9 +2609,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                           Text(
                                             primaryText,
                                             textAlign: TextAlign.center,
-                                            style: TextStyle(
+                                            style: BiliTheme.textStyle(
                                               color: Colors.white,
-                                              fontSize: _subFontSize,
+                                              fontSize: effectiveFont,
                                               height: 1.35,
                                               fontWeight: FontWeight.w500,
                                               shadows: const [
@@ -2349,10 +2629,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                           Text(
                                             secondaryText,
                                             textAlign: TextAlign.center,
-                                            style: TextStyle(
+                                            style: BiliTheme.textStyle(
                                               color: const Color(0xFFE4E7ED),
-                                              fontSize: (_subFontSize * 0.85)
-                                                  .clamp(12.0, 24.0),
+                                              fontSize: (effectiveFont * 0.85)
+                                                  .clamp(11.0, 24.0),
                                               height: 1.3,
                                               fontWeight: FontWeight.w400,
                                               shadows: const [
@@ -2375,7 +2655,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         ),
                       ),
 
-                    // 5. Iconic Official Bilibili Paused Small-TV Watermark (bottom-right)
+                    // 5. Iconic Official Bilibili Paused Small-TV Watermark (synced GPU lift)
                     ValueListenableBuilder<bool>(
                       valueListenable: _playing,
                       builder: (context, playing, _) {
@@ -2389,30 +2669,29 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                 !_showPostRoll &&
                                 widget.videoUrl != null &&
                                 widget.videoUrl!.isNotEmpty;
+                            final baseBottom = isMiniPlayer ? 14.0 : 26.0;
+                            final liftDistance = isMiniPlayer ? 42.0 : 60.0;
                             return Positioned(
-                              right: 22,
-                              bottom: _showControls ? 86 : 26,
-                              child: IgnorePointer(
-                                ignoring: !visible,
-                                child: AnimatedOpacity(
-                                  opacity: visible ? 1.0 : 0.0,
-                                  duration: BiliMotion.resolveDuration(
-                                    context,
-                                    const Duration(milliseconds: 160),
-                                  ),
-                                  curve: BiliMotion.easeOut,
-                                  child: AnimatedScale(
-                                    scale: (visible || reduce) ? 1.0 : 0.94,
-                                    duration: BiliMotion.resolveDuration(
-                                      context,
-                                      const Duration(milliseconds: 160),
+                              right: isMiniPlayer ? 12 : 22,
+                              bottom: baseBottom,
+                              child: AnimatedBuilder(
+                                animation: _controlsCurve,
+                                builder: (context, child) {
+                                  return Transform.translate(
+                                    offset: Offset(
+                                      0,
+                                      -liftDistance * _controlsCurve.value,
                                     ),
-                                    curve: BiliMotion.easeOut,
-                                    child: BiliPausedTvWatermark(
-                                      size: 54,
-                                      onTap: () => _togglePlayPause(
-                                        showHudText: false,
-                                      ),
+                                    child: child,
+                                  );
+                                },
+                                child: BiliOriginPopover(
+                                  visible: visible,
+                                  origin: Alignment.bottomRight,
+                                  builder: (_) => BiliPausedTvWatermark(
+                                    size: isMiniPlayer ? 36 : 54,
+                                    onTap: () => _togglePlayPause(
+                                      showHudText: false,
                                     ),
                                   ),
                                 ),
@@ -2433,8 +2712,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                               if (!_rippleCtrl.isAnimating || reduce) {
                                 return const SizedBox.shrink();
                               }
-                              final t =
-                                  BiliMotion.easeOut.transform(_rippleCtrl.value);
+                              final t = BiliMotion.easeOutExpo
+                                  .transform(_rippleCtrl.value);
                               final scale = 0.86 + (1.18 - 0.86) * t;
                               final alpha = (0.90 * (1.0 - t)).clamp(0.0, 1.0);
                               return Opacity(
@@ -2467,18 +2746,33 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                       ),
                     ),
 
-                    // 7. Hold-to-Fast-Forward Top Indicator Pill (Shared BiliFastForwardPill)
-                    if (_fastForwardActive)
-                      Positioned(
-                        top: 18,
-                        left: 0,
-                        right: 0,
-                        child: IgnorePointer(
+                    // 7. Hold-to-Fast-Forward Top Indicator Pill (synced offset 18 -> 60)
+                    Positioned(
+                      top: 18,
+                      left: 0,
+                      right: 0,
+                      child: IgnorePointer(
+                        child: AnimatedBuilder(
+                          animation: _controlsCurve,
+                          builder: (context, child) {
+                            final dy =
+                                (isMiniPlayer ? 0.0 : 42.0) * _controlsCurve.value;
+                            return Transform.translate(
+                              offset: Offset(0, dy),
+                              child: child,
+                            );
+                          },
                           child: Center(
-                            child: BiliFastForwardPill(speed: _fastForwardRate),
+                            child: BiliOriginPopover(
+                              visible: _fastForwardActive,
+                              origin: Alignment.topCenter,
+                              builder: (_) =>
+                                  BiliFastForwardPill(speed: _fastForwardRate),
+                            ),
                           ),
                         ),
                       ),
+                    ),
 
                     // 8. Centered 3-Icon Triple Charge HUD (Fullscreen / Widescreen)
                     if (widget.tripleHoldProgressNotifier != null &&
@@ -2490,79 +2784,102 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           child: ValueListenableBuilder<double>(
                             valueListenable: widget.tripleHoldProgressNotifier!,
                             builder: (context, progress, _) {
-                              if (progress <= 0.01) {
-                                return const SizedBox.shrink();
+                              final visible = progress > 0.01;
+                              if (visible) {
+                                _lastTripleHudProgress =
+                                    progress.clamp(0.0, 1.0);
                               }
-                              return _buildTripleChargeHud(
-                                progress.clamp(0.0, 1.0),
+                              return BiliOriginPopover(
+                                visible: visible,
+                                origin: Alignment.center,
+                                builder: (_) => _buildTripleChargeHud(
+                                  _lastTripleHudProgress,
+                                ),
                               );
                             },
                           ),
                         ),
                       ),
 
-                    // 9. Stats for Nerds Translucent HUD (with real libmpv metrics & Copy)
-                    if (_showStatsOverlay)
-                      Positioned(
-                        left: 14,
-                        top: _showControls ? 58 : 14,
-                        child: _buildStatsOverlay(),
+                    // 9. Stats for Nerds Translucent HUD (synced offset 14 -> 58)
+                    Positioned(
+                      left: 14,
+                      top: 14,
+                      child: AnimatedBuilder(
+                        animation: _controlsCurve,
+                        builder: (context, child) {
+                          return Transform.translate(
+                            offset: Offset(0, 44.0 * _controlsCurve.value),
+                            child: child,
+                          );
+                        },
+                        child: BiliOriginPopover(
+                          visible: _showStatsOverlay && !isMiniPlayer,
+                          origin: Alignment.topLeft,
+                          builder: (_) => _buildStatsOverlay(),
+                        ),
                       ),
+                    ),
 
                     // 10. Debounced (180ms) Buffering / Stream Loading Indicator
                     ValueListenableBuilder<bool>(
                       valueListenable: _showBufferingIndicator,
                       builder: (context, showBuf, _) {
-                        if (!widget.loadingStream && !showBuf) {
-                          return const SizedBox.shrink();
-                        }
-                        if (effectiveError != null || _showPostRoll) {
-                          return const SizedBox.shrink();
-                        }
+                        final showBufOverlay = (widget.loadingStream || showBuf) &&
+                            effectiveError == null &&
+                            !_showPostRoll;
                         return Center(
-                          child: RepaintBoundary(
-                            child: AnimatedBuilder(
-                              animation:
-                                  Listenable.merge([_buffered, _position]),
-                              builder: (context, _) {
-                                final bufAhead = ((_buffered.value -
-                                            _position.value)
-                                        .inMilliseconds /
-                                    1000.0)
-                                    .clamp(0.0, 999.0);
-                                final msg = widget.loadingStream
-                                    ? '正在解析播放流...'
-                                    : (bufAhead > 0.05
-                                        ? '正在缓冲 · 已缓存 ${bufAhead.toStringAsFixed(1)}s'
-                                        : '努力缓冲中...');
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                    vertical: 12,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.72),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const BiliTvLoadingIndicator(size: 28),
-                                      const SizedBox(width: 10),
-                                      Text(
-                                        msg,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 13,
-                                          fontFeatures: [
-                                            FontFeature.tabularFigures(),
-                                          ],
-                                        ),
+                          child: BiliOriginPopover(
+                            visible: showBufOverlay,
+                            origin: Alignment.center,
+                            builder: (_) => RepaintBoundary(
+                              child: AnimatedBuilder(
+                                animation: _bufferPosListenable,
+                                builder: (context, _) {
+                                  final bufAhead = ((_buffered.value -
+                                              _position.value)
+                                          .inMilliseconds /
+                                      1000.0)
+                                      .clamp(0.0, 999.0);
+                                  final msg = widget.loadingStream
+                                      ? '正在解析播放流...'
+                                      : (bufAhead > 0.05
+                                          ? '正在缓冲 · 已缓存 ${bufAhead.toStringAsFixed(1)}s'
+                                          : '努力缓冲中...');
+                                  return Container(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: isMiniPlayer ? 12 : 18,
+                                      vertical: isMiniPlayer ? 8 : 12,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.72),
+                                      borderRadius: BorderRadius.circular(
+                                        BiliTheme.rLg,
                                       ),
-                                    ],
-                                  ),
-                                );
-                              },
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        BiliTvLoadingIndicator(
+                                          size: isMiniPlayer ? 22 : 28,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          msg,
+                                          style: BiliTheme.textStyle(
+                                            color: Colors.white,
+                                            fontSize: isMiniPlayer ? 12 : 13,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                           ),
                         );
@@ -2573,33 +2890,37 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     if (effectiveError != null)
                       Center(
                         child: Container(
-                          padding: const EdgeInsets.all(20),
+                          padding: EdgeInsets.all(isMiniPlayer ? 12 : 20),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.84),
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(BiliTheme.rLg),
                             border: Border.all(color: Colors.white12),
                           ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(
+                              Icon(
                                 Icons.error_outline_rounded,
                                 color: BiliTheme.biliPink,
-                                size: 36,
+                                size: isMiniPlayer ? 26 : 36,
                               ),
                               const SizedBox(height: 8),
                               ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 320),
+                                constraints: BoxConstraints(
+                                  maxWidth: isMiniPlayer ? 260 : 320,
+                                ),
                                 child: Text(
                                   effectiveError,
                                   textAlign: TextAlign.center,
-                                  style: const TextStyle(
+                                  maxLines: isMiniPlayer ? 2 : 4,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: BiliTheme.textStyle(
                                     color: Colors.white,
-                                    fontSize: 13,
+                                    fontSize: isMiniPlayer ? 12 : 13,
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 12),
+                              const SizedBox(height: 10),
                               BiliPressScale(
                                 child: FilledButton.icon(
                                   onPressed: () {
@@ -2628,12 +2949,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                       ),
 
                     // 12. Ending / Post-Roll Overlay (`播完后界面`)
-                    if (_showPostRoll && effectiveError == null)
-                      Positioned.fill(
-                        child: _buildPostRollOverlay(playerWidth, playerHeight),
+                    Positioned.fill(
+                      child: BiliOriginPopover(
+                        visible: _showPostRoll && effectiveError == null,
+                        origin: Alignment.center,
+                        builder: (_) =>
+                            _buildPostRollOverlay(playerWidth, playerHeight),
                       ),
+                    ),
 
-                    // 13. Center HUD Toast (cached _lastHudMessage prevents fade collapse dot)
+                    // 13. Center HUD Toast (0ms instant keyboard enter + 140ms easeOutExit fade)
                     IgnorePointer(
                       child: Center(
                         child: ExcludeSemantics(
@@ -2641,44 +2966,48 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           child: Semantics(
                             container: true,
                             liveRegion: true,
-                            child: AnimatedOpacity(
-                              opacity: _hudMessage != null ? 1.0 : 0.0,
-                              duration: BiliMotion.resolveDuration(
-                                context,
-                                const Duration(milliseconds: 160),
-                              ),
-                              curve: BiliMotion.easeOut,
-                              child: AnimatedScale(
-                                scale: (_hudMessage != null || reduce)
+                            child: AnimatedBuilder(
+                              animation: _hudCurve,
+                              builder: (context, child) {
+                                final t = _hudCurve.value;
+                                if (t <= 0.001 || _lastHudMessage.isEmpty) {
+                                  return const SizedBox.shrink();
+                                }
+                                final scale = (reduce || _hudInstantEnter)
                                     ? 1.0
-                                    : 0.95,
-                                duration: BiliMotion.resolveDuration(
-                                  context,
-                                  const Duration(milliseconds: 160),
+                                    : (0.95 + 0.05 * t);
+                                return Opacity(
+                                  opacity: t.clamp(0.0, 1.0),
+                                  child: Transform.scale(
+                                    scale: scale,
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
                                 ),
-                                curve: BiliMotion.easeOut,
-                                child: _lastHudMessage.isEmpty
-                                    ? const SizedBox.shrink()
-                                    : Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 16,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.76),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Text(
-                                          _hudMessage ?? _lastHudMessage,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.78),
+                                  borderRadius:
+                                      BorderRadius.circular(BiliTheme.rMd),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.10),
+                                  ),
+                                ),
+                                child: Text(
+                                  _hudMessage ?? _lastHudMessage,
+                                  style: BiliTheme.textStyle(
+                                    color: Colors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -2686,185 +3015,228 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                       ),
                     ),
 
-                    // 14. Screenshot Saved Interactive Toast (`打开目录`)
-                    if (_screenshotSavedPath != null)
-                      Positioned(
-                        right: 16,
-                        top: _showControls ? 58 : 16,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xE818191C),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.white12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.check_circle_rounded,
-                                color: BiliTheme.biliBlue,
-                                size: 15,
+                    // 14. Screenshot Saved Interactive Toast (synced offset 16 -> 58)
+                    Positioned(
+                      right: 16,
+                      top: 16,
+                      child: AnimatedBuilder(
+                        animation: _controlsCurve,
+                        builder: (context, child) {
+                          return Transform.translate(
+                            offset: Offset(0, 42.0 * _controlsCurve.value),
+                            child: child,
+                          );
+                        },
+                        child: BiliOriginPopover(
+                          visible: _screenshotSavedPath != null && !isMiniPlayer,
+                          origin: Alignment.topRight,
+                          builder: (_) {
+                            final savedPath =
+                                _screenshotSavedPath ?? _lastScreenshotPath;
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 7,
                               ),
-                              const SizedBox(width: 6),
-                              const Text(
-                                '截图已保存',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xE818191C),
+                                borderRadius:
+                                    BorderRadius.circular(BiliTheme.rMd),
+                                border: Border.all(color: Colors.white12),
                               ),
-                              const SizedBox(width: 10),
-                              MouseRegion(
-                                cursor: SystemMouseCursors.click,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () => _openScreenshotFolder(
-                                    _screenshotSavedPath!,
-                                  ),
-                                  child: const Text(
-                                    '打开目录',
-                                    style: TextStyle(
-                                      color: BiliTheme.biliPink,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => setState(
-                                  () => _screenshotSavedPath = null,
-                                ),
-                                child: const Icon(
-                                  Icons.close_rounded,
-                                  color: Colors.white54,
-                                  size: 14,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                    // 15. Resume Playback Toast (`上次看到 MM:SS · 点击跳转`)
-                    if (!widget.isLive &&
-                        widget.resumeTimeMs > 5000 &&
-                        !_resumeDismissed &&
-                        !_showPostRoll)
-                      Positioned(
-                        left: 16,
-                        bottom: _showControls ? 84 : 18,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xDD18191C),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.white12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () =>
-                                    setState(() => _resumeDismissed = true),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(2),
-                                  child: Icon(
-                                    Icons.close_rounded,
-                                    color: Colors.white54,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    color: BiliTheme.biliBlue,
                                     size: 15,
                                   ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '上次看到 ${FormatUtils.formatDurationObj(Duration(milliseconds: widget.resumeTimeMs))}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12.5,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  _player.seek(
-                                    Duration(milliseconds: widget.resumeTimeMs),
-                                  );
-                                  setState(() => _resumeDismissed = true);
-                                  _showHud('已跳转至上次观看进度');
-                                },
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 2,
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '截图已保存',
+                                    style: BiliTheme.textStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                    ),
                                   ),
-                                  child: Text(
-                                    '点击跳转',
-                                    style: TextStyle(
-                                      color: BiliTheme.biliPink,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
+                                  const SizedBox(width: 10),
+                                  MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: savedPath == null
+                                          ? null
+                                          : () =>
+                                              _openScreenshotFolder(savedPath),
+                                      child: Text(
+                                        '打开目录',
+                                        style: BiliTheme.textStyle(
+                                          color: BiliTheme.biliPink,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => setState(
+                                        () => _screenshotSavedPath = null,
+                                      ),
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(2),
+                                        child: Icon(
+                                          Icons.close_rounded,
+                                          color: Colors.white54,
+                                          size: 14,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+
+                    // 15. Resume Playback Toast (synced offset 18 -> 84)
+                    Positioned(
+                      left: 16,
+                      bottom: 18,
+                      child: AnimatedBuilder(
+                        animation: _controlsCurve,
+                        builder: (context, child) {
+                          return Transform.translate(
+                            offset: Offset(0, -66.0 * _controlsCurve.value),
+                            child: child,
+                          );
+                        },
+                        child: BiliOriginPopover(
+                          visible: showResumeToast,
+                          origin: Alignment.bottomLeft,
+                          builder: (_) => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xDD18191C),
+                              borderRadius:
+                                  BorderRadius.circular(BiliTheme.rMd),
+                              border: Border.all(color: Colors.white12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () =>
+                                        setState(() => _resumeDismissed = true),
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(2),
+                                      child: Icon(
+                                        Icons.close_rounded,
+                                        color: Colors.white54,
+                                        size: 15,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 6),
+                                Text(
+                                  '上次看到 ${FormatUtils.formatDurationObj(Duration(milliseconds: widget.resumeTimeMs))}',
+                                  style: BiliTheme.textStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      _player.seek(
+                                        Duration(
+                                          milliseconds: widget.resumeTimeMs,
+                                        ),
+                                      );
+                                      setState(() => _resumeDismissed = true);
+                                      _showHud('已跳转至上次观看进度');
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 2,
+                                      ),
+                                      child: Text(
+                                        '点击跳转',
+                                        style: BiliTheme.textStyle(
+                                          color: BiliTheme.biliPink,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
+                    ),
 
-                    // 16. Top Title & Quick Status Bar (RepaintBoundary + Slide + Opacity)
-                    Focus(
-                      skipTraversal: true,
-                      onFocusChange: (hasFocus) {
-                        _controlsFocused = hasFocus;
-                        if (hasFocus) {
-                          _revealControls();
-                        } else {
-                          _scheduleHideControls();
-                        }
-                      },
-                      child: ExcludeFocus(
-                        excluding: !_showControls && !_controlsFocused,
-                        child: ExcludeSemantics(
-                          excluding: !_showControls && !_controlsFocused,
-                          child: Align(
-                            alignment: Alignment.topCenter,
-                            child: RepaintBoundary(
-                              child: IgnorePointer(
-                                ignoring: !_showControls,
-                                child: AnimatedSlide(
-                                  offset: (_showControls || reduce)
-                                      ? Offset.zero
-                                      : const Offset(0, -0.18),
-                                  duration: BiliMotion.resolveDuration(
-                                    context,
-                                    _showControls
-                                        ? const Duration(milliseconds: 180)
-                                        : const Duration(milliseconds: 140),
-                                  ),
-                                  curve: BiliMotion.easeOut,
-                                  child: AnimatedOpacity(
-                                    opacity: _showControls ? 1.0 : 0.0,
-                                    duration: BiliMotion.resolveDuration(
-                                      context,
-                                      _showControls
-                                          ? const Duration(milliseconds: 180)
-                                          : const Duration(milliseconds: 140),
-                                    ),
-                                    curve: BiliMotion.easeOut,
+                    // 16. Top Title & Quick Status Bar (skipped in compact mini-player)
+                    if (!isMiniPlayer)
+                      Focus(
+                        skipTraversal: true,
+                        canRequestFocus: false,
+                        onFocusChange: (hasFocus) {
+                          _topControlsFocused = hasFocus;
+                          if (hasFocus) {
+                            _revealControls();
+                          } else {
+                            _scheduleHideControls();
+                          }
+                        },
+                        child: ExcludeFocus(
+                          excluding: !_showControls && !_topControlsFocused,
+                          child: ExcludeSemantics(
+                            excluding: !_showControls && !_topControlsFocused,
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: RepaintBoundary(
+                                child: IgnorePointer(
+                                  ignoring: !_showControls,
+                                  child: AnimatedBuilder(
+                                    animation: _controlsCurve,
+                                    builder: (context, child) {
+                                      final t = _controlsCurve.value;
+                                      return Opacity(
+                                        opacity: t.clamp(0.0, 1.0),
+                                        child: reduce
+                                            ? child
+                                            : Transform.translate(
+                                                offset: Offset(
+                                                  0,
+                                                  (1.0 - t) * -10.0,
+                                                ),
+                                                child: child,
+                                              ),
+                                      );
+                                    },
                                     child: _buildTopBar(playerWidth),
                                   ),
                                 ),
@@ -2873,13 +3245,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           ),
                         ),
                       ),
-                    ),
 
-                    // 17. Bottom Control Bar (RepaintBoundary + Slide + Opacity)
+                    // 17. Bottom Control Bar (compact mini-player HUD vs full control bar)
                     Focus(
                       skipTraversal: true,
+                      canRequestFocus: false,
                       onFocusChange: (hasFocus) {
-                        _controlsFocused = hasFocus;
+                        _bottomControlsFocused = hasFocus;
                         if (hasFocus) {
                           _revealControls();
                         } else {
@@ -2887,36 +3259,40 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         }
                       },
                       child: ExcludeFocus(
-                        excluding: !_showControls && !_controlsFocused,
+                        excluding: !_showControls && !_bottomControlsFocused,
                         child: ExcludeSemantics(
-                          excluding: !_showControls && !_controlsFocused,
+                          excluding: !_showControls && !_bottomControlsFocused,
                           child: Align(
                             alignment: Alignment.bottomCenter,
                             child: RepaintBoundary(
                               child: IgnorePointer(
                                 ignoring: !_showControls,
-                                child: AnimatedSlide(
-                                  offset: (_showControls || reduce)
-                                      ? Offset.zero
-                                      : const Offset(0, 0.14),
-                                  duration: BiliMotion.resolveDuration(
-                                    context,
-                                    _showControls
-                                        ? const Duration(milliseconds: 180)
-                                        : const Duration(milliseconds: 140),
-                                  ),
-                                  curve: BiliMotion.easeOut,
-                                  child: AnimatedOpacity(
-                                    opacity: _showControls ? 1.0 : 0.0,
-                                    duration: BiliMotion.resolveDuration(
-                                      context,
-                                      _showControls
-                                          ? const Duration(milliseconds: 180)
-                                          : const Duration(milliseconds: 140),
-                                    ),
-                                    curve: BiliMotion.easeOut,
-                                    child: _buildBottomControls(playerWidth),
-                                  ),
+                                child: AnimatedBuilder(
+                                  animation: _controlsCurve,
+                                  builder: (context, child) {
+                                    final t = _controlsCurve.value;
+                                    return Opacity(
+                                      opacity: t.clamp(0.0, 1.0),
+                                      child: reduce
+                                          ? child
+                                          : Transform.translate(
+                                              offset: Offset(
+                                                0,
+                                                (1.0 - t) * 10.0,
+                                              ),
+                                              child: child,
+                                            ),
+                                    );
+                                  },
+                                  child: isMiniPlayer
+                                      ? _buildMiniBottomControls(
+                                          playerWidth,
+                                          progressPaintingEnabled,
+                                        )
+                                      : _buildBottomControls(
+                                          playerWidth,
+                                          progressPaintingEnabled,
+                                        ),
                                 ),
                               ),
                             ),
@@ -2925,13 +3301,33 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                       ),
                     ),
 
-                    // 18. Persistent 2.5px Bottom Mini Progress Bar (crossfade 140ms)
+                    // 18. Persistent 2.5px Bottom Mini Progress Bar (gated when hidden!)
                     if (!widget.isLive)
                       ValueListenableBuilder<DanmakuSettings>(
                         valueListenable: AppState.instance.danmakuNotifier,
                         builder: (context, dm, _) {
                           final showMini =
                               !_showControls && dm.showMiniProgressBar;
+                          Widget buildMiniBar() {
+                            final total =
+                                _duration.value.inMilliseconds.toDouble();
+                            final played = total > 0
+                                ? (_position.value.inMilliseconds / total)
+                                    .clamp(0.0, 1.0)
+                                : 0.0;
+                            final buf = total > 0
+                                ? (_buffered.value.inMilliseconds / total)
+                                    .clamp(0.0, 1.0)
+                                : 0.0;
+                            return CustomPaint(
+                              painter: _MiniProgressPainter(
+                                playedFrac: played,
+                                bufferedFrac: buf,
+                                accentColor: accentColor,
+                              ),
+                            );
+                          }
+
                           return Positioned(
                             left: 0,
                             right: 0,
@@ -2944,37 +3340,15 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                   context,
                                   const Duration(milliseconds: 140),
                                 ),
-                                curve: BiliMotion.easeOut,
+                                curve: BiliMotion.easeOutExpo,
                                 child: RepaintBoundary(
-                                  child: AnimatedBuilder(
-                                    animation: Listenable.merge([
-                                      _position,
-                                      _duration,
-                                      _buffered,
-                                    ]),
-                                    builder: (context, _) {
-                                      final total = _duration
-                                          .value.inMilliseconds
-                                          .toDouble();
-                                      final played = total > 0
-                                          ? (_position.value.inMilliseconds /
-                                                  total)
-                                              .clamp(0.0, 1.0)
-                                          : 0.0;
-                                      final buf = total > 0
-                                          ? (_buffered.value.inMilliseconds /
-                                                  total)
-                                              .clamp(0.0, 1.0)
-                                          : 0.0;
-                                      return CustomPaint(
-                                        painter: _MiniProgressPainter(
-                                          playedFrac: played,
-                                          bufferedFrac: buf,
-                                          accentColor: accentColor,
-                                        ),
-                                      );
-                                    },
-                                  ),
+                                  child: showMini
+                                      ? AnimatedBuilder(
+                                          animation: _miniProgressListenable,
+                                          builder: (context, _) =>
+                                              buildMiniBar(),
+                                        )
+                                      : buildMiniBar(),
                                 ),
                               ),
                             ),
@@ -2982,100 +3356,112 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         },
                       ),
 
-                    // 19. Hover Vertical Volume Popover (anchored directly above Volume icon)
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      child: CompositedTransformFollower(
-                        link: _volumeLayerLink,
-                        showWhenUnlinked: false,
-                        targetAnchor: Alignment.topCenter,
-                        followerAnchor: Alignment.bottomCenter,
-                        offset: const Offset(0, 2),
-                        child: BiliOriginPopover(
-                          visible: _showControls && _volumeHovering,
-                          origin: Alignment.bottomCenter,
-                          builder: (_) => _buildVolumePopover(),
+                    // 19. Hover Vertical Volume Popover (anchored cleanly above progress bar)
+                    if (!isMiniPlayer)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        child: CompositedTransformFollower(
+                          link: _volumeLayerLink,
+                          showWhenUnlinked: false,
+                          targetAnchor: Alignment.topCenter,
+                          followerAnchor: Alignment.bottomCenter,
+                          offset: const Offset(0, 2),
+                          child: BiliOriginPopover(
+                            visible: _showControls && _volumeHovering,
+                            origin: Alignment.bottomCenter,
+                            builder: (_) => _buildVolumePopover(),
+                          ),
                         ),
                       ),
-                    ),
 
                     // 20. Trigger-Anchored Lazy Origin-Aware Player Popovers
-                    if (widget.qualities.isNotEmpty)
+                    if (!isMiniPlayer) ...[
+                      if (widget.qualities.isNotEmpty)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.quality,
+                          triggerKey: _qualityBtnKey,
+                          popoverWidth: 212,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildQualityPanel(popoverMaxHeight, safeW),
+                        ),
+                      if (widget.isLive && widget.liveLineLabels.length > 1)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.liveLine,
+                          triggerKey: _liveLineBtnKey,
+                          popoverWidth: 164,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildLiveLinePanel(popoverMaxHeight, safeW),
+                        ),
+                      if (!widget.isLive)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.speed,
+                          triggerKey: _speedBtnKey,
+                          popoverWidth: 132,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildSpeedPanel(popoverMaxHeight, safeW),
+                        ),
+                      if (_danmakuAvailable)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.danmaku,
+                          triggerKey: _dmSettingsBtnKey,
+                          popoverWidth: 336,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) => _buildDanmakuSettingsPanel(
+                            popoverMaxHeight,
+                            safeW,
+                          ),
+                        ),
+                      if (!widget.isLive && _canSendDanmaku)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.danmakuSendStyle,
+                          triggerKey: _dmStyleBtnKey,
+                          popoverWidth: 280,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildDanmakuSendStylePanel(safeW),
+                        ),
                       _buildAnchoredPopover(
-                        popover: _PlayerPopover.quality,
-                        triggerKey: _qualityBtnKey,
-                        popoverWidth: 212,
+                        popover: _PlayerPopover.settings,
+                        triggerKey: _settingsBtnKey,
+                        popoverWidth: 318,
                         playerWidth: playerWidth,
-                        builder: (_) => _buildQualityPanel(popoverMaxHeight),
+                        builder: (_, safeW) =>
+                            _buildPlayerSettingsPanel(popoverMaxHeight, safeW),
                       ),
-                    if (widget.isLive && widget.liveLineLabels.length > 1)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.liveLine,
-                        triggerKey: _liveLineBtnKey,
-                        popoverWidth: 164,
-                        playerWidth: playerWidth,
-                        builder: (_) => _buildLiveLinePanel(popoverMaxHeight),
-                      ),
-                    if (!widget.isLive)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.speed,
-                        triggerKey: _speedBtnKey,
-                        popoverWidth: 132,
-                        playerWidth: playerWidth,
-                        builder: (_) => _buildSpeedPanel(popoverMaxHeight),
-                      ),
-                    if (_danmakuAvailable)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.danmaku,
-                        triggerKey: _dmSettingsBtnKey,
-                        popoverWidth: 336,
-                        playerWidth: playerWidth,
-                        builder: (_) =>
-                            _buildDanmakuSettingsPanel(popoverMaxHeight),
-                      ),
-                    if (!widget.isLive && _canSendDanmaku)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.danmakuSendStyle,
-                        triggerKey: _dmStyleBtnKey,
-                        popoverWidth: 280,
-                        playerWidth: playerWidth,
-                        builder: (_) => _buildDanmakuSendStylePanel(),
-                      ),
-                    _buildAnchoredPopover(
-                      popover: _PlayerPopover.settings,
-                      triggerKey: _settingsBtnKey,
-                      popoverWidth: 318,
-                      playerWidth: playerWidth,
-                      builder: (_) =>
-                          _buildPlayerSettingsPanel(popoverMaxHeight),
-                    ),
-                    if (!widget.isLive && widget.subtitleTracks.isNotEmpty)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.subtitle,
-                        triggerKey: _subtitleBtnKey,
-                        popoverWidth: 272,
-                        playerWidth: playerWidth,
-                        builder: (_) => _buildSubtitlePanel(popoverMaxHeight),
-                      ),
-                    if (!widget.isLive && widget.chapters.isNotEmpty)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.chapters,
-                        triggerKey: _chaptersBtnKey,
-                        popoverWidth: 300,
-                        playerWidth: playerWidth,
-                        builder: (_) => _buildChaptersPanel(popoverMaxHeight),
-                      ),
-                    if (!widget.isLive &&
-                        widget.episodes.length > 1 &&
-                        widget.onSelectEpisode != null)
-                      _buildAnchoredPopover(
-                        popover: _PlayerPopover.episodes,
-                        triggerKey: _episodesBtnKey,
-                        popoverWidth: 300,
-                        playerWidth: playerWidth,
-                        builder: (_) => _buildEpisodesPanel(popoverMaxHeight),
-                      ),
+                      if (!widget.isLive && widget.subtitleTracks.isNotEmpty)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.subtitle,
+                          triggerKey: _subtitleBtnKey,
+                          popoverWidth: 272,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildSubtitlePanel(popoverMaxHeight, safeW),
+                        ),
+                      if (!widget.isLive && widget.chapters.isNotEmpty)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.chapters,
+                          triggerKey: _chaptersBtnKey,
+                          popoverWidth: 300,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildChaptersPanel(popoverMaxHeight, safeW),
+                        ),
+                      if (!widget.isLive &&
+                          widget.episodes.length > 1 &&
+                          widget.onSelectEpisode != null)
+                        _buildAnchoredPopover(
+                          popover: _PlayerPopover.episodes,
+                          triggerKey: _episodesBtnKey,
+                          popoverWidth: 300,
+                          playerWidth: playerWidth,
+                          builder: (_, safeW) =>
+                              _buildEpisodesPanel(popoverMaxHeight, safeW),
+                        ),
+                    ],
                   ],
                 );
               },
@@ -3189,7 +3575,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   // ===========================================================================
 
   Widget _buildPostRollOverlay(double playerWidth, double playerHeight) {
-    final related = widget.relatedVideos.take(4).toList();
+    final isTiny = playerWidth < 460 || playerHeight < 250;
+    final related = isTiny ? const <VideoItem>[] : widget.relatedVideos.take(4).toList();
     final isCompact = playerWidth < 680 || playerHeight < 360;
     final showCountdownBanner = _autoNextCountdown > 0;
     final nextTitle = _resolveNextUpTitle();
@@ -3197,10 +3584,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     return Container(
       color: const Color(0xD9101216),
       padding: EdgeInsets.fromLTRB(
-        isCompact ? 16 : 28,
-        54,
-        isCompact ? 16 : 28,
-        74,
+        isTiny ? 12 : (isCompact ? 16 : 28),
+        isTiny ? 12 : 54,
+        isTiny ? 12 : (isCompact ? 16 : 28),
+        isTiny ? 48 : 74,
       ),
       child: Center(
         child: Scrollbar(
@@ -3209,210 +3596,233 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             controller: _postRollScrollCtrl,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 740),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (showCountdownBanner) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 11,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(
-                          width: 30,
-                          height: 30,
-                          child: AnimatedBuilder(
-                            animation: _postRollCountdownCtrl,
-                            builder: (context, _) {
-                              return Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  CustomPaint(
-                                    size: const Size.square(30),
-                                    painter: _CircleProgressPainter(
-                                      progress:
-                                          1.0 - _postRollCountdownCtrl.value,
-                                      color: BiliTheme.biliPink,
-                                      trackColor: Colors.white24,
-                                      strokeWidth: 2.4,
-                                    ),
-                                  ),
-                                  Text(
-                                    '$_autoNextCountdown',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      fontFeatures: [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (showCountdownBanner) ...[
+                    Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isTiny ? 10 : 16,
+                        vertical: isTiny ? 8 : 11,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(BiliTheme.rLg),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                '${_autoNextCountdown}s 后自动播放下一集',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 11.5,
-                                  fontFeatures: [FontFeature.tabularFigures()],
+                              SizedBox(
+                                width: 30,
+                                height: 30,
+                                child: AnimatedBuilder(
+                                  animation: _postRollCountdownCtrl,
+                                  builder: (context, _) {
+                                    return Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        CustomPaint(
+                                          size: const Size.square(30),
+                                          painter: _CircleProgressPainter(
+                                            progress: 1.0 -
+                                                _postRollCountdownCtrl.value,
+                                            color: BiliTheme.biliPink,
+                                            trackColor: Colors.white24,
+                                            strokeWidth: 2.4,
+                                          ),
+                                        ),
+                                        Text(
+                                          '$_autoNextCountdown',
+                                          style: BiliTheme.textStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
                               ),
-                              Text(
-                                nextTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
+                              const SizedBox(width: 10),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: isTiny ? 180 : 300,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '${_autoNextCountdown}s 后自动播放下一集',
+                                      style: BiliTheme.textStyle(
+                                        color: Colors.white70,
+                                        fontSize: 11.5,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      nextTitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: BiliTheme.textStyle(
+                                        color: Colors.white,
+                                        fontSize: isTiny ? 12.5 : 13.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 14),
-                        BiliPressScale(
-                          child: FilledButton(
-                            onPressed: _playNextFromPostRoll,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: BiliTheme.biliPink,
-                              minimumSize: const Size(76, 32),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              BiliPressScale(
+                                child: FilledButton(
+                                  onPressed: _playNextFromPostRoll,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: BiliTheme.biliPink,
+                                    minimumSize: const Size(76, 32),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    textStyle: BiliTheme.textStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  child: const Text('立即播放'),
+                                ),
                               ),
-                              textStyle: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                              const SizedBox(width: 8),
+                              BiliPressScale(
+                                child: OutlinedButton(
+                                  onPressed: _cancelPostRollCountdown,
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white70,
+                                    side: const BorderSide(color: Colors.white24),
+                                    minimumSize: const Size(72, 32),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    textStyle: BiliTheme.textStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w400,
+                                    ),
+                                  ),
+                                  child: const Text('取消连播'),
+                                ),
                               ),
-                            ),
-                            child: const Text('立即播放'),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        BiliPressScale(
-                          child: OutlinedButton(
-                            onPressed: _cancelPostRollCountdown,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white70,
-                              side: const BorderSide(color: Colors.white24),
-                              minimumSize: const Size(72, 32),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                              textStyle: const TextStyle(fontSize: 12),
-                            ),
-                            child: const Text('取消连播'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ] else ...[
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        '播放已结束',
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                        ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      if (widget.hasNextEpisode) ...[
-                        BiliPressScale(
-                          child: FilledButton(
-                            onPressed: _playNextFromPostRoll,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: BiliTheme.biliPink,
-                              minimumSize: const Size(82, 32),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              textStyle: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            child: const Text('播放下一集'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                ],
-
-                // Related video preview cards (up to 4)
-                if (related.isNotEmpty) ...[
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    alignment: WrapAlignment.center,
-                    children: related.map((v) {
-                      final cardW = isCompact ? 142.0 : 166.0;
-                      return _buildPostRollVideoCard(v, cardW);
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-
-                // Replay Action Pill
-                BiliPressScale(
-                  onTap: _replayCurrentVideo,
-                  semanticLabel: '重播',
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
                     ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: Colors.white24),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
+                    SizedBox(height: isTiny ? 10 : 16),
+                  ] else ...[
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.center,
                       children: [
-                        BiliRefreshVectorIcon(color: Colors.white, size: 15),
-                        SizedBox(width: 6),
                         Text(
-                          '重播',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                          '播放已结束',
+                          style: BiliTheme.textStyle(
+                            color: Colors.white70,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
+                        if (widget.hasNextEpisode)
+                          BiliPressScale(
+                            child: FilledButton(
+                              onPressed: _playNextFromPostRoll,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: BiliTheme.biliPink,
+                                minimumSize: const Size(82, 32),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                textStyle: BiliTheme.textStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              child: const Text('播放下一集'),
+                            ),
+                          ),
                       ],
                     ),
+                    SizedBox(height: isTiny ? 10 : 14),
+                  ],
+
+                  // Related video preview cards (up to 4)
+                  if (related.isNotEmpty) ...[
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      alignment: WrapAlignment.center,
+                      children: related.map((v) {
+                        final cardW = isCompact ? 142.0 : 166.0;
+                        return _buildPostRollVideoCard(v, cardW);
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+
+                  // Replay Action Pill
+                  BiliPressScale(
+                    onTap: _replayCurrentVideo,
+                    semanticLabel: '重播',
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white24),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const BiliRefreshVectorIcon(
+                            color: Colors.white,
+                            size: 15,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '重播',
+                            style: BiliTheme.textStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
         ),
       ),
     );
@@ -3440,7 +3850,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     url: video.cover,
                     width: width,
                     height: thumbH,
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(BiliTheme.rMd),
                     thumbType: BiliThumbType.smallThumb,
                   ),
                   if (video.duration > 0)
@@ -3454,15 +3864,15 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         ),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         ),
                         child: Text(
                           FormatUtils.formatDuration(video.duration),
-                          style: const TextStyle(
+                          style: BiliTheme.textStyle(
                             color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ),
@@ -3474,11 +3884,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 FormatUtils.safeText(video.title, '相关推荐'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: BiliTheme.textStyle(
                   color: Colors.white,
                   fontSize: 11.5,
                   height: 1.3,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: FontWeight.w400,
                 ),
               ),
             ],
@@ -3491,6 +3901,32 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   // ===========================================================================
   // TOP & BOTTOM CONTROL BARS
   // ===========================================================================
+
+  Widget _playerIconBtn({
+    required String tooltip,
+    required Widget icon,
+    required VoidCallback? onPressed,
+    BoxConstraints? constraints,
+    bool preferBelow = false,
+  }) {
+    return BiliTooltip(
+      message: tooltip,
+      preferBelow: preferBelow,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: BiliPressScale(
+          enabled: onPressed != null,
+          child: IconButton(
+            padding: EdgeInsets.zero,
+            constraints: constraints,
+            icon: icon,
+            onPressed: onPressed,
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _buildTopBar(double playerWidth) {
     final isCompact = playerWidth < 680;
@@ -3509,8 +3945,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       child: Row(
         children: [
           if (widget.isFullscreen || widget.isWebFullscreen)
-            IconButton(
+            _playerIconBtn(
               tooltip: '退出全屏 (Esc)',
+              preferBelow: true,
               icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
               onPressed: () {
                 if (widget.isFullscreen) {
@@ -3525,39 +3962,45 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               widget.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: BiliTheme.textStyle(
                 color: Colors.white,
                 fontSize: 14,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w400,
               ),
             ),
           ),
           if (hasAb && !widget.isLive) ...[
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                setState(() {
-                  _abPointA = null;
-                  _abPointB = null;
-                });
-                _showHud('已清除 A-B 循环');
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: BiliTheme.biliPink.withValues(alpha: 0.25),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: BiliTheme.biliPink.withValues(alpha: 0.7),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() {
+                    _abPointA = null;
+                    _abPointB = null;
+                  });
+                  _showHud('已清除 A-B 循环');
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
                   ),
-                ),
-                child: Text(
-                  'A-B ${_abPointA != null ? FormatUtils.formatDurationObj(_abPointA!) : '--'} ~ ${_abPointB != null ? FormatUtils.formatDurationObj(_abPointB!) : '--'}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                  decoration: BoxDecoration(
+                    color: BiliTheme.biliPink.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: BiliTheme.biliPink.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  child: Text(
+                    'A-B ${_abPointA != null ? FormatUtils.formatDurationObj(_abPointA!) : '--'} ~ ${_abPointB != null ? FormatUtils.formatDurationObj(_abPointB!) : '--'}',
+                    style: BiliTheme.textStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
               ),
@@ -3573,10 +4016,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               ),
               child: Text(
                 '${widget.onlineTotal} 人正在看',
-                style: const TextStyle(
+                style: BiliTheme.textStyle(
                   color: Colors.white70,
                   fontSize: 11.5,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -3587,16 +4030,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: BiliTheme.biliPink,
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(BiliTheme.rXs),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  BiliLiveEqualizerIcon(color: Colors.white, size: 11),
-                  SizedBox(width: 4),
+                  const BiliLiveEqualizerIcon(color: Colors.white, size: 11),
+                  const SizedBox(width: 4),
                   Text(
                     'LIVE',
-                    style: TextStyle(
+                    style: BiliTheme.textStyle(
                       color: Colors.white,
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -3605,8 +4048,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 ],
               ),
             ),
-          IconButton(
+          _playerIconBtn(
             tooltip: _alwaysOnTop ? '取消窗口置顶' : '窗口置顶小窗',
+            preferBelow: true,
+            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
             icon: Icon(
               _alwaysOnTop ? Icons.push_pin_rounded : Icons.push_pin_outlined,
               color: _alwaysOnTop ? BiliTheme.biliPink : Colors.white70,
@@ -3614,8 +4059,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             ),
             onPressed: _toggleAlwaysOnTop,
           ),
-          IconButton(
+          _playerIconBtn(
             tooltip: '截取当前画面 (S)',
+            preferBelow: true,
+            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
             icon: const Icon(
               Icons.camera_alt_outlined,
               color: Colors.white70,
@@ -3628,7 +4075,186 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildBottomControls(double playerWidth) {
+  /// Streamlined compact HUD for floating mini-player / PiP (`< 460px` or `isPipMode`):
+  /// Play/Pause, compact tabular timecode, mute/volume toggle, restore & fullscreen
+  /// with zero `RenderFlex overflow`.
+  Widget _buildMiniBottomControls(
+    double playerWidth,
+    bool progressPaintingEnabled,
+  ) {
+    const miniConstraints = BoxConstraints.tightFor(width: 30, height: 30);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 14, 8, 4),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Color(0xE6000000)],
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!widget.isLive)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: BiliProgressBar(
+                positionNotifier: _position,
+                durationNotifier: _duration,
+                bufferedNotifier: _buffered,
+                videoShot: widget.videoShot,
+                chapters: widget.chapters,
+                highEnergyCurve: const [],
+                showHighEnergy: false,
+                paintingEnabled: progressPaintingEnabled,
+                onSeek: (target) {
+                  _dismissPostRoll();
+                  _danmakuOverlayKey.currentState?.dismissInspection();
+                  _player.seek(target);
+                  _revealControls();
+                },
+                onScrubStateChanged: (scrubbing) {
+                  _scrubbing = scrubbing;
+                  _revealControls();
+                },
+              ),
+            ),
+          Row(
+            children: [
+              ValueListenableBuilder<bool>(
+                valueListenable: _playing,
+                builder: (context, playing, _) {
+                  return _playerIconBtn(
+                    tooltip: playing ? '暂停 (Space)' : '播放 (Space)',
+                    constraints: miniConstraints,
+                    icon: BiliPlayPauseVectorIcon(
+                      playing: playing,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                    onPressed: () => _togglePlayPause(showHudText: false),
+                  );
+                },
+              ),
+              if (widget.isLive)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: BiliTheme.biliPink,
+                      borderRadius: BorderRadius.circular(BiliTheme.rXs),
+                    ),
+                    child: Text(
+                      'LIVE',
+                      style: BiliTheme.textStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Expanded(
+                  child: ValueListenableBuilder<Duration>(
+                    valueListenable: _position,
+                    builder: (context, pos, _) {
+                      return ValueListenableBuilder<Duration>(
+                        valueListenable: _duration,
+                        builder: (context, dur, _) {
+                          final leftStr = _showRemainingTime
+                              ? '-${FormatUtils.formatDurationObj(dur > pos ? dur - pos : Duration.zero)}'
+                              : FormatUtils.formatDurationObj(pos);
+                          final rightStr = FormatUtils.formatDurationObj(dur);
+                          return MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(
+                                () => _showRemainingTime = !_showRemainingTime,
+                              ),
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: Text(
+                                  '$leftStr / $rightStr',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: BiliTheme.textStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              if (widget.isLive) const Spacer(),
+              Listener(
+                onPointerSignal: (sig) {
+                  if (sig is PointerScrollEvent) {
+                    if (sig.scrollDelta.dy < 0) {
+                      _adjustVolume(5);
+                    } else if (sig.scrollDelta.dy > 0) {
+                      _adjustVolume(-5);
+                    }
+                  }
+                },
+                child: _playerIconBtn(
+                  tooltip: _volume == 0 ? '取消静音 (M)' : '静音 (M) · 滚轮调音量',
+                  constraints: miniConstraints,
+                  icon: BiliVolumeVectorIcon(
+                    level: _volume == 0 ? 0 : (_volume < 50 ? 1 : 2),
+                    color: Colors.white,
+                    size: 17,
+                  ),
+                  onPressed: _toggleMute,
+                ),
+              ),
+              if (widget.onTogglePip != null && widget.isPipMode)
+                _playerIconBtn(
+                  tooltip: '返回主窗口',
+                  constraints: miniConstraints,
+                  icon: const BiliPipIcon(
+                    active: true,
+                    color: BiliTheme.biliPink,
+                    size: 17,
+                  ),
+                  onPressed: widget.onTogglePip,
+                ),
+              _playerIconBtn(
+                tooltip: widget.isFullscreen ? '退出全屏 (Esc)' : '全屏 (F)',
+                constraints: miniConstraints,
+                icon: BiliFullscreenIcon(
+                  active: widget.isFullscreen,
+                  color: Colors.white,
+                  size: 17,
+                ),
+                onPressed: _toggleFullscreen,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomControls(
+    double playerWidth,
+    bool progressPaintingEnabled,
+  ) {
     final isCompact = playerWidth < 680;
     final showEmbeddedDanmaku = !widget.isLive &&
         _canSendDanmaku &&
@@ -3679,6 +4305,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     chapters: widget.chapters,
                     highEnergyCurve: widget.highEnergyCurve,
                     showHighEnergy: dm.showHighEnergyBar,
+                    paintingEnabled: progressPaintingEnabled,
                     onSeek: (target) {
                       _dismissPostRoll();
                       _danmakuOverlayKey.currentState?.dismissInspection();
@@ -3694,14 +4321,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               },
             ),
 
-          // Responsive Control Row (guaranteed 0 overflow from 544px..1920px)
+          // Responsive Control Row (guaranteed 0 overflow from 460px..1920px)
           Row(
             children: [
               // Prev Episode (Authentic BiliNextEpisodeIcon reversed)
               if (!widget.isLive && widget.hasPrevEpisode && !isCompact)
-                IconButton(
+                _playerIconBtn(
                   tooltip: '上一P ([)',
-                  padding: EdgeInsets.zero,
                   constraints: iconBtnConstraints,
                   icon: const BiliNextEpisodeIcon(
                     color: Colors.white,
@@ -3715,9 +4341,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               ValueListenableBuilder<bool>(
                 valueListenable: _playing,
                 builder: (context, playing, _) {
-                  return IconButton(
+                  return _playerIconBtn(
                     tooltip: playing ? '暂停 (Space)' : '播放 (Space)',
-                    padding: EdgeInsets.zero,
                     constraints: iconBtnConstraints,
                     icon: BiliPlayPauseVectorIcon(
                       playing: playing,
@@ -3731,9 +4356,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
               // Next Episode (Authentic BiliNextEpisodeIcon)
               if (!widget.isLive && widget.hasNextEpisode)
-                IconButton(
+                _playerIconBtn(
                   tooltip: '下一P (])',
-                  padding: EdgeInsets.zero,
                   constraints: iconBtnConstraints,
                   icon: const BiliNextEpisodeIcon(
                     color: Colors.white,
@@ -3761,10 +4385,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Tooltip(
+                            BiliTooltip(
                               message: _showRemainingTime
                                   ? '点击切换已播放时间'
                                   : '点击切换剩余时间',
+                              preferBelow: false,
                               child: MouseRegion(
                                 cursor: SystemMouseCursors.click,
                                 child: GestureDetector(
@@ -3780,7 +4405,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                     ),
                                     child: Text(
                                       '$leftStr / $rightStr',
-                                      style: TextStyle(
+                                      style: BiliTheme.textStyle(
                                         color: Colors.white,
                                         fontSize: isCompact ? 11.5 : 12.5,
                                         fontFeatures: const [
@@ -3811,7 +4436,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                         '· ${activeChapter.content}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
+                                        style: BiliTheme.textStyle(
                                           color: Colors.white70,
                                           fontSize: 11.5,
                                         ),
@@ -3848,31 +4473,25 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               if (!widget.isLive &&
                   widget.episodes.length > 1 &&
                   widget.onSelectEpisode != null)
-                CompositedTransformTarget(
-                  link: _episodesLink,
-                  child: KeyedSubtree(
-                    key: _episodesBtnKey,
-                    child: _controlTextBtn(
-                      label: '选集',
-                      compact: isCompact,
-                      active: _activePopover == _PlayerPopover.episodes,
-                      onTap: () => _togglePopover(_PlayerPopover.episodes),
-                    ),
+                KeyedSubtree(
+                  key: _episodesBtnKey,
+                  child: _controlTextBtn(
+                    label: '选集',
+                    compact: isCompact,
+                    active: _activePopover == _PlayerPopover.episodes,
+                    onTap: () => _togglePopover(_PlayerPopover.episodes),
                   ),
                 ),
 
               // Video Chapters button (`view_points`)
               if (!widget.isLive && widget.chapters.isNotEmpty && !isCompact)
-                CompositedTransformTarget(
-                  link: _chaptersLink,
-                  child: KeyedSubtree(
-                    key: _chaptersBtnKey,
-                    child: _controlTextBtn(
-                      label: '章节',
-                      compact: isCompact,
-                      active: _activePopover == _PlayerPopover.chapters,
-                      onTap: () => _togglePopover(_PlayerPopover.chapters),
-                    ),
+                KeyedSubtree(
+                  key: _chaptersBtnKey,
+                  child: _controlTextBtn(
+                    label: '章节',
+                    compact: isCompact,
+                    active: _activePopover == _PlayerPopover.chapters,
+                    onTap: () => _togglePopover(_PlayerPopover.chapters),
                   ),
                 ),
 
@@ -3880,31 +4499,24 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               if (!widget.isLive &&
                   widget.subtitleTracks.isNotEmpty &&
                   !isCompact)
-                CompositedTransformTarget(
-                  link: _subtitleLink,
-                  child: KeyedSubtree(
-                    key: _subtitleBtnKey,
-                    child: Tooltip(
-                      message: _loadingSubtitle
-                          ? '字幕加载中...'
-                          : (_activeSubtitleTrack != null
-                              ? '字幕：${_activeSubtitleTrack!.lanDoc} (C)'
-                              : '字幕 (C)'),
-                      child: IconButton(
-                        padding: EdgeInsets.zero,
-                        constraints: iconBtnConstraints,
-                        icon: BiliSubtitleVectorIcon(
-                          active: _activeSubtitleTrack != null,
-                          color: (_activeSubtitleTrack != null ||
-                                  _activePopover == _PlayerPopover.subtitle)
-                              ? BiliTheme.biliPink
-                              : Colors.white,
-                          size: 19,
-                        ),
-                        onPressed: () =>
-                            _togglePopover(_PlayerPopover.subtitle),
-                      ),
+                KeyedSubtree(
+                  key: _subtitleBtnKey,
+                  child: _playerIconBtn(
+                    tooltip: _loadingSubtitle
+                        ? '字幕加载中...'
+                        : (_activeSubtitleTrack != null
+                            ? '字幕：${_activeSubtitleTrack!.lanDoc} (C)'
+                            : '字幕 (C)'),
+                    constraints: iconBtnConstraints,
+                    icon: BiliSubtitleVectorIcon(
+                      active: _activeSubtitleTrack != null,
+                      color: (_activeSubtitleTrack != null ||
+                              _activePopover == _PlayerPopover.subtitle)
+                          ? BiliTheme.biliPink
+                          : Colors.white,
+                      size: 19,
                     ),
+                    onPressed: () => _togglePopover(_PlayerPopover.subtitle),
                   ),
                 ),
 
@@ -3917,9 +4529,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     return Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        IconButton(
+                        _playerIconBtn(
                           tooltip: dm.enabled ? '关闭弹幕 (D)' : '开启弹幕 (D)',
-                          padding: EdgeInsets.zero,
                           constraints: iconBtnConstraints,
                           icon: BiliDanmakuToggleIcon(
                             enabled: dm.enabled,
@@ -3934,23 +4545,19 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                             );
                           },
                         ),
-                        CompositedTransformTarget(
-                          link: _dmSettingsLink,
-                          child: KeyedSubtree(
-                            key: _dmSettingsBtnKey,
-                            child: IconButton(
-                              tooltip: '弹幕设置',
-                              padding: EdgeInsets.zero,
-                              constraints: iconBtnConstraints,
-                              icon: BiliDanmakuSettingsIcon(
-                                color: _activePopover == _PlayerPopover.danmaku
-                                    ? BiliTheme.biliPink
-                                    : Colors.white,
-                                size: 19,
-                              ),
-                              onPressed: () =>
-                                  _togglePopover(_PlayerPopover.danmaku),
+                        KeyedSubtree(
+                          key: _dmSettingsBtnKey,
+                          child: _playerIconBtn(
+                            tooltip: '弹幕设置',
+                            constraints: iconBtnConstraints,
+                            icon: BiliDanmakuSettingsIcon(
+                              color: _activePopover == _PlayerPopover.danmaku
+                                  ? BiliTheme.biliPink
+                                  : Colors.white,
+                              size: 19,
                             ),
+                            onPressed: () =>
+                                _togglePopover(_PlayerPopover.danmaku),
                           ),
                         ),
                       ],
@@ -3960,47 +4567,38 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
               // Live CDN Line Switcher (`线路`)
               if (widget.isLive && widget.liveLineLabels.length > 1)
-                CompositedTransformTarget(
-                  link: _liveLineLink,
-                  child: KeyedSubtree(
-                    key: _liveLineBtnKey,
-                    child: _controlTextBtn(
-                      label: currentLineLabel,
-                      compact: isCompact,
-                      active: _activePopover == _PlayerPopover.liveLine,
-                      onTap: () => _togglePopover(_PlayerPopover.liveLine),
-                    ),
+                KeyedSubtree(
+                  key: _liveLineBtnKey,
+                  child: _controlTextBtn(
+                    label: currentLineLabel,
+                    compact: isCompact,
+                    active: _activePopover == _PlayerPopover.liveLine,
+                    onTap: () => _togglePopover(_PlayerPopover.liveLine),
                   ),
                 ),
 
               // Quality Selector Popover Trigger
               if (widget.qualities.isNotEmpty)
-                CompositedTransformTarget(
-                  link: _qualityLink,
-                  child: KeyedSubtree(
-                    key: _qualityBtnKey,
-                    child: _controlTextBtn(
-                      label: displayQualityLabel,
-                      compact: isCompact,
-                      active: _activePopover == _PlayerPopover.quality,
-                      onTap: () => _togglePopover(_PlayerPopover.quality),
-                    ),
+                KeyedSubtree(
+                  key: _qualityBtnKey,
+                  child: _controlTextBtn(
+                    label: displayQualityLabel,
+                    compact: isCompact,
+                    active: _activePopover == _PlayerPopover.quality,
+                    onTap: () => _togglePopover(_PlayerPopover.quality),
                   ),
                 ),
 
               // Playback Speed Popover Trigger
               if (!widget.isLive)
-                CompositedTransformTarget(
-                  link: _speedLink,
-                  child: KeyedSubtree(
-                    key: _speedBtnKey,
-                    child: _controlTextBtn(
-                      label: _speed == 1.0 ? '倍速' : '${_speed}x',
-                      compact: isCompact,
-                      active: _speed != 1.0 ||
-                          _activePopover == _PlayerPopover.speed,
-                      onTap: () => _togglePopover(_PlayerPopover.speed),
-                    ),
+                KeyedSubtree(
+                  key: _speedBtnKey,
+                  child: _controlTextBtn(
+                    label: _speed == 1.0 ? '倍速' : '${_speed}x',
+                    compact: isCompact,
+                    active: _speed != 1.0 ||
+                        _activePopover == _PlayerPopover.speed,
+                    onTap: () => _togglePopover(_PlayerPopover.speed),
                   ),
                 ),
 
@@ -4020,9 +4618,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   child: MouseRegion(
                     onEnter: (_) => _onVolumeHoverEnter(),
                     onExit: (_) => _onVolumeHoverExit(),
-                    child: IconButton(
+                    child: _playerIconBtn(
                       tooltip: '静音 (M) · 悬停/滚轮调节音量',
-                      padding: EdgeInsets.zero,
                       constraints: iconBtnConstraints,
                       icon: BiliVolumeVectorIcon(
                         level: _volume == 0 ? 0 : (_volume < 50 ? 1 : 2),
@@ -4037,30 +4634,25 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               ),
 
               // Pro Settings Gear (`BiliSettingsGearIcon`)
-              CompositedTransformTarget(
-                link: _settingsLink,
-                child: KeyedSubtree(
-                  key: _settingsBtnKey,
-                  child: IconButton(
-                    tooltip: '播放设置',
-                    padding: EdgeInsets.zero,
-                    constraints: iconBtnConstraints,
-                    icon: BiliSettingsGearIcon(
-                      color: _activePopover == _PlayerPopover.settings
-                          ? BiliTheme.biliPink
-                          : Colors.white,
-                      size: 19,
-                    ),
-                    onPressed: () => _togglePopover(_PlayerPopover.settings),
+              KeyedSubtree(
+                key: _settingsBtnKey,
+                child: _playerIconBtn(
+                  tooltip: '播放设置',
+                  constraints: iconBtnConstraints,
+                  icon: BiliSettingsGearIcon(
+                    color: _activePopover == _PlayerPopover.settings
+                        ? BiliTheme.biliPink
+                        : Colors.white,
+                    size: 19,
                   ),
+                  onPressed: () => _togglePopover(_PlayerPopover.settings),
                 ),
               ),
 
               // Picture-in-Picture (`画中画` BiliPipIcon)
               if (widget.onTogglePip != null && !widget.isFullscreen)
-                IconButton(
+                _playerIconBtn(
                   tooltip: widget.isPipMode ? '退出画中画' : '画中画小窗',
-                  padding: EdgeInsets.zero,
                   constraints: iconBtnConstraints,
                   icon: BiliPipIcon(
                     active: widget.isPipMode,
@@ -4074,9 +4666,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               if (widget.onToggleWidescreen != null &&
                   !widget.isFullscreen &&
                   !isCompact)
-                IconButton(
+                _playerIconBtn(
                   tooltip: widget.isWidescreen ? '退出宽屏 (T)' : '宽屏模式 (T)',
-                  padding: EdgeInsets.zero,
                   constraints: iconBtnConstraints,
                   icon: BiliWidescreenIcon(
                     active: widget.isWidescreen,
@@ -4091,9 +4682,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               if (widget.onToggleWebFullscreen != null &&
                   !widget.isFullscreen &&
                   !isCompact)
-                IconButton(
+                _playerIconBtn(
                   tooltip: widget.isWebFullscreen ? '退出网页全屏 (W)' : '网页全屏 (W)',
-                  padding: EdgeInsets.zero,
                   constraints: iconBtnConstraints,
                   icon: BiliWebFullscreenIcon(
                     active: widget.isWebFullscreen,
@@ -4106,9 +4696,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 ),
 
               // OS Fullscreen (`BiliFullscreenIcon`)
-              IconButton(
+              _playerIconBtn(
                 tooltip: widget.isFullscreen ? '退出全屏 (Esc)' : '全屏 (F)',
-                padding: EdgeInsets.zero,
                 constraints: iconBtnConstraints,
                 icon: BiliFullscreenIcon(
                   active: widget.isFullscreen,
@@ -4138,12 +4727,12 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       ),
       child: Row(
         children: [
-          CompositedTransformTarget(
-            link: _dmStyleLink,
-            child: KeyedSubtree(
-              key: _dmStyleBtnKey,
-              child: Tooltip(
-                message: '弹幕样式（字号 / 模式 / 颜色）',
+          KeyedSubtree(
+            key: _dmStyleBtnKey,
+            child: BiliTooltip(
+              message: '弹幕样式（字号 / 模式 / 颜色）',
+              preferBelow: false,
+              child: BiliPressScale(
                 child: InkWell(
                   onTap: () => _togglePopover(_PlayerPopover.danmakuSendStyle),
                   borderRadius: const BorderRadius.horizontal(
@@ -4156,7 +4745,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                       children: [
                         Text(
                           'A',
-                          style: TextStyle(
+                          style: BiliTheme.textStyle(
                             color:
                                 _activePopover == _PlayerPopover.danmakuSendStyle
                                     ? BiliTheme.biliPink
@@ -4187,19 +4776,24 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             child: TextField(
               controller: _danmakuInput,
               focusNode: _danmakuInputFocusNode,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
+              style: BiliTheme.textStyle(color: Colors.white, fontSize: 12),
               textInputAction: TextInputAction.send,
               onSubmitted: (_) => _submitEmbeddedDanmaku(),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 hintText: '发个友善的弹幕见证当下',
-                hintStyle: TextStyle(color: Colors.white54, fontSize: 11.5),
+                hintStyle: BiliTheme.textStyle(
+                  color: Colors.white54,
+                  fontSize: 11.5,
+                ),
                 filled: false,
                 isDense: true,
                 border: InputBorder.none,
                 focusedBorder: InputBorder.none,
                 enabledBorder: InputBorder.none,
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
               ),
             ),
           ),
@@ -4219,10 +4813,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               alignment: Alignment.center,
               child: Text(
                 _sendingDanmaku ? '发送中' : '发送',
-                style: const TextStyle(
+                style: BiliTheme.textStyle(
                   color: Colors.white,
                   fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -4233,6 +4827,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   Widget _buildVolumePopover() {
+    // Invisible bottom hover bridge clears the progress bar cleanly while keeping
+    // pointer hover continuous between the Volume button and vertical slider.
     return Listener(
       onPointerSignal: (sig) {
         if (sig is PointerScrollEvent) {
@@ -4246,16 +4842,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       child: MouseRegion(
         onEnter: (_) => _onVolumeHoverEnter(),
         onExit: (_) => _onVolumeHoverExit(),
-        // Invisible bottom hover bridge eliminates cursor flicker across the gap.
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 10),
+        child: Container(
+          color: Colors.transparent,
+          padding: EdgeInsets.only(bottom: widget.isLive ? 10.0 : 34.0),
           child: Container(
             width: 44,
             height: 148,
             padding: const EdgeInsets.symmetric(vertical: 10),
             decoration: BoxDecoration(
               color: const Color(0xF018191C),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(BiliTheme.rMd),
               border: Border.all(color: Colors.white12),
               boxShadow: const [
                 BoxShadow(
@@ -4269,11 +4865,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               children: [
                 Text(
                   '${_volume.round()}',
-                  style: const TextStyle(
+                  style: BiliTheme.textStyle(
                     color: Colors.white,
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -4283,8 +4879,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     child: SliderTheme(
                       data: SliderTheme.of(context).copyWith(
                         trackHeight: 3.0,
-                        thumbShape:
-                            const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 5.5,
+                        ),
                         overlayShape:
                             const RoundSliderOverlayShape(overlayRadius: 10),
                         activeTrackColor: BiliTheme.biliPink,
@@ -4312,16 +4909,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   // POPOVER PANELS
   // ===========================================================================
 
-  Widget _buildDanmakuSendStylePanel() {
+  Widget _buildDanmakuSendStylePanel(double width) {
     return Material(
       color: const Color(0xF018191C),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(BiliTheme.rLg),
       clipBehavior: Clip.antiAlias,
       child: Container(
-        width: 280,
+        width: width,
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(BiliTheme.rLg),
           border: Border.all(color: Colors.white12),
         ),
         child: Column(
@@ -4476,9 +5073,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildLiveLinePanel(double maxHeight) {
+  Widget _buildLiveLinePanel(double maxHeight, double width) {
     return _ScrollablePopoverShell(
-      width: 164,
+      width: width,
       maxHeight: maxHeight,
       title: '直播线路',
       onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -4530,12 +5127,12 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildQualityPanel(double maxHeight) {
+  Widget _buildQualityPanel(double maxHeight, double width) {
     final isLoggedIn = AppState.instance.isLoggedIn;
     final isVip = AppState.instance.currentUser?.isVip ?? false;
 
     return _ScrollablePopoverShell(
-      width: 212,
+      width: width,
       maxHeight: maxHeight,
       title: '清晰度',
       onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -4599,18 +5196,18 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   if (badge.isNotEmpty) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 4.5,
+                        horizontal: 5,
                         vertical: 1.5,
                       ),
                       decoration: BoxDecoration(
                         color: badgeColor,
-                        borderRadius: BorderRadius.circular(3.5),
+                        borderRadius: BorderRadius.circular(BiliTheme.rXs),
                       ),
                       child: Text(
                         badge,
-                        style: const TextStyle(
+                        style: BiliTheme.textStyle(
                           color: Colors.white,
-                          fontSize: 9.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -4632,9 +5229,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildSpeedPanel(double maxHeight) {
+  Widget _buildSpeedPanel(double maxHeight, double width) {
     return _ScrollablePopoverShell(
-      width: 132,
+      width: width,
       maxHeight: maxHeight,
       title: '倍速',
       onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -4686,9 +5283,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildEpisodesPanel(double maxHeight) {
+  Widget _buildEpisodesPanel(double maxHeight, double width) {
     return _ScrollablePopoverShell(
-      width: 300,
+      width: width,
       maxHeight: maxHeight,
       title: '选集 (${widget.episodes.length})',
       onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -4776,17 +5373,23 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     required VoidCallback onTap,
     bool compact = false,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 5),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: active ? BiliTheme.biliPink : Colors.white,
-            fontSize: compact ? 11.5 : 12.5,
-            fontWeight: FontWeight.w600,
+    return BiliPressScale(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(BiliTheme.rSm),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 5 : 7,
+            vertical: 5,
+          ),
+          child: Text(
+            label,
+            style: BiliTheme.textStyle(
+              color: active ? BiliTheme.biliPink : Colors.white,
+              fontSize: compact ? 11.5 : 12.5,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
       ),
@@ -4868,12 +5471,15 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 ),
               ),
               const SizedBox(width: 4),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _toggleStatsOverlay,
-                child: const Padding(
-                  padding: EdgeInsets.all(2),
-                  child: Icon(Icons.close, color: Colors.white60, size: 15),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _toggleStatsOverlay,
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.close, color: Colors.white60, size: 15),
+                  ),
                 ),
               ),
             ],
@@ -4925,19 +5531,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildPlayerSettingsPanel(double maxHeight) {
+  Widget _buildPlayerSettingsPanel(double maxHeight, double width) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        AppState.instance,
-        AppState.instance.danmakuNotifier,
-      ]),
+      listenable: _playerSettingsListenable,
       builder: (context, _) {
         final autoNext = AppState.instance.autoNextPart;
         final loudness = AppState.instance.loudnessNorm;
         final dmCfg = AppState.instance.danmakuSettings;
 
         return _ScrollablePopoverShell(
-          width: 318,
+          width: width,
           maxHeight: maxHeight,
           title: '播放器高级设置',
           onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -5189,7 +5792,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildSubtitlePanel(double maxHeight) {
+  Widget _buildSubtitlePanel(double maxHeight, double width) {
     final secondaryCandidates = _activeSubtitleTrack == null
         ? const <SubtitleTrackInfo>[]
         : widget.subtitleTracks
@@ -5197,7 +5800,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             .toList();
 
     return _ScrollablePopoverShell(
-      width: 272,
+      width: width,
       maxHeight: maxHeight,
       title: '官方 / AI 字幕 (C)',
       onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -5207,15 +5810,21 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         children: [
           Row(
             children: [
-              const Text(
+              Text(
                 '主字幕轨道',
-                style: TextStyle(color: Colors.white60, fontSize: 11),
+                style: BiliTheme.textStyle(
+                  color: Colors.white60,
+                  fontSize: 11,
+                ),
               ),
               if (_loadingSubtitle) ...[
                 const SizedBox(width: 6),
-                const Text(
+                Text(
                   '加载中...',
-                  style: TextStyle(color: BiliTheme.biliPink, fontSize: 10.5),
+                  style: BiliTheme.textStyle(
+                    color: BiliTheme.biliPink,
+                    fontSize: 11,
+                  ),
                 ),
               ],
             ],
@@ -5241,15 +5850,21 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             const SizedBox(height: 8),
             Row(
               children: [
-                const Text(
+                Text(
                   '双语副字幕',
-                  style: TextStyle(color: Colors.white60, fontSize: 11),
+                  style: BiliTheme.textStyle(
+                    color: Colors.white60,
+                    fontSize: 11,
+                  ),
                 ),
                 if (_loadingSecondarySubtitle) ...[
                   const SizedBox(width: 6),
-                  const Text(
+                  Text(
                     '加载中...',
-                    style: TextStyle(color: BiliTheme.biliPink, fontSize: 10.5),
+                    style: BiliTheme.textStyle(
+                      color: BiliTheme.biliPink,
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ],
@@ -5356,9 +5971,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildChaptersPanel(double maxHeight) {
+  Widget _buildChaptersPanel(double maxHeight, double width) {
     return _ScrollablePopoverShell(
-      width: 300,
+      width: width,
       maxHeight: maxHeight,
       title: '视频章节 (${widget.chapters.length})',
       onClose: () => setState(() => _activePopover = _PlayerPopover.none),
@@ -5451,7 +6066,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
   }
 
-  Widget _buildDanmakuSettingsPanel(double maxHeight) {
+  Widget _buildDanmakuSettingsPanel(double maxHeight, double width) {
     final loadedTotal =
         widget.danmakuCount > 0 ? widget.danmakuCount : widget.danmakus.length;
 
@@ -5460,7 +6075,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       builder: (context, cfg, _) {
         final densityVal = cfg.densityLevel.clamp(0, 10);
         return _ScrollablePopoverShell(
-          width: 336,
+          width: width,
           maxHeight: maxHeight,
           title: '弹幕设置',
           headerTrailing: Row(
@@ -5733,7 +6348,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         backgroundColor: BiliTheme.biliPink,
                         minimumSize: const Size(48, 30),
                         padding: const EdgeInsets.symmetric(horizontal: 10),
-                        textStyle: const TextStyle(fontSize: 11.5),
+                        textStyle: BiliTheme.textStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       child: const Text('屏蔽'),
                     ),
@@ -5799,19 +6417,23 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                             ),
                           ),
                           const SizedBox(width: 4),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              final next = List<String>.from(cfg.blockedKeywords)
-                                ..remove(kw);
-                              AppState.instance.updateDanmakuSettings(
-                                cfg.copyWith(blockedKeywords: next),
-                              );
-                            },
-                            child: const Icon(
-                              Icons.close,
-                              size: 12,
-                              color: Colors.white54,
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                final next =
+                                    List<String>.from(cfg.blockedKeywords)
+                                      ..remove(kw);
+                                AppState.instance.updateDanmakuSettings(
+                                  cfg.copyWith(blockedKeywords: next),
+                                );
+                              },
+                              child: const Icon(
+                                Icons.close,
+                                size: 12,
+                                color: Colors.white54,
+                              ),
                             ),
                           ),
                         ],
@@ -6198,10 +6820,11 @@ class _ScrollablePopoverShellState extends State<_ScrollablePopoverShell> {
                     header: true,
                     child: Text(
                       widget.title,
-                      style: const TextStyle(
+                      style: BiliTheme.textStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),

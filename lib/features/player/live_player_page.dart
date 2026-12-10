@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
 import '../../core/api/bili_http_client.dart';
 import '../../core/api/live_ws_client.dart';
 import '../../core/api/video_api.dart';
@@ -68,6 +69,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   final FocusNode _chatFocusNode = FocusNode();
 
   final List<_LiveChatMessage> _messages = [];
+  final ValueNotifier<List<_LiveChatMessage>> _messagesNotifier =
+      ValueNotifier(const []);
+  final List<_LiveChatMessage> _pendingChatBatch = [];
+  Timer? _chatBatchTimer;
   final Set<String> _seenHistoryKeys = {};
   final List<({String text, DateTime sentAt})> _recentSelfSent = [];
 
@@ -78,6 +83,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   bool _loadingChat = true;
   bool _sendingChat = false;
+  bool _chatSendHovered = false;
   bool _showChatPanel = true;
 
   LivePlayInfo? _liveInfo;
@@ -101,12 +107,15 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   bool _isWebFullscreen = false;
   bool _isFullscreen = false;
 
-  int _loadSeq = 0;
+  int _mediaSeq = 0;
+  int _streamSeq = 0;
+  int _wsSeq = 0;
   int _msgCounter = 0;
 
   @override
   void initState() {
     super.initState();
+    _mediaSeq++;
     _realRoomId = widget.room.roomId;
     _streamerUid = widget.room.uid;
     _title = FormatUtils.safeText(widget.room.title, '直播间');
@@ -117,8 +126,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   @override
   void dispose() {
-    _loadSeq++;
+    _mediaSeq++;
+    _streamSeq++;
+    _wsSeq++;
+    _chatBatchTimer?.cancel();
+    _chatBatchTimer = null;
+    _pendingChatBatch.clear();
     _disposeWs();
+    _messagesNotifier.dispose();
     _liveDanmakuController.dispose();
     _chatScrollCtrl.dispose();
     _chatInput.dispose();
@@ -133,6 +148,24 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _wsConnSub = null;
     _wsClient?.dispose();
     _wsClient = null;
+    _wsConnected = false;
+  }
+
+  void _exitFullscreenModes() {
+    if (_isFullscreen) {
+      try {
+        final win = WindowManager.instance.getCurrent();
+        if (win != null && win.isFullScreen) {
+          win.isFullScreen = false;
+        }
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _isFullscreen = false;
+        _isWebFullscreen = false;
+      });
+    }
   }
 
   Future<bool> _ensureLogin() async {
@@ -141,15 +174,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     return ok == true;
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
+    BiliToast.show(context, msg, isError: isError);
   }
 
   Future<void> _loadStream({int? targetQn, bool reconnectWs = false}) async {
-    final seq = ++_loadSeq;
+    final sSeq = ++_streamSeq;
+    final mSeq = _mediaSeq;
     final reqQn = targetQn ?? _currentQn;
     setState(() {
       _loading = true;
@@ -161,7 +193,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         widget.room.roomId,
         qn: reqQn,
       );
-      if (!mounted || seq != _loadSeq) return;
+      if (!mounted || sSeq != _streamSeq) return;
 
       final resolvedRoomId =
           info.realRoomId > 0 ? info.realRoomId : widget.room.roomId;
@@ -172,7 +204,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         _liveInfo = info;
         _realRoomId = resolvedRoomId;
         _streamerUid = resolvedUid;
-        _currentQn = info.currentQn;
+        _currentQn = info.currentQn > 0 ? info.currentQn : reqQn;
         _currentLineIndex = 0;
         _streamUrl = info.streamUrl.isNotEmpty ? info.streamUrl : null;
         final nextTitle = FormatUtils.safeText(info.title, '');
@@ -190,14 +222,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       });
 
       if (resolvedUid > 0) {
-        unawaited(_loadStreamerFollowStatus(resolvedUid, seq));
+        unawaited(_loadStreamerFollowStatus(resolvedUid, mSeq));
       }
       if (reconnectWs) {
-        unawaited(_fetchInitialChatHistory(resolvedRoomId, seq));
-        unawaited(_connectLiveWs(resolvedRoomId, seq));
+        unawaited(_fetchInitialChatHistory(resolvedRoomId, mSeq));
+        unawaited(_connectLiveWs(resolvedRoomId));
       }
     } catch (e) {
-      if (!mounted || seq != _loadSeq) return;
+      if (!mounted || sSeq != _streamSeq) return;
       setState(() {
         _loading = false;
         _error = '直播流解析失败：${FormatUtils.friendlyError(e)}';
@@ -207,18 +239,18 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   void _switchLiveQuality(int qn) {
     if (qn == _currentQn) return;
-    setState(() => _currentQn = qn);
     _loadStream(targetQn: qn, reconnectWs: false);
   }
 
-  Future<void> _loadStreamerFollowStatus(int uid, int seq) async {
+  Future<void> _loadStreamerFollowStatus(int uid, int mediaSeq) async {
     if (uid <= 0 || !await BiliHttpClient.instance.hasLoginCookie()) return;
+    if (!mounted || mediaSeq != _mediaSeq) return;
     try {
       final res = await BiliHttpClient.instance.getJson(
         '${BiliConstants.apiBase}/x/relation',
         params: {'fid': uid},
       );
-      if (!mounted || seq != _loadSeq) return;
+      if (!mounted || mediaSeq != _mediaSeq) return;
       final attr = (res['data']?['attribute'] as num?)?.toInt() ?? 0;
       setState(() => _followingStreamer = attr == 2 || attr == 6);
     } catch (_) {}
@@ -242,7 +274,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     } catch (e) {
       if (mounted) {
         setState(() => _followingStreamer = prev);
-        _toast(FormatUtils.friendlyError(e, '关注操作失败，请稍后重试'));
+        _toast(
+          FormatUtils.friendlyError(e, '关注操作失败，请稍后重试'),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _followBusy = false);
@@ -251,14 +286,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   /// One-shot initial history backfill so chat starts populated immediately
   /// while the real-time WebSocket connects.
-  Future<void> _fetchInitialChatHistory(int realRoomId, int seq) async {
+  Future<void> _fetchInitialChatHistory(int realRoomId, int mediaSeq) async {
     try {
       final json = await BiliHttpClient.instance.getJson(
         '${BiliConstants.liveApiBase}/xlive/web-room/v1/dM/gethistory',
         headers: _liveHeaders,
         params: {'roomid': realRoomId, 'room_type': 0},
       );
-      if (!mounted || seq != _loadSeq) return;
+      if (!mounted || mediaSeq != _mediaSeq) return;
       final roomList = json['data']?['room'] as List? ?? const [];
       bool addedAny = false;
       for (final raw in roomList) {
@@ -292,7 +327,12 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       }
       _trimChatBuffer();
       if (mounted) {
-        setState(() => _loadingChat = false);
+        if (addedAny) {
+          _messagesNotifier.value = List<_LiveChatMessage>.of(_messages);
+        }
+        if (_loadingChat) {
+          setState(() => _loadingChat = false);
+        }
         if (addedAny) _scrollChatToBottomIfNear(force: true);
       }
     } catch (_) {
@@ -302,14 +342,21 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     }
   }
 
-  Future<void> _connectLiveWs(int realRoomId, int seq) async {
+  Future<void> _connectLiveWs(int realRoomId) async {
+    final wsSeq = ++_wsSeq;
     _disposeWs();
+    if (mounted) {
+      setState(() {});
+    }
     if (realRoomId <= 0) return;
 
     final dmInfo = await VideoApi.fetchLiveDanmuInfo(realRoomId);
+    if (!mounted || wsSeq != _wsSeq) return;
     final buvid3 = await BiliHttpClient.instance.getCookieValue('buvid3') ?? '';
-    if (!mounted || seq != _loadSeq) return;
+    if (!mounted || wsSeq != _wsSeq) return;
 
+    // Dispose any prior client right before attaching the new one.
+    _disposeWs();
     final client = LiveWsClient(
       roomId: realRoomId,
       uid: AppState.instance.currentMid,
@@ -320,15 +367,36 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _wsClient = client;
 
     _wsConnSub = client.connected.listen((isConn) {
-      if (!mounted) return;
+      if (!mounted || wsSeq != _wsSeq) return;
       setState(() {
         _wsConnected = isConn;
         if (isConn) _loadingChat = false;
       });
     });
 
-    _wsEventSub = client.events.listen(_onWsEvent);
+    _wsEventSub = client.events.listen((event) {
+      if (!mounted || wsSeq != _wsSeq) return;
+      _onWsEvent(event);
+    });
     unawaited(client.connect());
+  }
+
+  void _enqueueChatMessage(_LiveChatMessage msg) {
+    _pendingChatBatch.add(msg);
+    _chatBatchTimer ??= Timer(const Duration(milliseconds: 80), _flushChatBatch);
+  }
+
+  void _flushChatBatch() {
+    _chatBatchTimer = null;
+    if (!mounted || _pendingChatBatch.isEmpty) return;
+    _messages.addAll(_pendingChatBatch);
+    _pendingChatBatch.clear();
+    _trimChatBuffer();
+    _messagesNotifier.value = List<_LiveChatMessage>.of(_messages);
+    if (_loadingChat) {
+      setState(() => _loadingChat = false);
+    }
+    _scrollChatToBottomIfNear();
   }
 
   void _onWsEvent(LiveDanmakuEvent event) {
@@ -365,24 +433,19 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
         final uname = FormatUtils.safeText(event.uname, '观众');
         final key = 'ws-dm-${++_msgCounter}';
-        setState(() {
-          _loadingChat = false;
-          _messages.add(
-            _LiveChatMessage(
-              key: key,
-              kind: _LiveMsgKind.danmaku,
-              uname: uname,
-              text: text,
-              timeline: stamp,
-              isSelf: isMyEcho,
-              medalName: event.fansMedalName,
-              medalLevel: event.fansMedalLevel,
-              guardLevel: event.guardLevel,
-            ),
-          );
-          _trimChatBuffer();
-        });
-        _scrollChatToBottomIfNear();
+        _enqueueChatMessage(
+          _LiveChatMessage(
+            key: key,
+            kind: _LiveMsgKind.danmaku,
+            uname: uname,
+            text: text,
+            timeline: stamp,
+            isSelf: isMyEcho,
+            medalName: event.fansMedalName,
+            medalLevel: event.fansMedalLevel,
+            guardLevel: event.guardLevel,
+          ),
+        );
 
         // Push immediately onto the live video canvas (normal & fullscreen)
         final posSec =
@@ -405,56 +468,44 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         final giftLabel = event.text.isNotEmpty
             ? event.text
             : '投喂 ${event.giftName} ×${event.giftNum}';
-        setState(() {
-          _messages.add(
-            _LiveChatMessage(
-              key: 'ws-gift-${++_msgCounter}',
-              kind: _LiveMsgKind.gift,
-              uname: uname,
-              text: giftLabel,
-              timeline: stamp,
-            ),
-          );
-          _trimChatBuffer();
-        });
-        _scrollChatToBottomIfNear();
+        _enqueueChatMessage(
+          _LiveChatMessage(
+            key: 'ws-gift-${++_msgCounter}',
+            kind: _LiveMsgKind.gift,
+            uname: uname,
+            text: giftLabel,
+            timeline: stamp,
+          ),
+        );
 
       case LiveDanmakuEventType.superChat:
         final uname = FormatUtils.safeText(event.uname, '观众');
-        setState(() {
-          _messages.add(
-            _LiveChatMessage(
-              key: 'ws-sc-${++_msgCounter}',
-              kind: _LiveMsgKind.superChat,
-              uname: uname,
-              text: event.text,
-              timeline: stamp,
-              priceCny: event.priceCny,
-              accentColor: Color(event.color),
-            ),
-          );
-          _trimChatBuffer();
-        });
-        _scrollChatToBottomIfNear();
+        _enqueueChatMessage(
+          _LiveChatMessage(
+            key: 'ws-sc-${++_msgCounter}',
+            kind: _LiveMsgKind.superChat,
+            uname: uname,
+            text: event.text,
+            timeline: stamp,
+            priceCny: event.priceCny,
+            accentColor: Color(event.color),
+          ),
+        );
 
       case LiveDanmakuEventType.guard:
         final uname = FormatUtils.safeText(event.uname, '观众');
         final guardText =
             event.text.isNotEmpty ? event.text : '开通了 ${event.giftName}';
-        setState(() {
-          _messages.add(
-            _LiveChatMessage(
-              key: 'ws-guard-${++_msgCounter}',
-              kind: _LiveMsgKind.guard,
-              uname: uname,
-              text: guardText,
-              timeline: stamp,
-              guardLevel: event.guardLevel,
-            ),
-          );
-          _trimChatBuffer();
-        });
-        _scrollChatToBottomIfNear();
+        _enqueueChatMessage(
+          _LiveChatMessage(
+            key: 'ws-guard-${++_msgCounter}',
+            kind: _LiveMsgKind.guard,
+            uname: uname,
+            text: guardText,
+            timeline: stamp,
+            guardLevel: event.guardLevel,
+          ),
+        );
     }
   }
 
@@ -469,10 +520,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       if (!mounted || !_chatScrollCtrl.hasClients) return;
       final pos = _chatScrollCtrl.position;
       if (force || pos.maxScrollExtent - pos.pixels < 120) {
-        _chatScrollCtrl.animateTo(
-          pos.maxScrollExtent,
-          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
-          curve: BiliMotion.easeOut,
+        unawaited(
+          BiliSafeScroll.animateTo(
+            context,
+            _chatScrollCtrl,
+            pos.maxScrollExtent,
+            duration: BiliMotion.hover,
+            curve: BiliMotion.easeOutExpo,
+          ),
         );
       }
     });
@@ -497,6 +552,9 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
     try {
       final csrf = await BiliHttpClient.instance.getCsrf();
+      if (!mounted) {
+        throw Exception('页面已关闭');
+      }
       if (csrf == null || csrf.isEmpty) {
         throw const BiliApiException(-101, '登录状态已失效，请重新登录');
       }
@@ -524,19 +582,18 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
           '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
 
       _recentSelfSent.add((text: trimmed, sentAt: now));
-      setState(() {
-        _messages.add(
-          _LiveChatMessage(
-            key: 'self-${++_msgCounter}',
-            kind: _LiveMsgKind.danmaku,
-            uname: myName,
-            text: trimmed,
-            timeline: stamp,
-            isSelf: true,
-          ),
-        );
-        _trimChatBuffer();
-      });
+      _messages.add(
+        _LiveChatMessage(
+          key: 'self-${++_msgCounter}',
+          kind: _LiveMsgKind.danmaku,
+          uname: myName,
+          text: trimmed,
+          timeline: stamp,
+          isSelf: true,
+        ),
+      );
+      _trimChatBuffer();
+      _messagesNotifier.value = List<_LiveChatMessage>.of(_messages);
       _scrollChatToBottomIfNear(force: true);
 
       final posSec =
@@ -555,7 +612,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       );
     } catch (e) {
       if (showToastOnError && mounted) {
-        _toast(FormatUtils.friendlyError(e, '弹幕发送失败'));
+        _toast(FormatUtils.friendlyError(e, '弹幕发送失败'), isError: true);
       }
       rethrow;
     }
@@ -629,9 +686,19 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       isWidescreen: _isWidescreen,
       onToggleWidescreen: (w) => setState(() => _isWidescreen = w),
       isWebFullscreen: _isWebFullscreen,
-      onToggleWebFullscreen: (wf) => setState(() => _isWebFullscreen = wf),
+      onToggleWebFullscreen: (wf) => setState(() {
+        _isWebFullscreen = wf;
+        if (wf) _isFullscreen = false;
+      }),
       isFullscreen: _isFullscreen,
-      onToggleFullscreen: (fs) => setState(() => _isFullscreen = fs),
+      onToggleFullscreen: (fs) => setState(() {
+        _isFullscreen = fs;
+        if (fs) {
+          _isWebFullscreen = false;
+        } else {
+          _isWebFullscreen = false;
+        }
+      }),
     );
   }
 
@@ -784,11 +851,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       case _LiveMsgKind.danmaku:
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: RichText(
-            text: TextSpan(
+          child: Text.rich(
+            TextSpan(
               style: TextStyle(
+                fontFamily: BiliTheme.fontFamily,
+                fontFamilyFallback: BiliTheme.fontFallback,
                 fontSize: 12.5,
                 height: 1.45,
+                leadingDistribution: TextLeadingDistribution.even,
                 color: theme.colorScheme.onSurface,
               ),
               children: [
@@ -811,7 +881,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                       child: Text(
                         '${msg.medalName} ${msg.medalLevel}',
                         style: const TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: BiliTheme.biliBlue,
                           fontFeatures: [FontFeature.tabularFigures()],
@@ -904,41 +974,48 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                   tooltip: '重新连接弹幕',
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.refresh_rounded, size: 17),
-                  onPressed: () => _connectLiveWs(_realRoomId, _loadSeq),
+                  onPressed: () => _connectLiveWs(_realRoomId),
                 ),
               ],
             ),
           ),
           const Divider(height: 1),
 
-          // Live Chat List with dedicated ScrollController + Scrollbar
+          // Live Chat List with dedicated ScrollController + Scrollbar + coalesced ValueNotifier
           Expanded(
-            child: _loadingChat && _messages.isEmpty
-                ? const Center(
+            child: ValueListenableBuilder<List<_LiveChatMessage>>(
+              valueListenable: _messagesNotifier,
+              builder: (context, msgs, _) {
+                if (_loadingChat && msgs.isEmpty) {
+                  return const Center(
                     child: BiliTvLoadingIndicator(
                       size: 36,
                       label: '正在连接弹幕室...',
                     ),
-                  )
-                : _messages.isEmpty
-                    ? const BiliEmptyStateIllustration(
-                        type: BiliEmptyIllustrationType.empty,
-                        size: 56,
-                        message: '暂无弹幕，发一条活跃气氛吧',
-                      )
-                    : Scrollbar(
-                        controller: _chatScrollCtrl,
-                        child: ListView.builder(
-                          controller: _chatScrollCtrl,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          itemCount: _messages.length,
-                          itemBuilder: (context, index) =>
-                              _buildChatRow(theme, _messages[index]),
-                        ),
-                      ),
+                  );
+                }
+                if (msgs.isEmpty) {
+                  return const BiliEmptyStateIllustration(
+                    type: BiliEmptyIllustrationType.empty,
+                    size: 56,
+                    message: '暂无弹幕，发一条活跃气氛吧',
+                  );
+                }
+                return Scrollbar(
+                  controller: _chatScrollCtrl,
+                  child: ListView.builder(
+                    controller: _chatScrollCtrl,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    itemCount: msgs.length,
+                    itemBuilder: (context, index) =>
+                        _buildChatRow(theme, msgs[index]),
+                  ),
+                );
+              },
+            ),
           ),
 
           const Divider(height: 1),
@@ -985,15 +1062,24 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                     cursor: _sendingChat
                         ? SystemMouseCursors.basic
                         : SystemMouseCursors.click,
+                    onEnter: (_) => setState(() => _chatSendHovered = true),
+                    onExit: (_) => setState(() => _chatSendHovered = false),
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: _sendingChat ? null : _sendLiveMessageFromSidebar,
-                      child: Container(
+                      child: AnimatedContainer(
+                        duration: BiliMotion.resolveDuration(
+                          context,
+                          BiliMotion.hover,
+                        ),
+                        curve: BiliMotion.easeOutExpo,
                         width: 58,
                         height: 36,
                         color: _sendingChat
                             ? BiliTheme.biliBlue.withValues(alpha: 0.6)
-                            : BiliTheme.biliBlue,
+                            : (_chatSendHovered
+                                ? BiliTheme.biliBlueHover
+                                : BiliTheme.biliBlue),
                         alignment: Alignment.center,
                         child: Text(
                           _sendingChat ? '...' : '发送',
@@ -1017,10 +1103,18 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isFullscreen || _isWebFullscreen) {
-      return Scaffold(
-        backgroundColor: Colors.black,
-        body: _buildLivePlayer(),
+    final inFullscreen = _isFullscreen || _isWebFullscreen;
+    if (inFullscreen) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _exitFullscreenModes();
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: _buildLivePlayer(),
+        ),
       );
     }
 
@@ -1035,7 +1129,9 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     final showOfflineCard =
         !_loading && (_isOffline || (_error != null && _streamUrl == null));
 
-    return Scaffold(
+    return PopScope(
+      canPop: true,
+      child: Scaffold(
       appBar: AppBar(
         title: Row(
           children: [
@@ -1235,10 +1331,44 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                   ],
                 ),
               ),
-              if (showSideChat) _buildChatPanel(theme),
+              ClipRect(
+                child: AnimatedContainer(
+                  duration: BiliMotion.resolveDuration(
+                    context,
+                    const Duration(milliseconds: 210),
+                  ),
+                  curve: BiliMotion.easeOutExpo,
+                  width: showSideChat ? 326 : 0,
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: 326,
+                    maxWidth: 326,
+                    minHeight: constraints.maxHeight,
+                    maxHeight: constraints.maxHeight,
+                    child: ExcludeFocus(
+                      excluding: !showSideChat,
+                      child: IgnorePointer(
+                        ignoring: !showSideChat,
+                        child: AnimatedOpacity(
+                          duration: BiliMotion.resolveDuration(
+                            context,
+                            const Duration(milliseconds: 180),
+                          ),
+                          curve: showSideChat
+                              ? BiliMotion.easeOutExpo
+                              : BiliMotion.easeOutExit,
+                          opacity: showSideChat ? 1.0 : 0.0,
+                          child: _buildChatPanel(theme),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           );
         },
+      ),
       ),
     );
   }

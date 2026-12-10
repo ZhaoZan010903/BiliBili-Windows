@@ -197,9 +197,11 @@ class VideoApi {
         'try_look': 1,
       },
     );
-    final data = json['result'] is Map
-        ? Map<String, dynamic>.from(json['result'] as Map)
-        : Map<String, dynamic>.from(json['data'] as Map);
+    final raw = json['result'] ?? json['data'];
+    if (raw is! Map) {
+      throw const BiliApiException(-1, '番剧播放地址暂不可用（可能需要大会员或地区限制）');
+    }
+    final data = Map<String, dynamic>.from(raw);
     return _parsePlayUrlData(data);
   }
 
@@ -589,6 +591,11 @@ class VideoApi {
   }
 
   static List<BiliEmotePackage>? _emoteCache;
+
+  /// Clears cached comment emote packages (e.g. after login/logout).
+  static void clearEmoteCache() {
+    _emoteCache = null;
+  }
 
   /// Fetches real image-backed Bilibili comment sticker packages (小黄脸 / tv小电视 / 热词系列).
   static Future<List<BiliEmotePackage>> fetchCommentEmotes() async {
@@ -1472,10 +1479,11 @@ DanmakuItem? _parseDanmakuElem(Uint8List bytes) {
 class _ProtoReader {
   final Uint8List _buf;
   int _pos = 0;
+  bool _hasError = false;
 
   _ProtoReader(this._buf);
 
-  bool get isEnd => _pos >= _buf.length;
+  bool get isEnd => _hasError || _pos >= _buf.length;
 
   int readVarint() {
     int result = 0;
@@ -1485,13 +1493,18 @@ class _ProtoReader {
       result |= (b & 0x7F) << shift;
       if ((b & 0x80) == 0) return result;
       shift += 7;
-      if (shift > 63) return -1;
+      if (shift > 63) {
+        _hasError = true;
+        return -1;
+      }
     }
+    _hasError = true;
     return -1;
   }
 
   Uint8List? readBytes(int length) {
-    if (length < 0 || _pos + length > _buf.length) {
+    if (_hasError || length < 0 || _pos + length > _buf.length) {
+      _hasError = true;
       _pos = _buf.length;
       return null;
     }
@@ -1503,21 +1516,32 @@ class _ProtoReader {
   bool skipField(int wireType) {
     switch (wireType) {
       case 0:
-        return readVarint() >= 0;
+        readVarint();
+        return !_hasError;
       case 1:
-        if (_pos + 8 > _buf.length) return false;
+        if (_pos + 8 > _buf.length) {
+          _hasError = true;
+          return false;
+        }
         _pos += 8;
         return true;
       case 2:
         final len = readVarint();
-        if (len < 0 || _pos + len > _buf.length) return false;
+        if (_hasError || len < 0 || _pos + len > _buf.length) {
+          _hasError = true;
+          return false;
+        }
         _pos += len;
         return true;
       case 5:
-        if (_pos + 4 > _buf.length) return false;
+        if (_pos + 4 > _buf.length) {
+          _hasError = true;
+          return false;
+        }
         _pos += 4;
         return true;
       default:
+        _hasError = true;
         return false;
     }
   }

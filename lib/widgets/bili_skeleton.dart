@@ -87,17 +87,25 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
   final int itemCount;
   final EdgeInsetsGeometry padding;
   final bool shrinkWrap;
+  final double extraInfoHeight;
+  final double mainAxisSpacing;
+  final double crossAxisSpacing;
 
   const BiliVideoSkeletonGrid({
     super.key,
     this.itemCount = 12,
     this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 16),
     this.shrinkWrap = false,
+    this.extraInfoHeight = 0.0,
+    this.mainAxisSpacing = 20.0,
+    this.crossAxisSpacing = 16.0,
   });
 
   @override
   Widget build(BuildContext context) {
     final blockColor = _skeletonBlockColor(context);
+    final resolvedPadding = padding.resolve(Directionality.of(context));
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return _BiliShimmerHost(
       child: LayoutBuilder(
@@ -109,11 +117,14 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
             physics: const NeverScrollableScrollPhysics(),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: cols,
-              mainAxisSpacing: 20,
-              crossAxisSpacing: 16,
+              mainAxisSpacing: mainAxisSpacing,
+              crossAxisSpacing: crossAxisSpacing,
               childAspectRatio: calcVideoCardAspectRatio(
                 constraints.maxWidth,
                 cols,
+                horizontalPadding: resolvedPadding.horizontal,
+                textScale: textScale,
+                extraInfoHeight: extraInfoHeight,
               ),
             ),
             itemCount: itemCount,
@@ -125,40 +136,40 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
                     aspectRatio: 16 / 9,
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(6),
-                        color: blockColor,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FractionallySizedBox(
-                    widthFactor: 0.94,
-                    child: Container(
-                      height: 16,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
-                        color: blockColor,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  FractionallySizedBox(
-                    widthFactor: 0.70,
-                    child: Container(
-                      height: 16,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(BiliTheme.rSm),
                         color: blockColor,
                       ),
                     ),
                   ),
                   const SizedBox(height: 8),
                   FractionallySizedBox(
+                    widthFactor: 0.94,
+                    child: Container(
+                      height: 15,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(BiliTheme.rXs),
+                        color: blockColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  FractionallySizedBox(
+                    widthFactor: 0.70,
+                    child: Container(
+                      height: 15,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(BiliTheme.rXs),
+                        color: blockColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  FractionallySizedBox(
                     widthFactor: 0.48,
                     child: Container(
-                      height: 13,
+                      height: 12,
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         color: blockColor,
                       ),
                     ),
@@ -173,42 +184,74 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
   }
 }
 
+int calcPosterGridCrossAxisCount(double width) {
+  return (width / 185).floor().clamp(2, 7);
+}
+
+double calcPosterCardAspectRatio(
+  double width,
+  int cols, {
+  double horizontalPadding = 48.0,
+  double spacing = 16.0,
+  double textScale = 1.0,
+}) {
+  final cardW = ((width - horizontalPadding - spacing * (cols - 1)) / cols)
+      .clamp(110.0, 320.0);
+  final coverH = cardW * 4 / 3;
+  // 8px gap + 19px 1-line title + 2px gap + 18px reserved subtitle = 47px (+3px buffer = 50px)
+  final infoH = 10.0 + 40.0 * textScale.clamp(0.9, 2.0);
+  return (cardW / (coverH + infoH)).clamp(0.45, 0.75);
+}
+
 /// 3:4 portrait poster skeleton grid for Bangumi & Cinema tabs.
 class BiliPosterSkeletonGrid extends StatelessWidget {
   final int itemCount;
   final EdgeInsetsGeometry padding;
+  final double mainAxisSpacing;
+  final double crossAxisSpacing;
 
   const BiliPosterSkeletonGrid({
     super.key,
     this.itemCount = 12,
-    this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 16),
+    this.padding = const EdgeInsets.fromLTRB(24, 12, 24, 16),
+    this.mainAxisSpacing = 18.0,
+    this.crossAxisSpacing = 16.0,
   });
 
   @override
   Widget build(BuildContext context) {
     final blockColor = _skeletonBlockColor(context);
+    final resolvedPadding = padding.resolve(Directionality.of(context));
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     return _BiliShimmerHost(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final cols = (constraints.maxWidth / 195).floor().clamp(3, 7);
+          final cols = calcPosterGridCrossAxisCount(constraints.maxWidth);
           return GridView.builder(
             padding: padding,
             physics: const NeverScrollableScrollPhysics(),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: cols,
-              mainAxisSpacing: 18,
-              crossAxisSpacing: 16,
-              childAspectRatio: 0.62,
+              mainAxisSpacing: mainAxisSpacing,
+              crossAxisSpacing: crossAxisSpacing,
+              childAspectRatio: calcPosterCardAspectRatio(
+                constraints.maxWidth,
+                cols,
+                horizontalPadding: resolvedPadding.horizontal,
+                spacing: crossAxisSpacing,
+                textScale: textScale,
+              ),
             ),
             itemCount: itemCount,
             itemBuilder: (context, _) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
+                  AspectRatio(
+                    aspectRatio: 3 / 4,
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(BiliTheme.rSm),
                         color: blockColor,
                       ),
                     ),
@@ -219,7 +262,7 @@ class BiliPosterSkeletonGrid extends StatelessWidget {
                     child: Container(
                       height: 15,
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         color: blockColor,
                       ),
                     ),
@@ -230,7 +273,7 @@ class BiliPosterSkeletonGrid extends StatelessWidget {
                     child: Container(
                       height: 12,
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         color: blockColor,
                       ),
                     ),

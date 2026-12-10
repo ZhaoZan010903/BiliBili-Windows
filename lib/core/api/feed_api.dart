@@ -1,4 +1,5 @@
 import '../constants/bili_constants.dart';
+import '../utils/format_utils.dart';
 import '../../models/video_models.dart';
 import 'bili_http_client.dart';
 
@@ -155,17 +156,15 @@ class FeedApi {
     return list.whereType<Map>().map((e) {
       final m = Map<String, dynamic>.from(e);
       return VideoItem(
-        aid: int.tryParse(m['aid']?.toString() ?? '0') ?? 0,
+        aid: FormatUtils.asInt(m['aid']),
         bvid: m['bvid']?.toString() ?? '',
         title: m['title']?.toString() ?? '',
-        cover: m['pic']?.toString() ?? '',
+        cover: FormatUtils.normalizeUrl(m['pic']?.toString()),
         ownerName: m['author']?.toString() ?? '',
-        ownerMid: (m['mid'] as num?)?.toInt() ?? 0,
-        duration: (m['duration'] is int)
-            ? (m['duration'] as int)
-            : 0,
-        viewCount: (m['play'] as num?)?.toInt() ?? 0,
-        danmakuCount: (m['video_review'] as num?)?.toInt() ?? 0,
+        ownerMid: FormatUtils.asInt(m['mid']),
+        duration: FormatUtils.parseDurationString(m['duration']),
+        viewCount: FormatUtils.asInt(m['play']),
+        danmakuCount: FormatUtils.asInt(m['video_review']),
         tname: m['typename']?.toString() ?? '',
       );
     }).where((v) => v.bvid.isNotEmpty).toList();

@@ -104,9 +104,10 @@ class ReplyMessageItem {
       senderName: user['nickname']?.toString() ?? '匿名用户',
       senderAvatar: FormatUtils.normalizeUrl(user['avatar']?.toString()),
       sourceContent: item['source_content']?.toString() ?? '',
-      targetContent: item['target_reply_content']?.toString() ??
-          item['root_reply_content']?.toString() ??
-          '',
+      targetContent: FormatUtils.firstNonEmpty([
+        item['target_reply_content'],
+        item['root_reply_content'],
+      ]),
       title: item['title']?.toString() ?? '',
       image: FormatUtils.normalizeUrl(item['image']?.toString()),
       uri: uri,
@@ -125,9 +126,11 @@ class LikeMessageItem {
   final String title;
   final String desc;
   final String image;
+  final String uri;
   final String bvid;
   final int subjectId;
   final int likeTime;
+  final String business;
 
   const LikeMessageItem({
     required this.id,
@@ -136,9 +139,11 @@ class LikeMessageItem {
     required this.title,
     this.desc = '',
     this.image = '',
+    this.uri = '',
     this.bvid = '',
     this.subjectId = 0,
     required this.likeTime,
+    this.business = '',
   });
 
   factory LikeMessageItem.fromJson(Map<String, dynamic> json) {
@@ -164,9 +169,11 @@ class LikeMessageItem {
       title: item['title']?.toString() ?? '',
       desc: item['desc']?.toString() ?? '',
       image: FormatUtils.normalizeUrl(item['image']?.toString()),
+      uri: uri,
       bvid: bvidMatch?.group(1) ?? '',
       subjectId: (item['item_id'] as num?)?.toInt() ?? 0,
       likeTime: (json['like_time'] as num?)?.toInt() ?? 0,
+      business: item['business']?.toString() ?? '',
     );
   }
 }

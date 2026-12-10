@@ -217,6 +217,7 @@ class _MessagesPageState extends State<MessagesPage> {
           _sessions[idx] = _sessions[idx].copyWith(unreadCount: 0);
         }
       });
+      _scrollChatToBottom(seq);
       if (msgs.isNotEmpty) {
         await MessageApi.markSessionRead(
           talkerId: session.talkerId,
@@ -226,21 +227,22 @@ class _MessagesPageState extends State<MessagesPage> {
           AppState.instance.refreshUnread();
         }
       }
-      _scrollChatToBottom();
     } catch (e) {
       if (!mounted || seq != _chatLoadSeq) return;
       setState(() => _loadingChat = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('消息记录加载失败：${FormatUtils.friendlyError(e)}')),
+      BiliToast.show(
+        context,
+        '消息记录加载失败：${FormatUtils.friendlyError(e)}',
+        isError: true,
       );
     }
   }
 
-  void _scrollChatToBottom() {
+  void _scrollChatToBottom([int? expectedSeq]) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_chatScroll.hasClients) {
-        _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
-      }
+      if (!mounted || !_chatScroll.hasClients) return;
+      if (expectedSeq != null && expectedSeq != _chatLoadSeq) return;
+      _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
     });
   }
 
@@ -258,13 +260,13 @@ class _MessagesPageState extends State<MessagesPage> {
         receiverUid: session.talkerId,
         content: text,
       );
-      _msgInput.clear();
-      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       if (!mounted) return;
       if (seq != _chatLoadSeq) {
         setState(() => _sending = false);
         return;
       }
+      _msgInput.clear();
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       setState(() {
         _chatMessages = [
           ..._chatMessages,
@@ -289,12 +291,14 @@ class _MessagesPageState extends State<MessagesPage> {
         }
         _sending = false;
       });
-      _scrollChatToBottom();
+      _scrollChatToBottom(seq);
     } catch (e) {
       if (!mounted) return;
       setState(() => _sending = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('私信发送失败：${FormatUtils.friendlyError(e)}')),
+      BiliToast.show(
+        context,
+        '私信发送失败：${FormatUtils.friendlyError(e)}',
+        isError: true,
       );
     }
   }
@@ -327,11 +331,10 @@ class _MessagesPageState extends State<MessagesPage> {
       );
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('暂不支持在客户端内打开该类型内容'),
-        duration: Duration(seconds: 2),
-      ),
+    BiliToast.show(
+      context,
+      '暂不支持在客户端内打开该类型内容',
+      icon: Icons.info_outline_rounded,
     );
   }
 
@@ -386,48 +389,68 @@ class _MessagesPageState extends State<MessagesPage> {
                   ValueListenableBuilder<UnreadSummary>(
                     valueListenable: AppState.instance.unreadNotifier,
                     builder: (context, unread, _) {
-                      return Column(
+                      const navSlotHeight = 44.0;
+                      return Stack(
                         children: [
-                          _navItem(
-                            0,
-                            (_, color) => BiliMessageEnvelopeIcon(
-                              size: 18,
-                              color: color,
-                            ),
-                            '我的私信',
-                            unread.whisper,
-                            theme,
+                          Column(
+                            children: [
+                              _navItem(
+                                0,
+                                (_, color) => BiliMessageEnvelopeIcon(
+                                  size: 18,
+                                  color: color,
+                                ),
+                                '我的私信',
+                                unread.whisper,
+                                navSlotHeight,
+                                theme,
+                              ),
+                              _navItem(
+                                1,
+                                (_, color) => BiliCommentVectorIcon(
+                                  size: 18,
+                                  color: color,
+                                ),
+                                '回复我的',
+                                unread.reply,
+                                navSlotHeight,
+                                theme,
+                              ),
+                              _navItem(
+                                2,
+                                (_, color) => BiliAtVectorIcon(
+                                  size: 18,
+                                  color: color,
+                                ),
+                                '@ 我的',
+                                unread.at,
+                                navSlotHeight,
+                                theme,
+                              ),
+                              _navItem(
+                                3,
+                                (active, color) => BiliLikeVectorIcon(
+                                  active: active,
+                                  size: 18,
+                                  color: color,
+                                ),
+                                '收到的赞',
+                                unread.like,
+                                navSlotHeight,
+                                theme,
+                              ),
+                            ],
                           ),
-                          _navItem(
-                            1,
-                            (_, color) => BiliCommentVectorIcon(
-                              size: 18,
-                              color: color,
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            child: BiliSpringPillIndicator(
+                              index: _section,
+                              slotHeight: navSlotHeight,
+                              pillWidth: 3.0,
+                              pillHeight: 18.0,
+                              color: theme.colorScheme.primary,
                             ),
-                            '回复我的',
-                            unread.reply,
-                            theme,
-                          ),
-                          _navItem(
-                            2,
-                            (_, color) => BiliAtVectorIcon(
-                              size: 18,
-                              color: color,
-                            ),
-                            '@ 我的',
-                            unread.at,
-                            theme,
-                          ),
-                          _navItem(
-                            3,
-                            (active, color) => BiliLikeVectorIcon(
-                              active: active,
-                              size: 18,
-                              color: color,
-                            ),
-                            '收到的赞',
-                            unread.like,
-                            theme,
                           ),
                         ],
                       );
@@ -479,56 +502,65 @@ class _MessagesPageState extends State<MessagesPage> {
     Widget Function(bool active, Color color) iconBuilder,
     String title,
     int unreadCount,
+    double slotHeight,
     ThemeData theme,
   ) {
     final active = _section == idx;
     final primary = theme.colorScheme.primary;
     final iconColor = active ? primary : theme.colorScheme.onSurfaceVariant;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: BiliPressScale(
-        onTap: () => _loadSection(idx),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: active ? primary.withValues(alpha: 0.1) : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            children: [
-              iconBuilder(active, iconColor),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    color: active ? primary : theme.colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              if (unreadCount > 0)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: BiliTheme.biliPink,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+    return SizedBox(
+      height: slotHeight,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: BiliPressScale(
+          onTap: () => _loadSection(idx),
+          child: AnimatedContainer(
+            duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+            curve: BiliMotion.easeOutExpo,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color:
+                  active ? primary.withValues(alpha: 0.1) : Colors.transparent,
+              borderRadius: BorderRadius.circular(BiliTheme.rMd),
+            ),
+            child: Row(
+              children: [
+                iconBuilder(active, iconColor),
+                const SizedBox(width: 10),
+                Expanded(
                   child: Text(
-                    unreadCount > 99 ? '99+' : '$unreadCount',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w400,
+                      color: active ? primary : theme.colorScheme.onSurface,
                     ),
                   ),
                 ),
-            ],
+                if (unreadCount > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: BiliTheme.biliPink,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      unreadCount > 99 ? '99+' : '$unreadCount',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -622,7 +654,7 @@ class _MessagesPageState extends State<MessagesPage> {
                                                       : '${s.unreadCount}',
                                                   style: const TextStyle(
                                                     color: Colors.white,
-                                                    fontSize: 9.5,
+                                                    fontSize: 11,
                                                     fontWeight: FontWeight.w700,
                                                     fontFeatures: [
                                                       FontFeature
@@ -733,26 +765,22 @@ class _MessagesPageState extends State<MessagesPage> {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: BiliHoverLink(
+                                text: FormatUtils.safeText(
+                                  _activeSession!.talkerName,
+                                  '用户 ${_activeSession!.talkerId}',
+                                ),
                                 onTap: () => AppNavigator.openSpace(
                                   context,
                                   _activeSession!.talkerId,
                                   uname: _activeSession!.talkerName,
                                 ),
-                                child: Text(
-                                  FormatUtils.safeText(
-                                    _activeSession!.talkerName,
-                                    '用户 ${_activeSession!.talkerId}',
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                                style: BiliTheme.textStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: theme.colorScheme.onSurface,
                                 ),
                               ),
                             ),
@@ -818,7 +846,13 @@ class _MessagesPageState extends State<MessagesPage> {
                                                 ),
                                                 decoration: BoxDecoration(
                                                   color: isMe
-                                                      ? BiliTheme.biliBlue
+                                                      ? (isDark
+                                                          ? const Color(
+                                                              0xFF1674B8,
+                                                            )
+                                                          : const Color(
+                                                              0xFF008AC5,
+                                                            ))
                                                       : (isDark
                                                           ? BiliTheme.darkCard
                                                           : BiliTheme
@@ -843,14 +877,23 @@ class _MessagesPageState extends State<MessagesPage> {
                                                   ),
                                                 ),
                                                 child: m.imageUrl.isNotEmpty
-                                                    ? BiliImage(
-                                                        url: m.imageUrl,
+                                                    ? SizedBox(
                                                         width: 220,
-                                                        thumbType:
-                                                            BiliThumbType.photo,
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(8),
+                                                        height: 150,
+                                                        child: BiliImage(
+                                                          url: m.imageUrl,
+                                                          width: 220,
+                                                          height: 150,
+                                                          fit: BoxFit.cover,
+                                                          thumbType:
+                                                              BiliThumbType
+                                                                  .photo,
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(
+                                                            BiliTheme.rMd,
+                                                          ),
+                                                        ),
                                                       )
                                                     : m.shareBvid.isNotEmpty
                                                         ? InkWell(
@@ -873,7 +916,10 @@ class _MessagesPageState extends State<MessagesPage> {
                                                                     ? Colors
                                                                         .white
                                                                     : BiliTheme
-                                                                        .biliBlue,
+                                                                        .linkColorFor(
+                                                                        theme
+                                                                            .brightness,
+                                                                      ),
                                                               ),
                                                             ),
                                                           )
@@ -896,7 +942,7 @@ class _MessagesPageState extends State<MessagesPage> {
                                                   m.timestamp,
                                                 ),
                                                 style: TextStyle(
-                                                  fontSize: 10.5,
+                                                  fontSize: 11,
                                                   fontFeatures: const [
                                                     FontFeature
                                                         .tabularFigures(),
@@ -970,10 +1016,15 @@ class _MessagesPageState extends State<MessagesPage> {
 
   Widget _buildRepliesPanel(ThemeData theme) {
     if (_loadingFeed) {
-      return const BiliListSkeleton(
-        itemCount: 6,
-        padding: EdgeInsets.all(20),
-        avatarSize: 40,
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: const BiliListSkeleton(
+            itemCount: 6,
+            padding: EdgeInsets.all(20),
+            avatarSize: 40,
+          ),
+        ),
       );
     }
     if (_error != null) return _buildErrorView(_error!);
@@ -986,135 +1037,150 @@ class _MessagesPageState extends State<MessagesPage> {
 
     return Scrollbar(
       controller: _repliesScroll,
-      child: ListView.separated(
-        controller: _repliesScroll,
-        padding: const EdgeInsets.all(20),
-        itemCount: _replies.length,
-        separatorBuilder: (_, _) => const Divider(height: 20),
-        itemBuilder: (context, index) {
-          final item = _replies[index];
-          return InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _openNotificationTarget(
-              bvid: item.bvid,
-              subjectId: item.subjectId,
-              title: item.title,
-              business: item.business,
-              uri: item.uri,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  BiliAvatar(
-                    url: item.senderAvatar,
-                    radius: 20,
-                    onTap: () => AppNavigator.openSpace(
-                      context,
-                      item.senderMid,
-                      uname: item.senderName,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: FormatUtils.safeText(
-                                  item.senderName,
-                                  '匿名用户',
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: ListView.separated(
+            controller: _repliesScroll,
+            padding: const EdgeInsets.all(20),
+            itemCount: _replies.length,
+            separatorBuilder: (_, _) => const Divider(height: 20),
+            itemBuilder: (context, index) {
+              final item = _replies[index];
+              final senderName = FormatUtils.safeText(item.senderName, '匿名用户');
+              return InkWell(
+                borderRadius: BorderRadius.circular(BiliTheme.rMd),
+                onTap: () => _openNotificationTarget(
+                  bvid: item.bvid,
+                  subjectId: item.subjectId,
+                  title: item.title,
+                  business: item.business,
+                  uri: item.uri,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      BiliAvatar(
+                        url: item.senderAvatar,
+                        radius: 20,
+                        onTap: () => AppNavigator.openSpace(
+                          context,
+                          item.senderMid,
+                          uname: item.senderName,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                BiliHoverLink(
+                                  text: senderName,
+                                  onTap: item.senderMid > 0
+                                      ? () => AppNavigator.openSpace(
+                                            context,
+                                            item.senderMid,
+                                            uname: item.senderName,
+                                          )
+                                      : null,
+                                  style: BiliTheme.textStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: theme.colorScheme.onSurface,
+                                  ),
                                 ),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
+                                Text(
+                                  ' 回复了我的${item.business.isEmpty ? '评论' : item.business}',
+                                  style: BiliTheme.textStyle(
+                                    fontSize: 13.5,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
-                              ),
-                              TextSpan(
-                                text:
-                                    ' 回复了我的${item.business.isEmpty ? '评论' : item.business}',
-                                style: TextStyle(
-                                  color: theme.colorScheme.onSurfaceVariant,
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              item.sourceContent,
+                              style:
+                                  const TextStyle(fontSize: 14, height: 1.45),
+                            ),
+                            if (item.targetContent.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    left: BorderSide(
+                                      color: theme.dividerColor,
+                                      width: 3,
+                                    ),
+                                  ),
+                                ),
+                                child: Text(
+                                  item.targetContent,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                             ],
-                          ),
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: theme.colorScheme.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          item.sourceContent,
-                          style: const TextStyle(fontSize: 14, height: 1.45),
-                        ),
-                        if (item.targetContent.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              border: Border(
-                                left: BorderSide(
-                                  color: theme.dividerColor,
-                                  width: 3,
-                                ),
-                              ),
-                            ),
-                            child: Text(
-                              item.targetContent,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                            const SizedBox(height: 6),
+                            Text(
+                              FormatUtils.formatFullDateTime(item.replyTime),
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 11.5,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 6),
-                        Text(
-                          FormatUtils.formatFullDateTime(item.replyTime),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                          ],
+                        ),
+                      ),
+                      if (item.image.isNotEmpty) ...[
+                        const SizedBox(width: 12),
+                        BiliImage(
+                          url: item.image,
+                          width: 84,
+                          height: 52,
+                          thumbType: BiliThumbType.micro,
+                          borderRadius: BorderRadius.circular(BiliTheme.rSm),
                         ),
                       ],
-                    ),
+                    ],
                   ),
-                  if (item.image.isNotEmpty) ...[
-                    const SizedBox(width: 12),
-                    BiliImage(
-                      url: item.image,
-                      width: 84,
-                      height: 52,
-                      thumbType: BiliThumbType.micro,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        },
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildAtPanel(ThemeData theme) {
     if (_loadingFeed) {
-      return const BiliListSkeleton(
-        itemCount: 6,
-        padding: EdgeInsets.all(20),
-        avatarSize: 40,
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: const BiliListSkeleton(
+            itemCount: 6,
+            padding: EdgeInsets.all(20),
+            avatarSize: 40,
+          ),
+        ),
       );
     }
     if (_error != null) return _buildErrorView(_error!);
@@ -1127,111 +1193,126 @@ class _MessagesPageState extends State<MessagesPage> {
 
     return Scrollbar(
       controller: _atsScroll,
-      child: ListView.separated(
-        controller: _atsScroll,
-        padding: const EdgeInsets.all(20),
-        itemCount: _ats.length,
-        separatorBuilder: (_, _) => const Divider(height: 20),
-        itemBuilder: (context, index) {
-          final item = _ats[index];
-          return InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _openNotificationTarget(
-              bvid: item.bvid,
-              subjectId: item.subjectId,
-              title: item.title,
-              business: item.business,
-              uri: item.uri,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  BiliAvatar(
-                    url: item.senderAvatar,
-                    radius: 20,
-                    onTap: () => AppNavigator.openSpace(
-                      context,
-                      item.senderMid,
-                      uname: item.senderName,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: FormatUtils.safeText(
-                                  item.senderName,
-                                  '匿名用户',
-                                ),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              TextSpan(
-                                text:
-                                    ' 在${item.business.isEmpty ? '评论' : item.business}中 @ 了我',
-                                style: TextStyle(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: theme.colorScheme.onSurface,
-                          ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: ListView.separated(
+            controller: _atsScroll,
+            padding: const EdgeInsets.all(20),
+            itemCount: _ats.length,
+            separatorBuilder: (_, _) => const Divider(height: 20),
+            itemBuilder: (context, index) {
+              final item = _ats[index];
+              final senderName = FormatUtils.safeText(item.senderName, '匿名用户');
+              return InkWell(
+                borderRadius: BorderRadius.circular(BiliTheme.rMd),
+                onTap: () => _openNotificationTarget(
+                  bvid: item.bvid,
+                  subjectId: item.subjectId,
+                  title: item.title,
+                  business: item.business,
+                  uri: item.uri,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      BiliAvatar(
+                        url: item.senderAvatar,
+                        radius: 20,
+                        onTap: () => AppNavigator.openSpace(
+                          context,
+                          item.senderMid,
+                          uname: item.senderName,
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          item.sourceContent.isNotEmpty
-                              ? item.sourceContent
-                              : item.title,
-                          style: const TextStyle(fontSize: 14, height: 1.45),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                BiliHoverLink(
+                                  text: senderName,
+                                  onTap: item.senderMid > 0
+                                      ? () => AppNavigator.openSpace(
+                                            context,
+                                            item.senderMid,
+                                            uname: item.senderName,
+                                          )
+                                      : null,
+                                  style: BiliTheme.textStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: theme.colorScheme.onSurface,
+                                  ),
+                                ),
+                                Text(
+                                  ' 在${item.business.isEmpty ? '评论' : item.business}中 @ 了我',
+                                  style: BiliTheme.textStyle(
+                                    fontSize: 13.5,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              item.sourceContent.isNotEmpty
+                                  ? item.sourceContent
+                                  : item.title,
+                              style:
+                                  const TextStyle(fontSize: 14, height: 1.45),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              FormatUtils.formatFullDateTime(item.atTime),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          FormatUtils.formatFullDateTime(item.atTime),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                      ),
+                      if (item.image.isNotEmpty) ...[
+                        const SizedBox(width: 12),
+                        BiliImage(
+                          url: item.image,
+                          width: 84,
+                          height: 52,
+                          thumbType: BiliThumbType.micro,
+                          borderRadius: BorderRadius.circular(BiliTheme.rSm),
                         ),
                       ],
-                    ),
+                    ],
                   ),
-                  if (item.image.isNotEmpty) ...[
-                    const SizedBox(width: 12),
-                    BiliImage(
-                      url: item.image,
-                      width: 84,
-                      height: 52,
-                      thumbType: BiliThumbType.micro,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        },
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildLikesPanel(ThemeData theme) {
     if (_loadingFeed) {
-      return const BiliListSkeleton(
-        itemCount: 6,
-        padding: EdgeInsets.all(20),
-        avatarSize: 40,
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: const BiliListSkeleton(
+            itemCount: 6,
+            padding: EdgeInsets.all(20),
+            avatarSize: 40,
+          ),
+        ),
       );
     }
     if (_error != null) return _buildErrorView(_error!);
@@ -1244,105 +1325,153 @@ class _MessagesPageState extends State<MessagesPage> {
 
     return Scrollbar(
       controller: _likesScroll,
-      child: ListView.separated(
-        controller: _likesScroll,
-        padding: const EdgeInsets.all(20),
-        itemCount: _likes.length,
-        separatorBuilder: (_, _) => const Divider(height: 20),
-        itemBuilder: (context, index) {
-          final item = _likes[index];
-          final first = item.users.isNotEmpty ? item.users.first : null;
-          final validNames = item.users
-              .map((u) => FormatUtils.safeText(u.name, ''))
-              .where((n) => n.isNotEmpty)
-              .take(2)
-              .toList();
-          final String summaryText;
-          if (validNames.isEmpty) {
-            summaryText = item.counts > 1
-                ? '有 ${item.counts} 人赞了我的内容'
-                : '有人赞了我的内容';
-          } else {
-            final names = validNames.join('、');
-            summaryText = item.counts > validNames.length
-                ? '$names 等 ${item.counts} 人赞了我的内容'
-                : '$names 赞了我的内容';
-          }
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: ListView.separated(
+            controller: _likesScroll,
+            padding: const EdgeInsets.all(20),
+            itemCount: _likes.length,
+            separatorBuilder: (_, _) => const Divider(height: 20),
+            itemBuilder: (context, index) {
+              final item = _likes[index];
+              final first = item.users.isNotEmpty ? item.users.first : null;
+              final firstSafeName =
+                  first != null ? FormatUtils.safeText(first.name, '') : '';
+              final validNames = item.users
+                  .map((u) => FormatUtils.safeText(u.name, ''))
+                  .where((n) => n.isNotEmpty)
+                  .take(2)
+                  .toList();
+              final String suffixText;
+              if (validNames.isEmpty) {
+                suffixText = item.counts > 1
+                    ? '有 ${item.counts} 人赞了我的内容'
+                    : '有人赞了我的内容';
+              } else if (validNames.length > 1) {
+                final rest = '、${validNames.sublist(1).join('、')}';
+                suffixText = item.counts > validNames.length
+                    ? '$rest 等 ${item.counts} 人赞了我的内容'
+                    : '$rest 赞了我的内容';
+              } else {
+                suffixText = item.counts > 1
+                    ? ' 等 ${item.counts} 人赞了我的内容'
+                    : ' 赞了我的内容';
+              }
 
-          return InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _openNotificationTarget(
-              bvid: item.bvid,
-              subjectId: item.subjectId,
-              title: item.title,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  BiliAvatar(
-                    url: first?.avatar ?? '',
-                    radius: 20,
-                    onTap: first != null && first.mid > 0
-                        ? () => AppNavigator.openSpace(
-                              context,
-                              first.mid,
-                              uname: first.name,
-                            )
-                        : null,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          summaryText,
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (item.title.isNotEmpty) ...[
-                          const SizedBox(height: 5),
-                          Text(
-                            item.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: theme.colorScheme.onSurfaceVariant,
+              return InkWell(
+                borderRadius: BorderRadius.circular(BiliTheme.rMd),
+                onTap: () => _openNotificationTarget(
+                  bvid: item.bvid,
+                  subjectId: item.subjectId,
+                  title: item.title,
+                  business: item.business,
+                  uri: item.uri,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      BiliAvatar(
+                        url: first?.avatar ?? '',
+                        radius: 20,
+                        onTap: first != null && first.mid > 0
+                            ? () => AppNavigator.openSpace(
+                                  context,
+                                  first.mid,
+                                  uname: first.name,
+                                )
+                            : null,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (firstSafeName.isNotEmpty && first != null)
+                              Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  BiliHoverLink(
+                                    text: firstSafeName,
+                                    onTap: first.mid > 0
+                                        ? () => AppNavigator.openSpace(
+                                              context,
+                                              first.mid,
+                                              uname: first.name,
+                                            )
+                                        : null,
+                                    style: BiliTheme.textStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: theme.colorScheme.onSurface,
+                                    ),
+                                  ),
+                                  Text(
+                                    suffixText,
+                                    style: BiliTheme.textStyle(
+                                      fontSize: 13.5,
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Text(
+                                suffixText,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            if (item.title.isNotEmpty) ...[
+                              const SizedBox(height: 5),
+                              Text(
+                                item.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 5),
+                            Text(
+                              FormatUtils.formatFullDateTime(item.likeTime),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 5),
-                        Text(
-                          FormatUtils.formatFullDateTime(item.likeTime),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                          ],
+                        ),
+                      ),
+                      if (item.image.isNotEmpty) ...[
+                        const SizedBox(width: 12),
+                        BiliImage(
+                          url: item.image,
+                          width: 84,
+                          height: 52,
+                          thumbType: BiliThumbType.micro,
+                          borderRadius: BorderRadius.circular(BiliTheme.rSm),
                         ),
                       ],
-                    ),
+                    ],
                   ),
-                  if (item.image.isNotEmpty) ...[
-                    const SizedBox(width: 12),
-                    BiliImage(
-                      url: item.image,
-                      width: 84,
-                      height: 52,
-                      thumbType: BiliThumbType.micro,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        },
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }

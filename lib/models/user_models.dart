@@ -74,6 +74,42 @@ class BiliUser {
       vipLabel: vipLabelMap['text']?.toString() ?? '',
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is BiliUser &&
+        other.mid == mid &&
+        other.uname == uname &&
+        other.face == face &&
+        other.sign == sign &&
+        other.level == level &&
+        other.currentExp == currentExp &&
+        other.nextExp == nextExp &&
+        other.money == money &&
+        other.isVip == isVip &&
+        other.vipLabel == vipLabel &&
+        other.following == following &&
+        other.follower == follower &&
+        other.dynamicCount == dynamicCount;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        mid,
+        uname,
+        face,
+        sign,
+        level,
+        currentExp,
+        nextExp,
+        money,
+        isVip,
+        vipLabel,
+        following,
+        follower,
+        dynamicCount,
+      );
 }
 
 class QrLoginData {

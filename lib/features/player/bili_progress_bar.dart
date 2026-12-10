@@ -23,6 +23,7 @@ class BiliProgressBar extends StatefulWidget {
   final List<VideoChapterPoint> chapters;
   final List<double> highEnergyCurve;
   final bool showHighEnergy;
+  final bool paintingEnabled;
   final ValueChanged<Duration> onSeek;
   final ValueChanged<bool>? onScrubStateChanged;
 
@@ -35,6 +36,7 @@ class BiliProgressBar extends StatefulWidget {
     this.chapters = const [],
     this.highEnergyCurve = const [],
     this.showHighEnergy = true,
+    this.paintingEnabled = true,
     required this.onSeek,
     this.onScrubStateChanged,
   });
@@ -60,6 +62,11 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   final ValueNotifier<double> _scrubFrac = ValueNotifier<double>(0.0);
   final ValueNotifier<bool> _previewVisible = ValueNotifier<bool>(false);
   final ValueNotifier<int> _spriteRevision = ValueNotifier<int>(0);
+  final _WavePathCache _wavePathCache = _WavePathCache();
+
+  late Listenable _waveListenable;
+  late Listenable _previewListenable;
+  late Listenable _trackListenable;
 
   bool _hovering = false;
   bool _dragging = false;
@@ -67,6 +74,28 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   double _trackWidth = 1.0;
 
   bool get _isExpanded => _hovering || _dragging || _focused;
+
+  void _rebuildMergedListenables() {
+    _waveListenable = Listenable.merge([
+      _expandCurve,
+      widget.positionNotifier,
+      _scrubFrac,
+      _previewVisible,
+    ]);
+    _previewListenable = Listenable.merge([
+      _expandCurve,
+      _scrubFrac,
+      _previewVisible,
+      _spriteRevision,
+    ]);
+    _trackListenable = Listenable.merge([
+      _expandCurve,
+      widget.positionNotifier,
+      widget.bufferedNotifier,
+      _scrubFrac,
+      _previewVisible,
+    ]);
+  }
 
   @override
   void initState() {
@@ -78,9 +107,10 @@ class _BiliProgressBarState extends State<BiliProgressBar>
     );
     _expandCurve = CurvedAnimation(
       parent: _expandCtrl,
-      curve: BiliMotion.easeOut,
-      reverseCurve: BiliMotion.easeOut,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
     );
+    _rebuildMergedListenables();
     if (widget.videoShot != null && widget.videoShot!.images.isNotEmpty) {
       _ensureSpriteLoaded(widget.videoShot!.images.first);
     }
@@ -89,6 +119,16 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   @override
   void didUpdateWidget(covariant BiliProgressBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.positionNotifier != widget.positionNotifier ||
+        oldWidget.bufferedNotifier != widget.bufferedNotifier) {
+      _rebuildMergedListenables();
+    }
+    if (!widget.paintingEnabled && (_hovering || _dragging)) {
+      _hovering = false;
+      _dragging = false;
+      _previewVisible.value = false;
+      _expandCtrl.value = 0.0;
+    }
     final oldFirst = oldWidget.videoShot?.images.firstOrNull;
     final newFirst = widget.videoShot?.images.firstOrNull;
     if (oldFirst != newFirst) {
@@ -119,10 +159,10 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   }
 
   void _clearSpriteCache() {
+    _spriteLoading.clear();
     if (_spriteCache.isEmpty) return;
     final toDispose = _spriteCache.values.toList();
     _spriteCache.clear();
-    _spriteLoading.clear();
     for (final img in toDispose) {
       _disposeImageDeferred(img);
     }
@@ -173,8 +213,12 @@ class _BiliProgressBarState extends State<BiliProgressBar>
       if (!mounted || bytes == null || bytes.isEmpty) return;
 
       final codec = await ui.instantiateImageCodec(bytes);
-      final frame = await codec.getNextFrame();
-      codec.dispose();
+      final ui.FrameInfo frame;
+      try {
+        frame = await codec.getNextFrame();
+      } finally {
+        codec.dispose();
+      }
 
       // Guard against widget unmount or video switch while decoding asynchronously.
       final stillRelevant =
@@ -221,8 +265,23 @@ class _BiliProgressBarState extends State<BiliProgressBar>
     return null;
   }
 
+  void _seekStepMs(int deltaMs, int totalMsInt) {
+    if (totalMsInt <= 0) return;
+    final curMs = widget.positionNotifier.value.inMilliseconds
+        .clamp(0, totalMsInt);
+    final targetMs = (curMs + deltaMs).clamp(0, totalMsInt);
+    _scrubFrac.value = (targetMs / totalMsInt).clamp(0.0, 1.0);
+    widget.onSeek(Duration(milliseconds: targetMs));
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!widget.paintingEnabled) {
+      return const SizedBox(
+        height: _barHitHeight,
+        width: double.infinity,
+      );
+    }
     final accentColor = Theme.of(context).colorScheme.primary;
     final hasHighEnergy =
         widget.showHighEnergy && widget.highEnergyCurve.length >= 4;
@@ -235,6 +294,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
           valueListenable: widget.durationNotifier,
           builder: (context, duration, _) {
             final totalMs = duration.inMilliseconds.toDouble();
+            final totalMsInt = totalMs.round();
             final totalSec = totalMs / 1000.0;
 
             return Stack(
@@ -251,12 +311,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                       child: IgnorePointer(
                         child: RepaintBoundary(
                           child: AnimatedBuilder(
-                            animation: Listenable.merge([
-                              _expandCurve,
-                              widget.positionNotifier,
-                              _scrubFrac,
-                              _previewVisible,
-                            ]),
+                            animation: _waveListenable,
                             builder: (context, _) {
                               final expandT = _expandCurve.value;
                               final previewOn = _previewVisible.value;
@@ -272,6 +327,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                               return CustomPaint(
                                 painter: _HighEnergyWavePainter(
                                   curve: widget.highEnergyCurve,
+                                  pathCache: _wavePathCache,
                                   playedFrac: posFrac,
                                   hoverFrac: previewOn ? scrubFrac : null,
                                   expandProgress: expandT,
@@ -290,17 +346,12 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                   Positioned(
                     left: 0,
                     right: 0,
-                    bottom: hasHighEnergy ? 36 : 28,
+                    bottom: hasHighEnergy ? 40 : 28,
                     child: ExcludeSemantics(
                       child: IgnorePointer(
                         child: RepaintBoundary(
                           child: AnimatedBuilder(
-                            animation: Listenable.merge([
-                              _expandCurve,
-                              _scrubFrac,
-                              _previewVisible,
-                              _spriteRevision,
-                            ]),
+                            animation: _previewListenable,
                             builder: (context, _) {
                               final t = _expandCurve.value;
                               if (t <= 0.001 && !_previewVisible.value) {
@@ -333,9 +384,16 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                                   rawCardWidth.clamp(72.0, _trackWidth);
                               final maxLeft =
                                   (_trackWidth - cardWidth).clamp(0.0, _trackWidth);
+                              final pointerX = previewFrac * _trackWidth;
                               final previewLeft =
-                                  (previewFrac * _trackWidth - cardWidth / 2)
+                                  (pointerX - cardWidth / 2)
                                       .clamp(0.0, maxLeft);
+                              final relX = cardWidth > 0
+                                  ? ((((pointerX - previewLeft) / cardWidth) *
+                                              2.0) -
+                                          1.0)
+                                      .clamp(-0.92, 0.92)
+                                  : 0.0;
 
                               final scale = reduce ? 1.0 : (0.95 + 0.05 * t);
                               return Align(
@@ -346,8 +404,9 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                                     opacity: t.clamp(0.0, 1.0),
                                     child: Transform.scale(
                                       scale: scale,
-                                      alignment: Alignment.bottomCenter,
+                                      alignment: Alignment(relX, 1.0),
                                       child: _buildPreviewCard(
+                                        context: context,
                                         width: cardWidth,
                                         previewSec: previewSec,
                                         chapterTitle: previewChapter?.content,
@@ -366,176 +425,155 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                     ),
                   ),
 
-                // 3. Interactive Hit Target (>= 26px), Keyboard Scrub & Slider Semantics
-                ValueListenableBuilder<Duration>(
-                  valueListenable: widget.positionNotifier,
-                  builder: (context, curPos, child) {
-                    const stepMs = 5000;
-                    final totalMsInt = totalMs.round();
-                    final curMs = curPos.inMilliseconds
-                        .clamp(0, totalMsInt > 0 ? totalMsInt : 0);
-                    final nextMs =
-                        totalMsInt > 0 ? (curMs + stepMs).clamp(0, totalMsInt) : 0;
-                    final prevMs =
-                        totalMsInt > 0 ? (curMs - stepMs).clamp(0, totalMsInt) : 0;
-                    return Semantics(
-                      slider: true,
-                      label: '播放进度',
-                      value:
-                          '${FormatUtils.formatDurationObj(curPos)} / ${FormatUtils.formatDurationObj(duration)}',
-                      increasedValue: FormatUtils.formatDurationObj(
-                        Duration(milliseconds: nextMs),
-                      ),
-                      decreasedValue: FormatUtils.formatDurationObj(
-                        Duration(milliseconds: prevMs),
-                      ),
-                      onIncrease: totalMsInt > 0
-                          ? () => widget.onSeek(Duration(milliseconds: nextMs))
-                          : null,
-                      onDecrease: totalMsInt > 0
-                          ? () => widget.onSeek(Duration(milliseconds: prevMs))
-                          : null,
-                      child: Focus(
-                        onFocusChange: (f) {
-                          if (_focused != f) {
-                            setState(() => _focused = f);
-                            if (f && totalMs > 0) {
-                              _scrubFrac.value =
-                                  (curPos.inMilliseconds / totalMs).clamp(0.0, 1.0);
-                            }
-                            _syncExpandAnimation();
-                          }
+                // 3. Interactive Hit Target (>= 26px), Keyboard Scrub & Zero-Thrash Semantics
+                Semantics(
+                  slider: true,
+                  label: '播放进度',
+                  value: FormatUtils.formatDurationObj(duration),
+                  increasedValue: totalMsInt > 0 ? '快进 5 秒' : null,
+                  decreasedValue: totalMsInt > 0 ? '后退 5 秒' : null,
+                  onIncrease: totalMsInt > 0
+                      ? () => _seekStepMs(5000, totalMsInt)
+                      : null,
+                  onDecrease: totalMsInt > 0
+                      ? () => _seekStepMs(-5000, totalMsInt)
+                      : null,
+                  child: Focus(
+                    onFocusChange: (f) {
+                      if (_focused != f) {
+                        setState(() => _focused = f);
+                        if (f && totalMs > 0) {
+                          _scrubFrac.value = (widget.positionNotifier.value
+                                      .inMilliseconds /
+                                  totalMs)
+                              .clamp(0.0, 1.0);
+                        }
+                        _syncExpandAnimation();
+                      }
+                    },
+                    onKeyEvent: (node, event) {
+                      if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                        return KeyEventResult.ignored;
+                      }
+                      if (totalMsInt <= 0) return KeyEventResult.ignored;
+                      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+                        _seekStepMs(5000, totalMsInt);
+                        return KeyEventResult.handled;
+                      }
+                      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                        _seekStepMs(-5000, totalMsInt);
+                        return KeyEventResult.handled;
+                      }
+                      if (event.logicalKey == LogicalKeyboardKey.home) {
+                        _scrubFrac.value = 0.0;
+                        widget.onSeek(Duration.zero);
+                        return KeyEventResult.handled;
+                      }
+                      if (event.logicalKey == LogicalKeyboardKey.end) {
+                        _scrubFrac.value = 1.0;
+                        widget.onSeek(Duration(milliseconds: totalMsInt));
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      onEnter: (e) {
+                        _scrubFrac.value = _fracFromDx(e.localPosition.dx);
+                        if (!_hovering) {
+                          setState(() => _hovering = true);
+                        }
+                        _syncExpandAnimation();
+                      },
+                      onHover: (e) {
+                        final next = _fracFromDx(e.localPosition.dx);
+                        if (!_dragging &&
+                            (next - _scrubFrac.value).abs() > 0.0005) {
+                          _scrubFrac.value = next;
+                        }
+                        if (!_hovering) {
+                          setState(() => _hovering = true);
+                          _syncExpandAnimation();
+                        }
+                      },
+                      onExit: (_) {
+                        if (_hovering) {
+                          setState(() => _hovering = false);
+                        }
+                        _syncExpandAnimation();
+                      },
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: (d) {
+                          if (totalMs <= 0) return;
+                          final frac = _fracFromDx(d.localPosition.dx);
+                          _scrubFrac.value = frac;
+                          widget.onSeek(
+                            Duration(milliseconds: (frac * totalMs).round()),
+                          );
                         },
-                        onKeyEvent: (node, event) {
-                          if (event is! KeyDownEvent &&
-                              event is! KeyRepeatEvent) {
-                            return KeyEventResult.ignored;
-                          }
-                          if (totalMsInt <= 0) return KeyEventResult.ignored;
-                          if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-                            widget.onSeek(Duration(milliseconds: nextMs));
-                            return KeyEventResult.handled;
-                          }
-                          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                            widget.onSeek(Duration(milliseconds: prevMs));
-                            return KeyEventResult.handled;
-                          }
-                          if (event.logicalKey == LogicalKeyboardKey.home) {
-                            widget.onSeek(Duration.zero);
-                            return KeyEventResult.handled;
-                          }
-                          if (event.logicalKey == LogicalKeyboardKey.end) {
-                            widget.onSeek(Duration(milliseconds: totalMsInt));
-                            return KeyEventResult.handled;
-                          }
-                          return KeyEventResult.ignored;
+                        onHorizontalDragStart: (d) {
+                          if (totalMs <= 0) return;
+                          _scrubFrac.value = _fracFromDx(d.localPosition.dx);
+                          setState(() => _dragging = true);
+                          _syncExpandAnimation();
+                          widget.onScrubStateChanged?.call(true);
                         },
-                        child: child!,
-                      ),
-                    );
-                  },
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    onEnter: (e) {
-                      _scrubFrac.value = _fracFromDx(e.localPosition.dx);
-                      if (!_hovering) {
-                        setState(() => _hovering = true);
-                      }
-                      _syncExpandAnimation();
-                    },
-                    onHover: (e) {
-                      final next = _fracFromDx(e.localPosition.dx);
-                      if (!_dragging && (next - _scrubFrac.value).abs() > 0.0005) {
-                        _scrubFrac.value = next;
-                      }
-                      if (!_hovering) {
-                        setState(() => _hovering = true);
-                        _syncExpandAnimation();
-                      }
-                    },
-                    onExit: (_) {
-                      if (_hovering) {
-                        setState(() => _hovering = false);
-                      }
-                      _syncExpandAnimation();
-                    },
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapDown: (d) {
-                        if (totalMs <= 0) return;
-                        final frac = _fracFromDx(d.localPosition.dx);
-                        _scrubFrac.value = frac;
-                        widget.onSeek(
-                          Duration(milliseconds: (frac * totalMs).round()),
-                        );
-                      },
-                      onHorizontalDragStart: (d) {
-                        if (totalMs <= 0) return;
-                        _scrubFrac.value = _fracFromDx(d.localPosition.dx);
-                        setState(() => _dragging = true);
-                        _syncExpandAnimation();
-                        widget.onScrubStateChanged?.call(true);
-                      },
-                      onHorizontalDragUpdate: (d) {
-                        if (totalMs <= 0) return;
-                        _scrubFrac.value = _fracFromDx(d.localPosition.dx);
-                      },
-                      onHorizontalDragEnd: (_) {
-                        if (totalMs <= 0) return;
-                        final targetMs = (_scrubFrac.value * totalMs).round();
-                        setState(() => _dragging = false);
-                        _syncExpandAnimation();
-                        widget.onScrubStateChanged?.call(false);
-                        widget.onSeek(Duration(milliseconds: targetMs));
-                      },
-                      onHorizontalDragCancel: () {
-                        setState(() => _dragging = false);
-                        _syncExpandAnimation();
-                        widget.onScrubStateChanged?.call(false);
-                      },
-                      child: SizedBox(
-                        height: _barHitHeight,
-                        width: double.infinity,
-                        child: RepaintBoundary(
-                          child: AnimatedBuilder(
-                            animation: Listenable.merge([
-                              _expandCurve,
-                              widget.positionNotifier,
-                              widget.bufferedNotifier,
-                              _scrubFrac,
-                              _previewVisible,
-                            ]),
-                            builder: (context, _) {
-                              final expandT = _expandCurve.value;
-                              final previewOn = _previewVisible.value;
-                              final scrubFrac = _scrubFrac.value;
-                              final posFrac = totalMs > 0
-                                  ? (_dragging
-                                      ? scrubFrac
-                                      : (widget.positionNotifier.value
-                                                  .inMilliseconds /
-                                              totalMs)
-                                          .clamp(0.0, 1.0))
-                                  : 0.0;
-                              final bufFrac = totalMs > 0
-                                  ? (widget.bufferedNotifier.value
-                                              .inMilliseconds /
-                                          totalMs)
-                                      .clamp(0.0, 1.0)
-                                  : 0.0;
+                        onHorizontalDragUpdate: (d) {
+                          if (totalMs <= 0) return;
+                          _scrubFrac.value = _fracFromDx(d.localPosition.dx);
+                        },
+                        onHorizontalDragEnd: (_) {
+                          if (totalMs <= 0) return;
+                          final targetMs = (_scrubFrac.value * totalMs).round();
+                          setState(() => _dragging = false);
+                          _syncExpandAnimation();
+                          widget.onScrubStateChanged?.call(false);
+                          widget.onSeek(Duration(milliseconds: targetMs));
+                        },
+                        onHorizontalDragCancel: () {
+                          setState(() => _dragging = false);
+                          _syncExpandAnimation();
+                          widget.onScrubStateChanged?.call(false);
+                        },
+                        child: SizedBox(
+                          height: _barHitHeight,
+                          width: double.infinity,
+                          child: RepaintBoundary(
+                            child: AnimatedBuilder(
+                              animation: _trackListenable,
+                              builder: (context, _) {
+                                final expandT = _expandCurve.value;
+                                final previewOn = _previewVisible.value;
+                                final scrubFrac = _scrubFrac.value;
+                                final posFrac = totalMs > 0
+                                    ? (_dragging
+                                        ? scrubFrac
+                                        : (widget.positionNotifier.value
+                                                    .inMilliseconds /
+                                                totalMs)
+                                            .clamp(0.0, 1.0))
+                                    : 0.0;
+                                final bufFrac = totalMs > 0
+                                    ? (widget.bufferedNotifier.value
+                                                .inMilliseconds /
+                                            totalMs)
+                                        .clamp(0.0, 1.0)
+                                    : 0.0;
 
-                              return CustomPaint(
-                                painter: _BiliProgressPainter(
-                                  playedFrac: posFrac,
-                                  bufferedFrac: bufFrac,
-                                  hoverFrac: previewOn ? scrubFrac : null,
-                                  expandProgress: expandT,
-                                  totalSec: totalSec,
-                                  chapters: widget.chapters,
-                                  accentColor: accentColor,
-                                ),
-                              );
-                            },
+                                return CustomPaint(
+                                  painter: _BiliProgressPainter(
+                                    playedFrac: posFrac,
+                                    bufferedFrac: bufFrac,
+                                    hoverFrac: previewOn ? scrubFrac : null,
+                                    expandProgress: expandT,
+                                    totalSec: totalSec,
+                                    chapters: widget.chapters,
+                                    accentColor: accentColor,
+                                  ),
+                                );
+                              },
+                            ),
                           ),
                         ),
                       ),
@@ -551,6 +589,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   }
 
   Widget _buildPreviewCard({
+    required BuildContext context,
     required double width,
     required double previewSec,
     String? chapterTitle,
@@ -564,11 +603,16 @@ class _BiliProgressBarState extends State<BiliProgressBar>
     final hasThumb =
         spriteImage != null && spriteFrame != null && videoShot != null;
 
-    return Container(
+    return AnimatedContainer(
+      duration: BiliMotion.resolveDuration(
+        context,
+        const Duration(milliseconds: 140),
+      ),
+      curve: BiliMotion.easeOutExpo,
       width: width,
       decoration: BoxDecoration(
         color: const Color(0xEE18191C),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(BiliTheme.rMd),
         border: Border.all(color: Colors.white24, width: 1),
         boxShadow: const [
           BoxShadow(
@@ -583,9 +627,8 @@ class _BiliProgressBarState extends State<BiliProgressBar>
         mainAxisSize: MainAxisSize.min,
         children: [
           if (hasThumb)
-            SizedBox(
-              width: width,
-              height: width * 9 / 16,
+            AspectRatio(
+              aspectRatio: 16 / 9,
               child: CustomPaint(
                 painter: _SpriteFramePainter(
                   image: spriteImage,
@@ -606,21 +649,21 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                     chapterTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: BiliTheme.textStyle(
                       color: Colors.white,
                       fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 2),
                 ],
                 Text(
                   timeStr,
-                  style: const TextStyle(
+                  style: BiliTheme.textStyle(
                     color: Colors.white,
                     fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ],
@@ -632,9 +675,89 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   }
 }
 
+/// Persistent cached Bezier paths for [_HighEnergyWavePainter], eliminating
+/// 60Hz per-frame `Path` & `Offset` allocations while playback advances.
+class _WavePathCache {
+  List<double>? _curve;
+  Size? _size;
+  double? _heightScale;
+  Path? strokePath;
+  Path? fillPath;
+  double usableH = 0.0;
+
+  void ensure(List<double> curve, Size size, double heightScale) {
+    if (identical(_curve, curve) &&
+        _size == size &&
+        _heightScale != null &&
+        (_heightScale! - heightScale).abs() < 0.0005 &&
+        strokePath != null &&
+        fillPath != null) {
+      return;
+    }
+    _curve = curve;
+    _size = size;
+    _heightScale = heightScale;
+
+    final baseY = size.height;
+    usableH = (size.height - 2.0) * heightScale;
+    final n = curve.length;
+    final stepX = size.width / (n - 1);
+
+    final points = List<Offset>.generate(n, (i) {
+      final v = curve[i].clamp(0.0, 1.0);
+      final x = i * stepX;
+      final y = baseY - (0.08 + 0.92 * v) * usableH;
+      return Offset(x, y);
+    });
+
+    final sPath = Path()..moveTo(points.first.dx, points.first.dy);
+    if (n == 2) {
+      sPath.lineTo(points.last.dx, points.last.dy);
+    } else {
+      // Smooth start tangent into first midpoint
+      final firstMidX = (points[0].dx + points[1].dx) * 0.5;
+      final firstMidY = (points[0].dy + points[1].dy) * 0.5;
+      sPath.quadraticBezierTo(
+        points[0].dx + (firstMidX - points[0].dx) * 0.5,
+        points[0].dy,
+        firstMidX,
+        firstMidY,
+      );
+      for (int i = 1; i < n - 1; i++) {
+        final curr = points[i];
+        final next = points[i + 1];
+        sPath.quadraticBezierTo(
+          curr.dx,
+          curr.dy,
+          (curr.dx + next.dx) * 0.5,
+          (curr.dy + next.dy) * 0.5,
+        );
+      }
+      // Smooth end tangent from last midpoint to final endpoint
+      final last = points.last;
+      final prevMidX = (points[n - 2].dx + last.dx) * 0.5;
+      sPath.quadraticBezierTo(
+        prevMidX + (last.dx - prevMidX) * 0.5,
+        last.dy,
+        last.dx,
+        last.dy,
+      );
+    }
+
+    final fPath = Path.from(sPath)
+      ..lineTo(size.width, baseY)
+      ..lineTo(0, baseY)
+      ..close();
+
+    strokePath = sPath;
+    fillPath = fPath;
+  }
+}
+
 /// 1:1 Bilibili High-Energy Progress Bar (高能进度条 / PBP) smooth Bezier density wave.
 class _HighEnergyWavePainter extends CustomPainter {
   final List<double> curve;
+  final _WavePathCache pathCache;
   final double playedFrac;
   final double? hoverFrac;
   final double expandProgress; // 0.0 idle -> 1.0 hover/drag
@@ -642,6 +765,7 @@ class _HighEnergyWavePainter extends CustomPainter {
 
   _HighEnergyWavePainter({
     required this.curve,
+    required this.pathCache,
     required this.playedFrac,
     required this.hoverFrac,
     required this.expandProgress,
@@ -656,33 +780,11 @@ class _HighEnergyWavePainter extends CustomPainter {
     final visibilityAlpha = 0.45 + 0.55 * expandProgress;
     final heightScale = 0.65 + 0.35 * expandProgress;
     final baseY = size.height;
-    final usableH = (size.height - 2.0) * heightScale;
 
-    final n = curve.length;
-    final stepX = size.width / (n - 1);
-
-    final strokePath = Path();
-    final points = List<Offset>.generate(n, (i) {
-      final v = curve[i].clamp(0.0, 1.0);
-      final x = i * stepX;
-      final y = baseY - (0.08 + 0.92 * v) * usableH;
-      return Offset(x, y);
-    });
-
-    strokePath.moveTo(points.first.dx, points.first.dy);
-    for (int i = 0; i < n - 1; i++) {
-      final curr = points[i];
-      final next = points[i + 1];
-      final midX = (curr.dx + next.dx) / 2.0;
-      final midY = (curr.dy + next.dy) / 2.0;
-      strokePath.quadraticBezierTo(curr.dx, curr.dy, midX, midY);
-    }
-    strokePath.lineTo(points.last.dx, points.last.dy);
-
-    final fillPath = Path.from(strokePath)
-      ..lineTo(size.width, baseY)
-      ..lineTo(0, baseY)
-      ..close();
+    pathCache.ensure(curve, size, heightScale);
+    final strokePath = pathCache.strokePath!;
+    final fillPath = pathCache.fillPath!;
+    final usableH = pathCache.usableH;
 
     final playedX = (playedFrac * size.width).clamp(0.0, size.width);
 
@@ -914,28 +1016,45 @@ class _BiliProgressPainter extends CustomPainter {
       );
     }
 
-    // Authentic Bilibili Mini Small-TV Scrubber Knob when expanded (> 0.25)
-    final px = playedX;
-    if (expandProgress > 0.25) {
-      final tvT = ((expandProgress - 0.25) / 0.75).clamp(0.0, 1.0);
-      final thumbRadius = 4.2 + 2.4 * tvT;
-      final minX = thumbRadius * 1.15;
-      final maxX = math.max(minX, size.width - thumbRadius * 1.15);
-      paintBiliScrubberTvThumb(
-        canvas,
-        Offset(px.clamp(minX, maxX), cy),
-        thumbRadius,
-        accentColor,
-      );
-    } else if (expandProgress > 0.02) {
+    // Continuous smooth dot -> Small-TV scrubber morph across 0.0 -> 1.0
+    // with consistent edge clamping so hovering near 0%/100% never pops.
+    final t = expandProgress.clamp(0.0, 1.0);
+    final effectiveRadius = 3.2 + 3.2 * t;
+    final padX = math.min(size.width / 2.0, effectiveRadius * 1.15);
+    final minX = padX;
+    final maxX = math.max(minX, size.width - padX);
+    final center = Offset(playedX.clamp(minX, maxX), cy);
+
+    final dotAlpha = (1.0 - t * 1.35).clamp(0.0, 1.0);
+    if (dotAlpha > 0.01) {
+      if (t > 0.01) {
+        canvas.drawCircle(
+          center,
+          3.2 + 2.8 * t,
+          Paint()..color = accentColor.withValues(alpha: 0.28 * t * dotAlpha),
+        );
+      }
       canvas.drawCircle(
-        Offset(px, cy),
-        3.2 + 3.0 * expandProgress,
-        Paint()..color = accentColor.withValues(alpha: 0.30 * expandProgress),
+        center,
+        3.2 + 0.6 * t,
+        Paint()..color = accentColor.withValues(alpha: dotAlpha),
       );
-      canvas.drawCircle(Offset(px, cy), 3.4, Paint()..color = accentColor);
-    } else {
-      canvas.drawCircle(Offset(px, cy), 3.2, Paint()..color = accentColor);
+    }
+
+    if (t >= 0.999) {
+      paintBiliScrubberTvThumb(canvas, center, 6.4, accentColor);
+    } else if (t > 0.01) {
+      final tvAlpha = Curves.easeOut.transform(t).clamp(0.0, 1.0);
+      final tvScale = 0.52 + 0.48 * t;
+      final layerRect = Rect.fromCircle(center: center, radius: 18.0);
+      canvas.saveLayer(
+        layerRect,
+        Paint()..color = Colors.white.withValues(alpha: tvAlpha),
+      );
+      canvas.translate(center.dx, center.dy);
+      canvas.scale(tvScale, tvScale);
+      paintBiliScrubberTvThumb(canvas, Offset.zero, 6.4, accentColor);
+      canvas.restore();
     }
   }
 
@@ -946,7 +1065,7 @@ class _BiliProgressPainter extends CustomPainter {
       old.hoverFrac != hoverFrac ||
       old.expandProgress != expandProgress ||
       old.totalSec != totalSec ||
-      old.chapters.length != chapters.length ||
+      !identical(old.chapters, chapters) ||
       old.accentColor != accentColor;
 }
 

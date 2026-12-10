@@ -128,7 +128,11 @@ class MessageApi {
 
       String preview = '';
       int ts = (m['session_ts'] as num?)?.toInt() ?? 0;
-      if (ts > 1000000000000) ts = ts ~/ 1000000;
+      if (ts > 100000000000000) {
+        ts = ts ~/ 1000000;
+      } else if (ts > 100000000000) {
+        ts = ts ~/ 1000;
+      }
       if (m['last_msg'] is Map) {
         final msg = WhisperMessage.fromJson(
           Map<String, dynamic>.from(m['last_msg']),

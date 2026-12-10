@@ -18,8 +18,12 @@ Future<void> main() async {
   // Initialize native libmpv playback engine
   MediaKit.ensureInitialized();
 
-  // Fast local-only settings load so the desktop window appears instantly with zero network stall
-  await AppState.instance.initLocal();
+  // Fast local-only init (preferences + PersistCookieJar/Dio) before window.show / runApp
+  // so first-frame HomePage requests never race against an uninitialized HTTP client.
+  await Future.wait([
+    AppState.instance.initLocal(),
+    BiliHttpClient.instance.initLocal(),
+  ]);
 
   // Configure native Windows frameless window ergonomics
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -38,13 +42,13 @@ Future<void> main() async {
 
   runApp(const BiliWindowsApp());
 
-  // Non-blocking background bootstrap: HTTP cookies/SPI + auth session + disk cache housekeeping
+  // Non-blocking background bootstrap: anonymous buvid cookies + auth session + disk cache housekeeping
   unawaited(_bootstrapAsync());
 }
 
 Future<void> _bootstrapAsync() async {
   try {
-    await BiliHttpClient.instance.init();
+    await BiliHttpClient.instance.ensureBaseCookies();
     await AppState.instance.refreshUser();
   } catch (_) {}
   unawaited(BiliImageLoader.instance.pruneDiskCacheIfNeeded());

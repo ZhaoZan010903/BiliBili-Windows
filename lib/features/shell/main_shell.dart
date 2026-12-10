@@ -45,6 +45,8 @@ class _MainShellState extends State<MainShell> {
   final ScrollController _searchDropdownScroll = ScrollController();
 
   bool _searchDropdownOpen = false;
+  bool _searchOpenedByKeyboard = false;
+  bool _pendingKeyboardSearchOpen = false;
   bool _hotWordsLoaded = false;
   bool _loadingHotWords = false;
   List<HotSearchWord> _hotWords = const [];
@@ -67,9 +69,18 @@ class _MainShellState extends State<MainShell> {
   void _onSearchFocusChanged() {
     if (_topSearchFocus.hasFocus) {
       if (!_searchDropdownOpen && mounted) {
-        setState(() => _searchDropdownOpen = true);
+        setState(() {
+          _searchOpenedByKeyboard = _pendingKeyboardSearchOpen;
+          _searchDropdownOpen = true;
+        });
       }
       _ensureHotWordsLoaded();
+    } else if (_searchDropdownOpen && mounted) {
+      // Focus moved away (e.g. Tab key): dismiss dropdown so Escape is never hijacked.
+      setState(() {
+        _searchOpenedByKeyboard = false;
+        _searchDropdownOpen = false;
+      });
     }
   }
 
@@ -90,13 +101,29 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  void _closeSearchDropdown({bool unfocus = true}) {
+  void _closeSearchDropdown({bool unfocus = true, bool instant = false}) {
     if (_searchDropdownOpen && mounted) {
-      setState(() => _searchDropdownOpen = false);
+      setState(() {
+        _searchOpenedByKeyboard = instant;
+        _searchDropdownOpen = false;
+      });
     }
     if (unfocus && _topSearchFocus.hasFocus) {
       _topSearchFocus.unfocus();
     }
+  }
+
+  void _openSearchByKeyboard() {
+    _pendingKeyboardSearchOpen = true;
+    _topSearchFocus.requestFocus();
+    if (mounted) {
+      setState(() {
+        _searchOpenedByKeyboard = true;
+        _searchDropdownOpen = true;
+      });
+    }
+    _pendingKeyboardSearchOpen = false;
+    _ensureHotWordsLoaded();
   }
 
   void _selectTab(int idx) {
@@ -131,12 +158,11 @@ class _MainShellState extends State<MainShell> {
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
-          _topSearchFocus.requestFocus();
-        },
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _openSearchByKeyboard,
         if (_searchDropdownOpen || _topSearchFocus.hasFocus)
-          const SingleActivator(LogicalKeyboardKey.escape):
-              _closeSearchDropdown,
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              _closeSearchDropdown(instant: true),
       },
       child: Focus(
         autofocus: true,
@@ -166,14 +192,20 @@ class _MainShellState extends State<MainShell> {
                           child: Column(
                             children: [
                               SizedBox(
-                                height: 60,
+                                height: 54,
                                 width: double.infinity,
-                                child: Center(
-                                  child: BiliTvMark(
-                                    size: 29,
-                                    color: primary,
-                                    onTap: () => _selectTab(0),
-                                  ),
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    DragToMoveArea(
+                                      child: const SizedBox.expand(),
+                                    ),
+                                    BiliTvMark(
+                                      size: 29,
+                                      color: primary,
+                                      onTap: () => _selectTab(0),
+                                    ),
+                                  ],
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -241,28 +273,14 @@ class _MainShellState extends State<MainShell> {
                                         ),
                                       ],
                                     ),
-                                    // Sliding 3px x 18px vertical pink active indicator pill
-                                    AnimatedPositioned(
+                                    // GPU spring-gliding 3px x 18px vertical pink active indicator pill
+                                    Positioned(
                                       left: 0,
-                                      top: _selectedIndex * _navSlotHeight +
-                                          (_navSlotHeight - 18.0) / 2,
-                                      duration: BiliMotion.resolveDuration(
-                                        context,
-                                        const Duration(milliseconds: 200),
-                                      ),
-                                      curve: BiliMotion.easeOut,
-                                      child: IgnorePointer(
-                                        child: Container(
-                                          width: 3,
-                                          height: 18,
-                                          decoration: BoxDecoration(
-                                            color: primary,
-                                            borderRadius:
-                                                const BorderRadius.horizontal(
-                                              right: Radius.circular(2),
-                                            ),
-                                          ),
-                                        ),
+                                      top: 0,
+                                      child: BiliSpringPillIndicator(
+                                        index: _selectedIndex,
+                                        slotHeight: _navSlotHeight,
+                                        color: primary,
                                       ),
                                     ),
                                   ],
@@ -286,8 +304,9 @@ class _MainShellState extends State<MainShell> {
                                 },
                               ),
                               const SizedBox(height: 10),
-                              Tooltip(
+                              BiliTooltip(
                                 message: '个性皮肤 (${skin.name})',
+                                preferBelow: false,
                                 child: BiliPressScale(
                                   child: IconButton(
                                     icon: BiliHangerIcon(
@@ -306,8 +325,9 @@ class _MainShellState extends State<MainShell> {
                                 ),
                               ),
                               const SizedBox(height: 2),
-                              Tooltip(
+                              BiliTooltip(
                                 message: skin.isDark ? '切换浅色' : '切换夜间模式',
+                                preferBelow: false,
                                 child: BiliPressScale(
                                   child: IconButton(
                                     icon: AnimatedSwitcher(
@@ -315,8 +335,8 @@ class _MainShellState extends State<MainShell> {
                                         context,
                                         const Duration(milliseconds: 180),
                                       ),
-                                      switchInCurve: BiliMotion.easeOut,
-                                      switchOutCurve: BiliMotion.easeOut,
+                                      switchInCurve: BiliMotion.easeOutExpo,
+                                      switchOutCurve: BiliMotion.easeOutExit,
                                       transitionBuilder: (child, anim) {
                                         if (reduce) {
                                           return FadeTransition(
@@ -374,7 +394,10 @@ class _MainShellState extends State<MainShell> {
                                 searchTapGroup: _searchTapGroup,
                                 onSearchTap: () {
                                   if (!_searchDropdownOpen) {
-                                    setState(() => _searchDropdownOpen = true);
+                                    setState(() {
+                                      _searchOpenedByKeyboard = false;
+                                      _searchDropdownOpen = true;
+                                    });
                                     _ensureHotWordsLoaded();
                                   }
                                 },
@@ -384,6 +407,11 @@ class _MainShellState extends State<MainShell> {
                                   _topSearchController.clear();
                                 },
                                 onOpenMessages: () => _selectTab(4),
+                                onWindowResized: () {
+                                  if (_searchDropdownOpen) {
+                                    _closeSearchDropdown(instant: true);
+                                  }
+                                },
                               ),
                               Expanded(
                                 child: IndexedStack(
@@ -446,6 +474,7 @@ class _MainShellState extends State<MainShell> {
                         child: BiliOriginPopover(
                           visible: _searchDropdownOpen,
                           origin: Alignment.topCenter,
+                          instant: _searchOpenedByKeyboard,
                           builder: (_) => TapRegion(
                             groupId: _searchTapGroup,
                             onTapOutside: (_) => _closeSearchDropdown(),
@@ -586,7 +615,7 @@ class _TopSearchDropdownPanel extends StatelessWidget {
                           ),
                           const Spacer(),
                           if (!loadingHotWords)
-                            Tooltip(
+                            BiliTooltip(
                               message: '刷新热搜',
                               child: BiliPressScale(
                                 semanticLabel: '刷新热搜',
@@ -692,30 +721,36 @@ class _SearchHistoryChip extends StatefulWidget {
 
 class _SearchHistoryChipState extends State<_SearchHistoryChip> {
   bool _hovered = false;
+  bool _deleteHovered = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final linkHoverColor = BiliTheme.linkColorFor(theme.brightness);
     final bg = _hovered
         ? (isDark ? BiliTheme.darkFill : const Color(0xFFE7E9EC))
         : (isDark ? BiliTheme.darkSurface : BiliTheme.lightFill);
+    final hoverDuration = BiliMotion.resolveDuration(context, BiliMotion.hover);
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+      onExit: (_) => setState(() {
+        _hovered = false;
+        _deleteHovered = false;
+      }),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: BiliMotion.resolveDuration(context, BiliMotion.press),
-          curve: BiliMotion.easeOut,
+          duration: hoverDuration,
+          curve: BiliMotion.easeOutExpo,
           constraints: const BoxConstraints(maxWidth: 168),
-          padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+          padding: const EdgeInsets.fromLTRB(10, 5, 5, 5),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(BiliTheme.rSm),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -725,24 +760,41 @@ class _SearchHistoryChipState extends State<_SearchHistoryChip> {
                   widget.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: BiliTheme.textStyle(
                     fontSize: 12,
-                    color: _hovered
-                        ? BiliTheme.biliBlue
+                    color: _hovered && !_deleteHovered
+                        ? linkHoverColor
                         : theme.colorScheme.onSurface,
                   ),
                 ),
               ),
               const SizedBox(width: 4),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onDelete,
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 12,
-                    color: theme.colorScheme.onSurfaceVariant,
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _deleteHovered = true),
+                onExit: (_) => setState(() => _deleteHovered = false),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onDelete,
+                  child: AnimatedContainer(
+                    duration: hoverDuration,
+                    curve: BiliMotion.easeOutExpo,
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: BoxDecoration(
+                      color: _deleteHovered
+                          ? (isDark
+                              ? Colors.white.withValues(alpha: 0.14)
+                              : Colors.black.withValues(alpha: 0.08))
+                          : Colors.transparent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 12,
+                      color: _deleteHovered
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ),
@@ -776,6 +828,7 @@ class _HotSearchDropdownTileState extends State<_HotSearchDropdownTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final linkHoverColor = BiliTheme.linkColorFor(theme.brightness);
     final rankColor = switch (widget.rank) {
       1 => const Color(0xFFFF4D4F),
       2 => const Color(0xFFFF661A),
@@ -791,14 +844,14 @@ class _HotSearchDropdownTileState extends State<_HotSearchDropdownTile> {
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: BiliMotion.resolveDuration(context, BiliMotion.press),
-          curve: BiliMotion.easeOut,
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           decoration: BoxDecoration(
             color: _hovered
                 ? theme.colorScheme.surfaceContainerHighest
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(BiliTheme.rSm),
           ),
           child: Row(
             children: [
@@ -806,10 +859,10 @@ class _HotSearchDropdownTileState extends State<_HotSearchDropdownTile> {
                 width: 19,
                 child: Text(
                   '${widget.rank}',
-                  style: TextStyle(
+                  style: BiliTheme.textStyle(
                     fontSize: 12.5,
                     fontWeight:
-                        widget.rank <= 3 ? FontWeight.w800 : FontWeight.w600,
+                        widget.rank <= 3 ? FontWeight.w700 : FontWeight.w400,
                     color: rankColor,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -820,10 +873,10 @@ class _HotSearchDropdownTileState extends State<_HotSearchDropdownTile> {
                   widget.word.showName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: BiliTheme.textStyle(
                     fontSize: 12.5,
                     color: _hovered
-                        ? BiliTheme.biliBlue
+                        ? linkHoverColor
                         : theme.colorScheme.onSurface,
                   ),
                 ),
@@ -899,7 +952,7 @@ class _BiliSideNavItem extends StatelessWidget {
                   focusColor: activeColor.withValues(alpha: 0.16),
                   child: AnimatedContainer(
                     duration: animDuration,
-                    curve: BiliMotion.easeOut,
+                    curve: BiliMotion.easeOutExpo,
                     width: 54,
                     height: 52,
                     decoration: BoxDecoration(
@@ -927,20 +980,21 @@ class _BiliSideNavItem extends StatelessWidget {
                                 top: -5,
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 0.5,
+                                    horizontal: 4.5,
+                                    vertical: 1,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: BiliTheme.biliPink,
-                                    borderRadius: BorderRadius.circular(8),
+                                    color: const Color(0xFFFF3B30),
+                                    borderRadius: BorderRadius.circular(9),
                                   ),
                                   child: Text(
                                     badgeCount > 99 ? '99+' : '$badgeCount',
-                                    style: const TextStyle(
+                                    style: BiliTheme.textStyle(
                                       color: Colors.white,
-                                      fontSize: 9,
+                                      fontSize: 10,
                                       fontWeight: FontWeight.w700,
-                                      fontFeatures: [
+                                      height: 1.15,
+                                      fontFeatures: const [
                                         FontFeature.tabularFigures(),
                                       ],
                                     ),
@@ -949,15 +1003,15 @@ class _BiliSideNavItem extends StatelessWidget {
                               ),
                           ],
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         AnimatedDefaultTextStyle(
                           duration: animDuration,
-                          curve: BiliMotion.easeOut,
-                          style: TextStyle(
-                            fontSize: 11,
+                          curve: BiliMotion.easeOutExpo,
+                          style: BiliTheme.textStyle(
+                            fontSize: 12,
                             height: 1.2,
                             fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w400,
+                                selected ? FontWeight.w700 : FontWeight.w400,
                             color: selected ? activeColor : inactiveColor,
                           ),
                           child: Text(label),
@@ -989,10 +1043,11 @@ class _SidebarUserAvatar extends StatelessWidget {
     return ValueListenableBuilder<BiliUser?>(
       valueListenable: AppState.instance.authNotifier,
       builder: (context, user, _) {
-        return Tooltip(
+        return BiliTooltip(
           message: user != null
               ? '${user.uname}（点击进入我的）'
               : '登录 BILIBILI（支持扫码/账密/短信）',
+          preferBelow: false,
           child: BiliPressScale(
             semanticLabel: user != null ? '${user.uname}，个人中心' : '登录 BILIBILI',
             onTap: onTap,
@@ -1012,7 +1067,7 @@ class _SidebarUserAvatar extends StatelessWidget {
                     alignment: Alignment.center,
                     child: Text(
                       '登录',
-                      style: TextStyle(
+                      style: BiliTheme.textStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         color: primary,
@@ -1035,6 +1090,7 @@ class _DesktopTitleBar extends StatefulWidget {
   final VoidCallback onLogoTap;
   final ValueChanged<String> onSearchSubmit;
   final VoidCallback onOpenMessages;
+  final VoidCallback? onWindowResized;
 
   const _DesktopTitleBar({
     required this.searchController,
@@ -1045,6 +1101,7 @@ class _DesktopTitleBar extends StatefulWidget {
     required this.onLogoTap,
     required this.onSearchSubmit,
     required this.onOpenMessages,
+    this.onWindowResized,
   });
 
   @override
@@ -1073,6 +1130,7 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
       case WindowMaximizedEvent():
       case WindowRestoredEvent():
       case WindowResizedEvent():
+        widget.onWindowResized?.call();
         try {
           final next =
               WindowManager.instance.getCurrent()?.isMaximized ?? false;
@@ -1108,6 +1166,15 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
         win.maximize();
         if (mounted) setState(() => _isMaximized = true);
       }
+    } catch (_) {}
+  }
+
+  Future<void> _handleWindowClose() async {
+    try {
+      await AppState.instance.flushPendingSaves();
+    } catch (_) {}
+    try {
+      WindowManager.instance.getCurrent()?.close();
     } catch (_) {}
   }
 
@@ -1175,9 +1242,10 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                             child: TextField(
                               controller: widget.searchController,
                               focusNode: widget.searchFocus,
+                              textAlignVertical: TextAlignVertical.center,
                               onTap: widget.onSearchTap,
                               onSubmitted: widget.onSearchSubmit,
-                              style: TextStyle(
+                              style: BiliTheme.textStyle(
                                 fontSize: 13,
                                 color: colored
                                     ? Colors.white
@@ -1187,28 +1255,40 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                                   colored ? Colors.white : skin.primary,
                               decoration: InputDecoration(
                                 filled: true,
+                                isDense: true,
                                 fillColor: colored
                                     ? Colors.white.withValues(alpha: 0.22)
                                     : theme.colorScheme.surfaceContainerHighest,
                                 hintText: '搜索你感兴趣的视频、番剧、UP主或 BV 号',
-                                hintStyle: TextStyle(
+                                hintStyle: BiliTheme.textStyle(
                                   fontSize: 12.5,
                                   color: colored
                                       ? Colors.white.withValues(alpha: 0.85)
                                       : theme.colorScheme.onSurfaceVariant,
                                 ),
                                 contentPadding:
-                                    const EdgeInsets.fromLTRB(14, 0, 8, 0),
-                                suffixIcon: IconButton(
-                                  tooltip: '搜索',
-                                  icon: BiliSearchVectorIcon(
-                                    size: 17,
-                                    color: colored
-                                        ? Colors.white
-                                        : theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                  onPressed: () => widget.onSearchSubmit(
-                                    widget.searchController.text,
+                                    const EdgeInsets.fromLTRB(14, 0, 4, 0),
+                                suffixIconConstraints: const BoxConstraints(
+                                  minWidth: 34,
+                                  minHeight: 34,
+                                ),
+                                suffixIcon: BiliTooltip(
+                                  message: '搜索',
+                                  child: IconButton(
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 34,
+                                      height: 34,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    icon: BiliSearchVectorIcon(
+                                      size: 17,
+                                      color: colored
+                                          ? Colors.white
+                                          : theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    onPressed: () => widget.onSearchSubmit(
+                                      widget.searchController.text,
+                                    ),
                                   ),
                                 ),
                                 border: OutlineInputBorder(
@@ -1242,53 +1322,72 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
             valueListenable: AppState.instance.unreadNotifier,
             builder: (context, unread, _) {
               final count = unread.total;
-              return IconButton(
-                tooltip: count > 0 ? '消息与私信 ($count 条未读)' : '消息与私信',
-                icon: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    BiliMessageEnvelopeIcon(
-                      size: 19,
-                      color: fgColor,
-                    ),
-                    if (count > 0)
-                      Positioned(
-                        right: -7,
-                        top: -5,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 0.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: BiliTheme.biliPink,
-                            borderRadius: BorderRadius.circular(8),
-                            border: colored
-                                ? Border.all(
-                                    color: Colors.white.withValues(alpha: 0.85),
-                                    width: 1,
-                                  )
-                                : null,
-                          ),
-                          child: Text(
-                            count > 99 ? '99+' : '$count',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 9,
-                              fontWeight: FontWeight.w700,
-                              height: 1.1,
-                              fontFeatures: [FontFeature.tabularFigures()],
+              return BiliTooltip(
+                message: count > 0 ? '消息与私信 ($count 条未读)' : '消息与私信',
+                child: IconButton(
+                  icon: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      BiliMessageEnvelopeIcon(
+                        size: 19,
+                        color: fgColor,
+                      ),
+                      if (count > 0)
+                        Positioned(
+                          right: -7,
+                          top: -5,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4.5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colored
+                                  ? Colors.white
+                                  : const Color(0xFFFF3B30),
+                              borderRadius: BorderRadius.circular(9),
+                              boxShadow: colored
+                                  ? [
+                                      BoxShadow(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.14),
+                                        blurRadius: 4,
+                                        offset: const Offset(0, 1),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: Text(
+                              count > 99 ? '99+' : '$count',
+                              style: BiliTheme.textStyle(
+                                color: colored ? skin.primary : Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                height: 1.15,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
+                  onPressed: widget.onOpenMessages,
                 ),
-                onPressed: widget.onOpenMessages,
               );
             },
           ),
-          const SizedBox(width: 2),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Container(
+              width: 1,
+              height: 16,
+              color: colored
+                  ? Colors.white.withValues(alpha: 0.24)
+                  : theme.dividerColor.withValues(alpha: 0.85),
+            ),
+          ),
           SizedBox(
             height: 54,
             child: Row(
@@ -1314,11 +1413,7 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                 ),
                 WindowCaptionButton.close(
                   brightness: captionBrightness,
-                  onPressed: () {
-                    try {
-                      WindowManager.instance.getCurrent()?.close();
-                    } catch (_) {}
-                  },
+                  onPressed: _handleWindowClose,
                 ),
               ],
             ),

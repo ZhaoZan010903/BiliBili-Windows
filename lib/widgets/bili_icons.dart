@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import '../core/theme/bili_motion.dart';
 import '../core/theme/bili_theme.dart';
@@ -72,7 +73,7 @@ class _BiliNavVectorIconState extends State<BiliNavVectorIcon>
         animation: _ctrl,
         child: staticPaint,
         builder: (context, child) {
-          final t = BiliMotion.easeOut.transform(_ctrl.value);
+          final t = BiliMotion.easeOutExpo.transform(_ctrl.value);
           final scale = _ctrl.isAnimating
               ? (1.0 - math.sin(t * math.pi) * 0.08 + math.sin(t * math.pi * 2) * 0.04)
               : 1.0;
@@ -628,6 +629,7 @@ class _BiliBackToTopButtonState extends State<BiliBackToTopButton> {
   void initState() {
     super.initState();
     widget.controller.addListener(_onScroll);
+    _onScroll();
   }
 
   @override
@@ -641,7 +643,10 @@ class _BiliBackToTopButtonState extends State<BiliBackToTopButton> {
   }
 
   void _onScroll() {
-    if (!widget.controller.hasClients) return;
+    if (!widget.controller.hasClients) {
+      if (_visible.value) _visible.value = false;
+      return;
+    }
     final show = widget.controller.offset > widget.threshold;
     if (_visible.value != show) _visible.value = show;
   }
@@ -654,76 +659,109 @@ class _BiliBackToTopButtonState extends State<BiliBackToTopButton> {
   }
 
   void _scrollToTop() {
-    if (!widget.controller.hasClients) return;
-    if (BiliMotion.reduceMotion(context)) {
-      widget.controller.jumpTo(0);
-    } else {
-      widget.controller.animateTo(
-        0,
-        duration: const Duration(milliseconds: 280),
-        curve: BiliMotion.easeOut,
-      );
-    }
+    BiliSafeScroll.animateTo(
+      context,
+      widget.controller,
+      0,
+      duration: const Duration(milliseconds: 280),
+      curve: BiliMotion.easeOutExpo,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     return ValueListenableBuilder<bool>(
       valueListenable: _visible,
       builder: (context, show, _) {
         return BiliOriginPopover(
           visible: show,
           origin: Alignment.bottomCenter,
-          builder: (_) => Tooltip(
-            message: '回到顶部',
-            excludeFromSemantics: true,
-            child: BiliPressScale(
-              semanticLabel: '回到顶部',
-              onTap: _scrollToTop,
-              child: Container(
-                width: 40,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: isDark ? BiliTheme.darkCard : BiliTheme.lightCanvas,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: isDark
-                        ? BiliTheme.darkDivider
-                        : BiliTheme.lightDivider,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.08),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    BiliBackToTopIcon(
-                      color: theme.colorScheme.onSurface,
-                      size: 14,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '顶部',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w500,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+          builder: (_) => _BackToTopSurface(onTap: _scrollToTop),
         );
       },
+    );
+  }
+}
+
+class _BackToTopSurface extends StatefulWidget {
+  final VoidCallback onTap;
+
+  const _BackToTopSurface({required this.onTap});
+
+  @override
+  State<_BackToTopSurface> createState() => _BackToTopSurfaceState();
+}
+
+class _BackToTopSurfaceState extends State<_BackToTopSurface> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final fgColor = _hovered ? primary : theme.colorScheme.onSurface;
+    final labelColor =
+        _hovered ? primary : theme.colorScheme.onSurfaceVariant;
+
+    return BiliTooltip(
+      message: '回到顶部',
+      preferBelow: false,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: BiliPressScale(
+          semanticLabel: '回到顶部',
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+            curve: BiliMotion.easeOutExpo,
+            width: 40,
+            height: 46,
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? (isDark ? BiliTheme.darkFill : BiliTheme.lightBg)
+                  : (isDark ? BiliTheme.darkCard : BiliTheme.lightCanvas),
+              borderRadius: BorderRadius.circular(BiliTheme.rMd),
+              border: Border.all(
+                color: _hovered
+                    ? primary.withValues(alpha: 0.48)
+                    : (isDark ? BiliTheme.darkDivider : BiliTheme.lightDivider),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: _hovered
+                        ? (isDark ? 0.42 : 0.13)
+                        : (isDark ? 0.30 : 0.08),
+                  ),
+                  blurRadius: _hovered ? 14 : 10,
+                  offset: Offset(0, _hovered ? 4 : 3),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                BiliBackToTopIcon(
+                  color: fgColor,
+                  size: 14,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '顶部',
+                  style: BiliTheme.textStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w400,
+                    height: 1.15,
+                    color: labelColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1969,6 +2007,7 @@ class BiliDanmakuToggleIcon extends StatefulWidget {
 class _BiliDanmakuToggleIconState extends State<BiliDanmakuToggleIcon>
     with SingleTickerProviderStateMixin {
   late final AnimationController _slashCtrl;
+  late final CurvedAnimation _curved;
 
   @override
   void initState() {
@@ -1976,7 +2015,12 @@ class _BiliDanmakuToggleIconState extends State<BiliDanmakuToggleIcon>
     _slashCtrl = AnimationController(
       vsync: this,
       value: widget.enabled ? 0.0 : 1.0,
-      duration: const Duration(milliseconds: 160),
+      duration: const Duration(milliseconds: 175),
+    );
+    _curved = CurvedAnimation(
+      parent: _slashCtrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
     );
   }
 
@@ -1999,6 +2043,7 @@ class _BiliDanmakuToggleIconState extends State<BiliDanmakuToggleIcon>
 
   @override
   void dispose() {
+    _curved.dispose();
     _slashCtrl.dispose();
     super.dispose();
   }
@@ -2007,14 +2052,13 @@ class _BiliDanmakuToggleIconState extends State<BiliDanmakuToggleIcon>
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: _slashCtrl,
+        animation: _curved,
         builder: (context, _) {
           return CustomPaint(
             size: Size(widget.size * 1.15, widget.size),
             painter: _BiliDanmakuIconPainter(
               color: widget.color,
-              enabled: widget.enabled,
-              slashProgress: BiliMotion.easeOut.transform(_slashCtrl.value),
+              morphProgress: _curved.value,
             ),
           );
         },
@@ -2025,19 +2069,18 @@ class _BiliDanmakuToggleIconState extends State<BiliDanmakuToggleIcon>
 
 class _BiliDanmakuIconPainter extends CustomPainter {
   final Color color;
-  final bool enabled;
-  final double slashProgress;
+  final double morphProgress; // 0.0 = enabled ✓, 1.0 = disabled ✕
 
   _BiliDanmakuIconPainter({
     required this.color,
-    required this.enabled,
-    required this.slashProgress,
+    required this.morphProgress,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
+    final t = morphProgress.clamp(0.0, 1.0);
     final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
@@ -2056,47 +2099,64 @@ class _BiliDanmakuIconPainter extends CustomPainter {
     canvas.drawLine(Offset(w * 0.24, h * 0.54), Offset(w * 0.50, h * 0.54), stroke);
     canvas.drawLine(Offset(w * 0.46, h * 0.27), Offset(w * 0.46, h * 0.68), stroke);
 
-    // Corner status circle badge (pink/blue ✓ when on, muted ✕ when off)
+    // Corner status circle badge with smooth color lerp + subtle mid-morph pulse
     final badgeCenter = Offset(w * 0.80, h * 0.72);
-    final badgeR = h * 0.20;
+    final badgeR = h * 0.20 * (1.0 + 0.07 * math.sin(t * math.pi));
+    final badgeColor = Color.lerp(
+      BiliTheme.biliPink,
+      const Color(0xFF6B7078),
+      t,
+    )!;
     canvas.drawCircle(
       badgeCenter,
       badgeR,
-      Paint()..color = enabled ? BiliTheme.biliPink : const Color(0xFF6B7078),
+      Paint()..color = badgeColor,
     );
-    final mark = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = h * 0.075
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
 
-    if (slashProgress < 0.5) {
+    // Smooth scale + rotate cross-morph between ✓ (0.0 -> 0.55) and ✕ (0.45 -> 1.0)
+    final checkPhase = (1.0 - t / 0.55).clamp(0.0, 1.0);
+    if (checkPhase > 0.01) {
+      canvas.save();
+      canvas.translate(badgeCenter.dx, badgeCenter.dy);
+      canvas.rotate((1.0 - checkPhase) * (math.pi * 0.28));
+      canvas.scale(0.55 + 0.45 * checkPhase);
+      final checkPaint = Paint()
+        ..color = Colors.white.withValues(alpha: checkPhase)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = h * 0.075
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
       final check = Path()
-        ..moveTo(badgeCenter.dx - badgeR * 0.48, badgeCenter.dy)
-        ..lineTo(badgeCenter.dx - badgeR * 0.10, badgeCenter.dy + badgeR * 0.40)
-        ..lineTo(badgeCenter.dx + badgeR * 0.52, badgeCenter.dy - badgeR * 0.34);
-      canvas.drawPath(check, mark);
-    } else {
+        ..moveTo(-badgeR * 0.48, 0)
+        ..lineTo(-badgeR * 0.10, badgeR * 0.40)
+        ..lineTo(badgeR * 0.52, -badgeR * 0.34);
+      canvas.drawPath(check, checkPaint);
+      canvas.restore();
+    }
+
+    final crossPhase = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+    if (crossPhase > 0.01) {
+      canvas.save();
+      canvas.translate(badgeCenter.dx, badgeCenter.dy);
+      canvas.rotate(-(1.0 - crossPhase) * (math.pi * 0.28));
+      canvas.scale(0.55 + 0.45 * crossPhase);
+      final crossPaint = Paint()
+        ..color = Colors.white.withValues(alpha: crossPhase)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = h * 0.075
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
       final r = badgeR * 0.40;
-      canvas.drawLine(
-        Offset(badgeCenter.dx - r, badgeCenter.dy - r),
-        Offset(badgeCenter.dx + r, badgeCenter.dy + r),
-        mark,
-      );
-      canvas.drawLine(
-        Offset(badgeCenter.dx + r, badgeCenter.dy - r),
-        Offset(badgeCenter.dx - r, badgeCenter.dy + r),
-        mark,
-      );
+      canvas.drawLine(Offset(-r, -r), Offset(r, r), crossPaint);
+      canvas.drawLine(Offset(r, -r), Offset(-r, r), crossPaint);
+      canvas.restore();
     }
   }
 
   @override
   bool shouldRepaint(covariant _BiliDanmakuIconPainter oldDelegate) =>
       oldDelegate.color != color ||
-      oldDelegate.enabled != enabled ||
-      oldDelegate.slashProgress != slashProgress;
+      oldDelegate.morphProgress != morphProgress;
 }
 
 /// Smooth 160ms vector morph between Play triangle and Pause twin bars.
@@ -2120,6 +2180,7 @@ class BiliPlayPauseVectorIcon extends StatefulWidget {
 class _BiliPlayPauseVectorIconState extends State<BiliPlayPauseVectorIcon>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
+  late final CurvedAnimation _curved;
 
   @override
   void initState() {
@@ -2127,7 +2188,12 @@ class _BiliPlayPauseVectorIconState extends State<BiliPlayPauseVectorIcon>
     _ctrl = AnimationController(
       vsync: this,
       value: widget.playing ? 1.0 : 0.0,
-      duration: const Duration(milliseconds: 160),
+      duration: const Duration(milliseconds: 165),
+    );
+    _curved = CurvedAnimation(
+      parent: _ctrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
     );
   }
 
@@ -2149,6 +2215,7 @@ class _BiliPlayPauseVectorIconState extends State<BiliPlayPauseVectorIcon>
 
   @override
   void dispose() {
+    _curved.dispose();
     _ctrl.dispose();
     super.dispose();
   }
@@ -2157,12 +2224,12 @@ class _BiliPlayPauseVectorIconState extends State<BiliPlayPauseVectorIcon>
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: _ctrl,
+        animation: _curved,
         builder: (context, _) {
           return CustomPaint(
             size: Size.square(widget.size),
             painter: _PlayPauseMorphPainter(
-              progress: BiliMotion.easeOut.transform(_ctrl.value),
+              progress: _curved.value,
               color: widget.color,
             ),
           );
@@ -2211,7 +2278,43 @@ class _PlayPauseMorphPainter extends CustomPainter {
       oldDelegate.progress != progress || oldDelegate.color != color;
 }
 
-/// 3-bar live streaming equalizer animation (pauses automatically on reduceMotion).
+/// Shared single-ticker phase clock for all mounted [BiliLiveEqualizerIcon]s.
+/// Starts on the first visible listener and stops completely when subscriber
+/// count drops to 0 (e.g. offscreen TickerMode or reduced motion).
+class _SharedLiveEqClock {
+  _SharedLiveEqClock._();
+  static final _SharedLiveEqClock instance = _SharedLiveEqClock._();
+
+  static const int _periodMicros = 900000; // 900ms loop
+  final ValueNotifier<double> phase = ValueNotifier<double>(0.0);
+  Ticker? _ticker;
+  int _subscribers = 0;
+
+  void retain() {
+    _subscribers++;
+    if (_subscribers == 1) {
+      _ticker ??= Ticker(_onTick);
+      if (!_ticker!.isActive) {
+        _ticker!.start();
+      }
+    }
+  }
+
+  void release() {
+    if (_subscribers <= 0) return;
+    _subscribers--;
+    if (_subscribers == 0) {
+      _ticker?.stop();
+    }
+  }
+
+  void _onTick(Duration elapsed) {
+    phase.value = (elapsed.inMicroseconds % _periodMicros) / _periodMicros;
+  }
+}
+
+/// 3-bar live streaming equalizer animation sharing a single app-wide [Ticker]
+/// across all visible live cards (auto-pauses on reduceMotion or offscreen tabs).
 class BiliLiveEqualizerIcon extends StatefulWidget {
   final Color color;
   final double size;
@@ -2226,47 +2329,54 @@ class BiliLiveEqualizerIcon extends StatefulWidget {
   State<BiliLiveEqualizerIcon> createState() => _BiliLiveEqualizerIconState();
 }
 
-class _BiliLiveEqualizerIconState extends State<BiliLiveEqualizerIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
+class _BiliLiveEqualizerIconState extends State<BiliLiveEqualizerIcon> {
+  bool _subscribed = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
+  void _syncSubscription() {
+    final active = !BiliMotion.reduceMotion(context) &&
+        TickerMode.valuesOf(context).enabled;
+    if (active == _subscribed) return;
+    _subscribed = active;
+    if (active) {
+      _SharedLiveEqClock.instance.retain();
+    } else {
+      _SharedLiveEqClock.instance.release();
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduce = BiliMotion.reduceMotion(context);
-    if (reduce) {
-      _ctrl.stop();
-    } else if (!_ctrl.isAnimating) {
-      _ctrl.repeat();
-    }
+    _syncSubscription();
   }
 
   @override
   void dispose() {
-    _ctrl.dispose();
+    if (_subscribed) {
+      _subscribed = false;
+      _SharedLiveEqClock.instance.release();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final reduce = BiliMotion.reduceMotion(context);
+    if (!_subscribed) {
+      return RepaintBoundary(
+        child: CustomPaint(
+          size: Size.square(widget.size),
+          painter: _LiveEqPainter(phase: 0.25, color: widget.color),
+        ),
+      );
+    }
     return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (context, _) {
+      child: ValueListenableBuilder<double>(
+        valueListenable: _SharedLiveEqClock.instance.phase,
+        builder: (context, phase, _) {
           return CustomPaint(
             size: Size.square(widget.size),
             painter: _LiveEqPainter(
-              phase: reduce ? 0.25 : _ctrl.value,
+              phase: phase,
               color: widget.color,
             ),
           );
@@ -2420,7 +2530,7 @@ class _BiliTvLoadingIndicatorState extends State<BiliTvLoadingIndicator>
           const SizedBox(height: 8),
           Text(
             widget.label!,
-            style: TextStyle(
+            style: BiliTheme.textStyle(
               fontSize: 12.5,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
@@ -2551,9 +2661,10 @@ class BiliEmptyStateIllustration extends StatelessWidget {
             Text(
               message,
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: BiliTheme.textStyle(
                 fontSize: 14,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w400,
+                height: 1.45,
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
@@ -2562,8 +2673,9 @@ class BiliEmptyStateIllustration extends StatelessWidget {
               Text(
                 subtitle!,
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: BiliTheme.textStyle(
                   fontSize: 12.5,
+                  height: 1.45,
                   color: isDark
                       ? BiliTheme.darkTextMuted
                       : BiliTheme.lightTextMuted,
@@ -2573,12 +2685,17 @@ class BiliEmptyStateIllustration extends StatelessWidget {
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 16),
               BiliPressScale(
+                pressedScale: 0.965,
                 child: FilledButton(
                   onPressed: onAction,
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 20,
                       vertical: 10,
+                    ),
+                    textStyle: BiliTheme.textStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   child: Text(actionLabel!),

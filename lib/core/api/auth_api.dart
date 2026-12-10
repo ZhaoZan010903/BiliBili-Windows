@@ -224,47 +224,52 @@ class AuthApi {
   }
 
   /// Fetches the current authenticated user's profile and refreshes WBI keys.
+  /// Returns `null` ONLY when the server explicitly reports `isLogin == false`;
+  /// network/timeout errors propagate so callers do not falsely log the user out.
   static Future<BiliUser?> fetchCurrentUser() async {
-    try {
-      final res = await _client.dio.get(
-        '${BiliConstants.apiBase}/x/web-interface/nav',
-      );
-      final raw = res.data;
-      if (raw is! Map) return null;
-      final data = raw['data'];
-      if (data is! Map) return null;
-      final map = Map<String, dynamic>.from(data);
-
-      final wbiImg = map['wbi_img'];
-      if (wbiImg is Map) {
-        final img = wbiImg['img_url']?.toString() ?? '';
-        final sub = wbiImg['sub_url']?.toString() ?? '';
-        if (img.isNotEmpty && sub.isNotEmpty) {
-          _client.wbiSigner.updateKeysFromUrls(img, sub);
-        }
-      }
-
-      final isLogin = map['isLogin'] == true;
-      if (!isLogin) return null;
-
-      var user = BiliUser.fromNavJson(map);
-      try {
-        final statRes = await _client.getJson(
-          '${BiliConstants.apiBase}/x/web-interface/nav/stat',
-        );
-        final statData = statRes['data'];
-        if (statData is Map) {
-          user = user.copyWith(
-            following: (statData['following'] as num?)?.toInt() ?? 0,
-            follower: (statData['follower'] as num?)?.toInt() ?? 0,
-            dynamicCount: (statData['dynamic_count'] as num?)?.toInt() ?? 0,
-          );
-        }
-      } catch (_) {}
-      return user;
-    } catch (_) {
-      return null;
+    await _client.initLocal();
+    final res = await _client.dio.get(
+      '${BiliConstants.apiBase}/x/web-interface/nav',
+    );
+    final raw = res.data;
+    if (raw is! Map) {
+      throw const BiliApiException(-1, '用户信息返回格式异常');
     }
+    final data = raw['data'];
+    if (data is! Map) {
+      final code = (raw['code'] as num?)?.toInt() ?? 0;
+      if (code == -101) return null;
+      throw const BiliApiException(-1, '用户信息数据缺失');
+    }
+    final map = Map<String, dynamic>.from(data);
+
+    final wbiImg = map['wbi_img'];
+    if (wbiImg is Map) {
+      final img = wbiImg['img_url']?.toString() ?? '';
+      final sub = wbiImg['sub_url']?.toString() ?? '';
+      if (img.isNotEmpty && sub.isNotEmpty) {
+        _client.wbiSigner.updateKeysFromUrls(img, sub);
+      }
+    }
+
+    final isLogin = map['isLogin'] == true;
+    if (!isLogin) return null;
+
+    var user = BiliUser.fromNavJson(map);
+    try {
+      final statRes = await _client.getJson(
+        '${BiliConstants.apiBase}/x/web-interface/nav/stat',
+      );
+      final statData = statRes['data'];
+      if (statData is Map) {
+        user = user.copyWith(
+          following: (statData['following'] as num?)?.toInt() ?? 0,
+          follower: (statData['follower'] as num?)?.toInt() ?? 0,
+          dynamicCount: (statData['dynamic_count'] as num?)?.toInt() ?? 0,
+        );
+      }
+    } catch (_) {}
+    return user;
   }
 
   static Future<void> logout() async {

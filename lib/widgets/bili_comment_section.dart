@@ -50,7 +50,6 @@ const List<BiliEmoteItem> _kKaomojiEmotes = [
 ];
 
 const Color _kVipPink = Color(0xFFFB7299);
-const Color _kLinkBlue = Color(0xFF008AC5);
 const Color _kPublishDisabledBlue = Color(0xFF7FD6F5);
 
 /// Reusable 1:1 Bilibili Desktop Comment System supporting both full desktop
@@ -102,6 +101,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   final FocusNode _inputFocus = FocusNode();
 
   final List<CommentItem> _comments = [];
+  final Set<int> _votingRpids = {};
   int _mode = 3; // 3 = hot, 2 = latest
   int _total = 0;
   int _nextPage = 0;
@@ -111,6 +111,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   bool _posting = false;
   String? _error;
   int _loadSeq = 0;
+  int _lastMid = 0;
 
   // Reply target: if replying to a top-level comment, root == parent == target.rpid.
   // If replying to a sub-reply, root == rootComment.rpid, parent == sub.rpid.
@@ -133,6 +134,8 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   void initState() {
     super.initState();
     _total = widget.totalHint;
+    _lastMid = AppState.instance.currentMid;
+    AppState.instance.authNotifier.addListener(_onAuthChanged);
     _inputCtrl.addListener(_onInputChanged);
     _inputFocus.addListener(_onFocusChanged);
     _listScrollCtrl.addListener(_onListScroll);
@@ -146,11 +149,18 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   void didUpdateWidget(covariant BiliCommentSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.oid != widget.oid) {
+      _loadSeq++;
+      _loading = false;
+      _posting = false;
+      _votingRpids.clear();
       _replyTarget = null;
       _replyRootRpid = null;
       _showAtPicker = false;
       _showEmojiPicker = false;
       _total = widget.totalHint;
+      _nextPage = 0;
+      _nextOffset = '';
+      _isEnd = false;
       _comments.clear();
       _error = null;
       if (widget.oid > 0) {
@@ -164,6 +174,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   @override
   void dispose() {
     _atDebounce?.cancel();
+    AppState.instance.authNotifier.removeListener(_onAuthChanged);
     _inputCtrl.removeListener(_onInputChanged);
     _inputFocus.removeListener(_onFocusChanged);
     _listScrollCtrl.removeListener(_onListScroll);
@@ -174,6 +185,25 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     _inputCtrl.dispose();
     _inputFocus.dispose();
     super.dispose();
+  }
+
+  void _onAuthChanged() {
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    _emotePackagesCache = null;
+    VideoApi.clearEmoteCache();
+    _emoteFetchAttempted = false;
+    _loadingEmotes = false;
+    _fallbackEmotes = const [];
+    _selectedEmotePkgIdx = 0;
+    _votingRpids.clear();
+    _ensureFollowingsCached();
+    if (!mounted) return;
+    setState(() {});
+    if (widget.oid > 0) {
+      _loadComments(reset: true);
+    }
   }
 
   List<BiliEmotePackage> _buildOfflineEmotePackages() {
@@ -280,10 +310,12 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     if (AppState.instance.isLoggedIn) return true;
     if (widget.onRequireLogin != null) {
       final ok = await widget.onRequireLogin!.call();
+      if (!mounted) return false;
       if (ok) _ensureFollowingsCached();
       return ok;
     }
     final ok = await QrLoginDialog.show(context);
+    if (!mounted) return false;
     if (ok == true) _ensureFollowingsCached();
     return ok == true;
   }
@@ -530,8 +562,10 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
   Future<void> _submitComment() async {
     final raw = _inputCtrl.text.trim();
-    if (raw.isEmpty || _posting || widget.oid <= 0) return;
+    final oidAtCall = widget.oid;
+    if (raw.isEmpty || _posting || oidAtCall <= 0) return;
     if (!await _ensureLogin()) return;
+    if (!mounted || widget.oid != oidAtCall) return;
 
     final target = _replyTarget;
     final rootId = _replyRootRpid;
@@ -543,12 +577,16 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     setState(() => _posting = true);
     try {
       await VideoApi.postComment(
-        oid: widget.oid,
+        oid: oidAtCall,
         message: message,
         rootRpid: rootId,
         parentRpid: target?.rpid,
       );
       if (!mounted) return;
+      if (widget.oid != oidAtCall) {
+        setState(() => _posting = false);
+        return;
+      }
       _inputCtrl.clear();
       setState(() {
         _posting = false;
@@ -563,7 +601,9 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _posting = false);
-      _toast(FormatUtils.friendlyError(e, '评论发布失败，请稍后重试'));
+      if (widget.oid == oidAtCall) {
+        _toast(FormatUtils.friendlyError(e, '评论发布失败，请稍后重试'), isError: true);
+      }
     }
   }
 
@@ -620,8 +660,15 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   }
 
   Future<void> _onLikeComment(CommentItem item) async {
-    if (!await _ensureLogin()) return;
     final rpid = item.rpid;
+    final oidAtCall = widget.oid;
+    if (_votingRpids.contains(rpid)) return;
+    if (!await _ensureLogin()) return;
+    if (!mounted || widget.oid != oidAtCall || _votingRpids.contains(rpid)) {
+      return;
+    }
+
+    _votingRpids.add(rpid);
     final current = _findByRpid(rpid) ?? item;
     final nextLiked = !current.liked;
     final prevLiked = current.liked;
@@ -641,12 +688,12 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
     try {
       await VideoApi.likeComment(
-        oid: current.oid > 0 ? current.oid : widget.oid,
+        oid: current.oid > 0 ? current.oid : oidAtCall,
         rpid: rpid,
         like: nextLiked,
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || widget.oid != oidAtCall) return;
       setState(() {
         _replaceByRpid(
           rpid,
@@ -657,13 +704,22 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
           ),
         );
       });
-      _toast(FormatUtils.friendlyError(e, '点赞失败，请稍后重试'));
+      _toast(FormatUtils.friendlyError(e, '点赞失败，请稍后重试'), isError: true);
+    } finally {
+      _votingRpids.remove(rpid);
     }
   }
 
   Future<void> _onDislikeComment(CommentItem item) async {
-    if (!await _ensureLogin()) return;
     final rpid = item.rpid;
+    final oidAtCall = widget.oid;
+    if (_votingRpids.contains(rpid)) return;
+    if (!await _ensureLogin()) return;
+    if (!mounted || widget.oid != oidAtCall || _votingRpids.contains(rpid)) {
+      return;
+    }
+
+    _votingRpids.add(rpid);
     final current = _findByRpid(rpid) ?? item;
     final nextDisliked = !current.disliked;
     final prevLiked = current.liked;
@@ -685,12 +741,12 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
     try {
       await VideoApi.dislikeComment(
-        oid: current.oid > 0 ? current.oid : widget.oid,
+        oid: current.oid > 0 ? current.oid : oidAtCall,
         rpid: rpid,
         dislike: nextDisliked,
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || widget.oid != oidAtCall) return;
       setState(() {
         _replaceByRpid(
           rpid,
@@ -701,7 +757,9 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
           ),
         );
       });
-      _toast(FormatUtils.friendlyError(e, '操作失败，请稍后重试'));
+      _toast(FormatUtils.friendlyError(e, '操作失败，请稍后重试'), isError: true);
+    } finally {
+      _votingRpids.remove(rpid);
     }
   }
 
@@ -736,7 +794,8 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
       setState(() => _removeByRpid(item.rpid));
       _toast('已删除评论');
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '删除失败，请稍后重试'));
+      if (!mounted) return;
+      _toast(FormatUtils.friendlyError(e, '删除失败，请稍后重试'), isError: true);
     }
   }
 
@@ -763,11 +822,9 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     );
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
+    BiliToast.show(context, msg, isError: isError);
   }
 
   @override
@@ -897,6 +954,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   Widget _buildComposer(ThemeData theme) {
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
+    final linkColor = BiliTheme.linkColorFor(theme.brightness);
     final surfaceFill =
         isDark ? const Color(0xFF24262A) : const Color(0xFFF1F2F3);
     final focusedFill =
@@ -916,11 +974,15 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1:1 Bilibili Left Avatar Slot (40px diameter / radius 20) — NEVER an @ icon!
-          AnimatedPadding(
+          // 1:1 Bilibili Left Avatar Slot (40px diameter / radius 20) — GPU translate, zero relayout!
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: _replyTarget != null ? 28.0 : 2.0),
             duration: replyAnimDur,
-            curve: BiliMotion.easeOut,
-            padding: EdgeInsets.only(top: _replyTarget != null ? 28 : 2),
+            curve: BiliMotion.easeOutExpo,
+            builder: (context, dy, child) => Transform.translate(
+              offset: Offset(0, dy),
+              child: child,
+            ),
             child: ValueListenableBuilder<BiliUser?>(
               valueListenable: AppState.instance.authNotifier,
               builder: (context, user, _) {
@@ -974,7 +1036,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
               children: [
                 AnimatedSize(
                   duration: replyAnimDur,
-                  curve: BiliMotion.easeOut,
+                  curve: BiliMotion.easeOutExpo,
                   alignment: Alignment.topLeft,
                   child: _replyTarget == null
                       ? const SizedBox.shrink()
@@ -996,10 +1058,10 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                                   '回复 @${_replyTarget!.uname}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: BiliTheme.textStyle(
                                     fontSize: 12,
-                                    color: _kLinkBlue,
-                                    fontWeight: FontWeight.w500,
+                                    color: linkColor,
+                                    fontWeight: FontWeight.w400,
                                   ),
                                 ),
                               ),
@@ -1009,22 +1071,22 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                                 child: GestureDetector(
                                   behavior: HitTestBehavior.opaque,
                                   onTap: _clearReplyTarget,
-                                  child: const Row(
+                                  child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
                                         '取消',
-                                        style: TextStyle(
+                                        style: BiliTheme.textStyle(
                                           fontSize: 11.5,
-                                          color: _kLinkBlue,
-                                          fontWeight: FontWeight.w600,
+                                          color: linkColor,
+                                          fontWeight: FontWeight.w700,
                                         ),
                                       ),
-                                      SizedBox(width: 2),
+                                      const SizedBox(width: 2),
                                       Icon(
                                         Icons.close_rounded,
                                         size: 13,
-                                        color: _kLinkBlue,
+                                        color: linkColor,
                                       ),
                                     ],
                                   ),
@@ -1039,7 +1101,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                     context,
                     BiliMotion.hover,
                   ),
-                  curve: BiliMotion.easeOut,
+                  curve: BiliMotion.easeOutExpo,
                   decoration: BoxDecoration(
                     color: _composerFocused ? focusedFill : surfaceFill,
                     borderRadius: BorderRadius.circular(10),
@@ -1197,6 +1259,8 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     final emojiVisible = _showEmojiPicker;
     final isBottomAnchored = widget.compact;
     final anchor = isBottomAnchored ? Alignment.bottomLeft : Alignment.topLeft;
+    final emojiOrigin = Alignment(-0.78, isBottomAnchored ? 1.0 : -1.0);
+    final atOrigin = Alignment(-0.62, isBottomAnchored ? 1.0 : -1.0);
 
     return Positioned(
       left: 12,
@@ -1208,12 +1272,12 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
         children: [
           BiliOriginPopover(
             visible: atVisible,
-            origin: anchor,
+            origin: atOrigin,
             builder: (ctx) => _buildAtPopoverCard(theme),
           ),
           BiliOriginPopover(
             visible: emojiVisible,
-            origin: anchor,
+            origin: emojiOrigin,
             builder: (ctx) => _buildEmojiPopoverCard(theme),
           ),
         ],
@@ -1481,10 +1545,13 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
   Widget _buildCommentList(ThemeData theme) {
     if (_comments.isEmpty && _loading) {
-      return SingleChildScrollView(
+      return Scrollbar(
         controller: _listScrollCtrl,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: BiliCommentSkeletonList(itemCount: widget.compact ? 4 : 5),
+        child: SingleChildScrollView(
+          controller: _listScrollCtrl,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: BiliCommentSkeletonList(itemCount: widget.compact ? 4 : 5),
+        ),
       );
     }
 
@@ -1640,9 +1707,9 @@ class _BiliCommentCard extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1:1 Bilibili Top-Level Comment Avatar: 42px (radius: 21) in fixed-width column
+        // 1:1 Bilibili Top-Level Comment Avatar: 42px (radius: 21) in cleanly aligned pendant-safe slot
         SizedBox(
-          width: compact ? 44 : 48,
+          width: compact ? 48 : 52,
           child: Align(
             alignment: Alignment.topCenter,
             child: BiliAvatar(
@@ -1741,19 +1808,24 @@ class _BiliCommentCard extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(vertical: 2),
                               child: Text.rich(
                                 TextSpan(
-                                  style: TextStyle(
+                                  style: BiliTheme.textStyle(
                                     fontSize: 12,
                                     color: theme.colorScheme.onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
                                   children: [
                                     TextSpan(
                                       text: '共 ${item.replyCount} 条回复，',
                                     ),
-                                    const TextSpan(
+                                    TextSpan(
                                       text: '点击查看',
                                       style: TextStyle(
-                                        color: _kLinkBlue,
-                                        fontWeight: FontWeight.w500,
+                                        color: BiliTheme.linkColorFor(
+                                          theme.brightness,
+                                        ),
+                                        fontWeight: FontWeight.w700,
                                       ),
                                     ),
                                   ],
@@ -1892,21 +1964,13 @@ class _CommentAuthorHeader extends StatelessWidget {
     return Row(
       children: [
         Flexible(
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => AppNavigator.openSpace(context, mid, uname: safeName),
-              child: Text(
-                safeName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: fontSize,
-                  fontWeight: FontWeight.w600,
-                  color: isVip ? _kVipPink : theme.colorScheme.onSurface,
-                ),
-              ),
+          child: BiliHoverLink(
+            text: safeName,
+            onTap: () => AppNavigator.openSpace(context, mid, uname: safeName),
+            style: BiliTheme.textStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w700,
+              color: isVip ? _kVipPink : theme.colorScheme.onSurface,
             ),
           ),
         ),
@@ -1983,27 +2047,27 @@ class _FansMedalChip extends StatelessWidget {
                 end: Alignment.bottomRight,
               ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 0.8),
-            constraints: const BoxConstraints(maxWidth: 66),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            constraints: const BoxConstraints(maxWidth: 78),
             child: Text(
               name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: BiliTheme.textStyle(
                 color: Colors.white,
-                fontSize: 9,
-                fontWeight: FontWeight.w600,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
                 height: 1.2,
               ),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 0.8),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
             child: Text(
               '$level',
-              style: TextStyle(
+              style: BiliTheme.textStyle(
                 color: levelTextColor,
-                fontSize: 9,
+                fontSize: 11,
                 fontWeight: FontWeight.w700,
                 fontFeatures: const [FontFeature.tabularFigures()],
                 height: 1.2,
@@ -2069,36 +2133,36 @@ class _CommentActionFooter extends StatelessWidget {
             locStr,
             style: TextStyle(fontSize: 11.5, color: muted),
           ),
-        // Like button with 240ms popOut bounce + 5 pink micro-sparks & #00AEEC hover
+        // Like button with 240ms popOut bounce + 5 pink micro-sparks & crisp blue hover
         _AnimatedCommentLikeButton(
           liked: item.liked,
           likeCount: item.likeCount,
           activeColor: primary,
           mutedColor: muted,
-          hoverColor: BiliTheme.biliBlue,
+          hoverColor: BiliTheme.linkColorFor(theme.brightness),
           onTap: onLike,
         ),
-        // Dislike button with #00AEEC hover
+        // Dislike button with crisp blue hover
         _HoverDislikeButton(
           disliked: item.disliked,
           activeColor: primary,
           mutedColor: muted,
-          hoverColor: BiliTheme.biliBlue,
+          hoverColor: BiliTheme.linkColorFor(theme.brightness),
           onTap: onDislike,
         ),
-        // Reply button with #00AEEC hover
+        // Reply button with crisp blue hover
         _HoverFooterTextButton(
           label: '回复',
           idleColor: muted,
-          hoverColor: BiliTheme.biliBlue,
+          hoverColor: BiliTheme.linkColorFor(theme.brightness),
           onTap: onReply,
         ),
-        // Delete own comment with #00AEEC hover
+        // Delete own comment with crisp blue hover
         if (isOwn)
           _HoverFooterTextButton(
             label: '删除',
             idleColor: muted,
-            hoverColor: BiliTheme.biliBlue,
+            hoverColor: BiliTheme.linkColorFor(theme.brightness),
             onTap: onDelete,
           ),
         // Official Bilibili placement: UP主觉得很赞 in the footer meta row!
@@ -2107,14 +2171,14 @@ class _CommentActionFooter extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
             decoration: BoxDecoration(
               color: BiliTheme.biliPink.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(BiliTheme.rXs),
             ),
-            child: const Text(
+            child: Text(
               'UP主觉得很赞',
-              style: TextStyle(
-                fontSize: 10.5,
+              style: BiliTheme.textStyle(
+                fontSize: 11,
                 color: BiliTheme.biliPink,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
@@ -2159,13 +2223,50 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
 
   final List<TapGestureRecognizer> _recognizers = [];
   bool _expanded = false;
+  String? _cachedMsg;
+  double? _cachedMaxWidth;
+  double? _cachedTextScale;
+  double? _cachedFontSize;
+  bool _cachedNeedsClamp = false;
 
   @override
   void didUpdateWidget(covariant _RichCommentBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.rpid != widget.item.rpid) {
       _expanded = false;
+      _cachedMsg = null;
     }
+  }
+
+  bool _computeNeedsClamp({
+    required String message,
+    required double maxWidth,
+    required TextScaler textScaler,
+    required TextStyle baseStyle,
+  }) {
+    final effectiveWidth = maxWidth > 0 ? maxWidth : 300.0;
+    final scale = textScaler.scale(1.0);
+    if (_cachedMsg == message &&
+        _cachedMaxWidth != null &&
+        (_cachedMaxWidth! - effectiveWidth).abs() < 0.5 &&
+        _cachedTextScale == scale &&
+        _cachedFontSize == widget.fontSize) {
+      return _cachedNeedsClamp;
+    }
+    final tp = TextPainter(
+      text: TextSpan(text: message, style: baseStyle),
+      maxLines: 6,
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+    )..layout(maxWidth: effectiveWidth);
+    final exceeds = tp.didExceedMaxLines;
+    tp.dispose();
+    _cachedMsg = message;
+    _cachedMaxWidth = effectiveWidth;
+    _cachedTextScale = scale;
+    _cachedFontSize = widget.fontSize;
+    _cachedNeedsClamp = exceeds;
+    return exceeds;
   }
 
   @override
@@ -2220,7 +2321,11 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
     return null;
   }
 
-  List<InlineSpan> _buildSpans(BuildContext context, TextStyle baseStyle) {
+  List<InlineSpan> _buildSpans(
+    BuildContext context,
+    TextStyle baseStyle,
+    Color linkColor,
+  ) {
     _clearRecognizers();
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
@@ -2266,8 +2371,8 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
           TextSpan(
             text: '@$targetName',
             style: baseStyle.copyWith(
-              color: _kLinkBlue,
-              fontWeight: FontWeight.w500,
+              color: linkColor,
+              fontWeight: FontWeight.w700,
             ),
             recognizer: targetMid > 0
                 ? _makeTap(
@@ -2330,8 +2435,8 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
           TextSpan(
             text: mentionToken,
             style: baseStyle.copyWith(
-              color: _kLinkBlue,
-              fontWeight: FontWeight.w500,
+              color: linkColor,
+              fontWeight: FontWeight.w700,
             ),
             recognizer: mid > 0
                 ? _makeTap(
@@ -2347,8 +2452,8 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
             TextSpan(
               text: timeToken,
               style: baseStyle.copyWith(
-                color: _kLinkBlue,
-                fontWeight: FontWeight.w500,
+                color: linkColor,
+                fontWeight: FontWeight.w700,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
               recognizer: _makeTap(() => widget.onSeekTimestamp!(duration)),
@@ -2370,30 +2475,23 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final baseStyle = TextStyle(
+    final linkColor = BiliTheme.linkColorFor(theme.brightness);
+    final baseStyle = BiliTheme.textStyle(
       fontSize: widget.fontSize,
       height: 1.5,
       color: theme.colorScheme.onSurface,
-      leadingDistribution: TextLeadingDistribution.even,
     );
-    final spans = _buildSpans(context, baseStyle);
-
-    final isDark = theme.brightness == Brightness.dark;
-    final linkColor = isDark ? const Color(0xFF3CC4FF) : _kLinkBlue;
+    final spans = _buildSpans(context, baseStyle, linkColor);
+    final textScaler = MediaQuery.textScalerOf(context);
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final tp = TextPainter(
-          text: TextSpan(
-            text: widget.item.message,
-            style: baseStyle,
-          ),
-          maxLines: 6,
-          textDirection: TextDirection.ltr,
-          textScaler: MediaQuery.textScalerOf(context),
-        )..layout(maxWidth: constraints.maxWidth > 0 ? constraints.maxWidth : 300);
-        final needsClamp = tp.didExceedMaxLines;
-        tp.dispose();
+        final needsClamp = _computeNeedsClamp(
+          message: widget.item.message,
+          maxWidth: constraints.maxWidth,
+          textScaler: textScaler,
+          baseStyle: baseStyle,
+        );
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2403,7 +2501,7 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
                 context,
                 const Duration(milliseconds: 180),
               ),
-              curve: BiliMotion.easeOut,
+              curve: BiliMotion.easeOutExpo,
               alignment: Alignment.topLeft,
               child: Text.rich(
                 TextSpan(children: spans),
@@ -2423,10 +2521,10 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Text(
                       _expanded ? '收起' : '展开',
-                      style: TextStyle(
+                      style: BiliTheme.textStyle(
                         fontSize: 12,
                         color: linkColor,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
@@ -2647,10 +2745,13 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
 
   late CommentItem _root;
   final List<CommentItem> _items = [];
+  final Set<int> _votingRpids = {};
   bool _loading = true;
   bool _hasMore = true;
   bool _posting = false;
   int _page = 1;
+  int _loadSeq = 0;
+  int _lastMid = 0;
   String? _error;
   CommentItem? _replyTarget;
 
@@ -2658,17 +2759,32 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   void initState() {
     super.initState();
     _root = widget.root;
+    _lastMid = AppState.instance.currentMid;
+    AppState.instance.authNotifier.addListener(_onAuthChanged);
     _scrollCtrl.addListener(_onScroll);
     _load(reset: true);
   }
 
   @override
   void dispose() {
+    AppState.instance.authNotifier.removeListener(_onAuthChanged);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _replyCtrl.dispose();
     _replyFocus.dispose();
     super.dispose();
+  }
+
+  void _onAuthChanged() {
+    final nextMid = AppState.instance.currentMid;
+    if (nextMid == _lastMid) return;
+    _lastMid = nextMid;
+    _BiliCommentSectionState._emotePackagesCache = null;
+    VideoApi.clearEmoteCache();
+    _votingRpids.clear();
+    if (!mounted) return;
+    setState(() {});
+    _load(reset: true);
   }
 
   void _onScroll() {
@@ -2681,6 +2797,8 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
 
   Future<void> _load({bool reset = false}) async {
     if (!reset && (_loading || !_hasMore)) return;
+    final seq = ++_loadSeq;
+    final targetPage = reset ? 1 : _page;
     setState(() {
       _loading = true;
       _error = null;
@@ -2694,19 +2812,19 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
       final list = await VideoApi.fetchSubReplies(
         oid: widget.oid,
         rootRpid: _root.rpid,
-        page: _page,
+        page: targetPage,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       final seen = _items.map((e) => e.rpid).toSet();
       final fresh = list.where((e) => !seen.contains(e.rpid)).toList();
       setState(() {
         _items.addAll(fresh);
-        _page++;
+        _page = targetPage + 1;
         _hasMore = list.length >= 20;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
         _error = FormatUtils.friendlyError(e, '加载回复失败');
@@ -2715,6 +2833,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   }
 
   void _syncRoot() {
+    if (!mounted) return;
     final updated = _root.copyWith(
       previewReplies: _items.take(3).toList(),
     );
@@ -2723,19 +2842,27 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   }
 
   Future<void> _toggleLike(CommentItem target, {required bool isRoot}) async {
+    final rpid = target.rpid;
+    if (_votingRpids.contains(rpid)) return;
     if (!await widget.onRequireLogin()) return;
-    final nextLiked = !target.liked;
-    final prev = target;
-    final updated = target.copyWith(
+    if (!mounted || _votingRpids.contains(rpid)) return;
+
+    _votingRpids.add(rpid);
+    final current = isRoot
+        ? _root
+        : _items.firstWhere((e) => e.rpid == rpid, orElse: () => target);
+    final nextLiked = !current.liked;
+    final prev = current;
+    final updated = current.copyWith(
       liked: nextLiked,
-      disliked: nextLiked ? false : target.disliked,
-      likeCount: (target.likeCount + (nextLiked ? 1 : -1)).clamp(0, 999999999),
+      disliked: nextLiked ? false : current.disliked,
+      likeCount: (current.likeCount + (nextLiked ? 1 : -1)).clamp(0, 999999999),
     );
     setState(() {
       if (isRoot) {
         _root = updated;
       } else {
-        final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+        final idx = _items.indexWhere((e) => e.rpid == rpid);
         if (idx >= 0) _items[idx] = updated;
       }
     });
@@ -2744,7 +2871,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
     try {
       await VideoApi.likeComment(
         oid: widget.oid,
-        rpid: target.rpid,
+        rpid: rpid,
         like: nextLiked,
       );
     } catch (e) {
@@ -2753,31 +2880,41 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
         if (isRoot) {
           _root = prev;
         } else {
-          final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+          final idx = _items.indexWhere((e) => e.rpid == rpid);
           if (idx >= 0) _items[idx] = prev;
         }
       });
       _syncRoot();
-      _toast(FormatUtils.friendlyError(e, '点赞失败'));
+      _toast(FormatUtils.friendlyError(e, '点赞失败'), isError: true);
+    } finally {
+      _votingRpids.remove(rpid);
     }
   }
 
   Future<void> _toggleDislike(CommentItem target, {required bool isRoot}) async {
+    final rpid = target.rpid;
+    if (_votingRpids.contains(rpid)) return;
     if (!await widget.onRequireLogin()) return;
-    final nextDisliked = !target.disliked;
-    final prev = target;
-    final updated = target.copyWith(
+    if (!mounted || _votingRpids.contains(rpid)) return;
+
+    _votingRpids.add(rpid);
+    final current = isRoot
+        ? _root
+        : _items.firstWhere((e) => e.rpid == rpid, orElse: () => target);
+    final nextDisliked = !current.disliked;
+    final prev = current;
+    final updated = current.copyWith(
       disliked: nextDisliked,
-      liked: nextDisliked ? false : target.liked,
-      likeCount: (nextDisliked && target.liked)
-          ? (target.likeCount - 1).clamp(0, 999999999)
-          : target.likeCount,
+      liked: nextDisliked ? false : current.liked,
+      likeCount: (nextDisliked && current.liked)
+          ? (current.likeCount - 1).clamp(0, 999999999)
+          : current.likeCount,
     );
     setState(() {
       if (isRoot) {
         _root = updated;
       } else {
-        final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+        final idx = _items.indexWhere((e) => e.rpid == rpid);
         if (idx >= 0) _items[idx] = updated;
       }
     });
@@ -2786,7 +2923,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
     try {
       await VideoApi.dislikeComment(
         oid: widget.oid,
-        rpid: target.rpid,
+        rpid: rpid,
         dislike: nextDisliked,
       );
     } catch (e) {
@@ -2795,12 +2932,14 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
         if (isRoot) {
           _root = prev;
         } else {
-          final idx = _items.indexWhere((e) => e.rpid == target.rpid);
+          final idx = _items.indexWhere((e) => e.rpid == rpid);
           if (idx >= 0) _items[idx] = prev;
         }
       });
       _syncRoot();
-      _toast(FormatUtils.friendlyError(e, '操作失败'));
+      _toast(FormatUtils.friendlyError(e, '操作失败'), isError: true);
+    } finally {
+      _votingRpids.remove(rpid);
     }
   }
 
@@ -2843,7 +2982,8 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
         _toast('已删除回复');
       }
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '删除失败'));
+      if (!mounted) return;
+      _toast(FormatUtils.friendlyError(e, '删除失败'), isError: true);
     }
   }
 
@@ -2851,6 +2991,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
     final text = _replyCtrl.text.trim();
     if (text.isEmpty || _posting) return;
     if (!await widget.onRequireLogin()) return;
+    if (!mounted) return;
 
     final target = _replyTarget;
     final message =
@@ -2871,26 +3012,26 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
         _root = _root.copyWith(replyCount: _root.replyCount + 1);
       });
       await _load(reset: true);
+      if (!mounted) return;
       _syncRoot();
       _toast('回复发布成功');
     } catch (e) {
       if (!mounted) return;
       setState(() => _posting = false);
-      _toast(FormatUtils.friendlyError(e, '回复发布失败'));
+      _toast(FormatUtils.friendlyError(e, '回复发布失败'), isError: true);
     }
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
+    BiliToast.show(context, msg, isError: isError);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final linkColor = BiliTheme.linkColorFor(theme.brightness);
     final currentMid = AppState.instance.currentMid;
 
     return Dialog(
@@ -3041,7 +3182,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
                       context,
                       const Duration(milliseconds: 160),
                     ),
-                    curve: BiliMotion.easeOut,
+                    curve: BiliMotion.easeOutExpo,
                     alignment: Alignment.topLeft,
                     child: _replyTarget == null
                         ? const SizedBox.shrink()
@@ -3059,12 +3200,16 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    '回复 @${_replyTarget!.uname}',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: _kLinkBlue,
-                                      fontWeight: FontWeight.w500,
+                                  Flexible(
+                                    child: Text(
+                                      '回复 @${_replyTarget!.uname}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: BiliTheme.textStyle(
+                                        fontSize: 11.5,
+                                        color: linkColor,
+                                        fontWeight: FontWeight.w400,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 6),
@@ -3074,10 +3219,10 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
                                       behavior: HitTestBehavior.opaque,
                                       onTap: () =>
                                           setState(() => _replyTarget = null),
-                                      child: const Icon(
+                                      child: Icon(
                                         Icons.close_rounded,
                                         size: 13,
-                                        color: _kLinkBlue,
+                                        color: linkColor,
                                       ),
                                     ),
                                   ),
@@ -3339,11 +3484,10 @@ class _BiliPublishButton extends StatelessWidget {
             }
             return Colors.white;
           }),
-          textStyle: const WidgetStatePropertyAll(
-            TextStyle(
+          textStyle: WidgetStatePropertyAll(
+            BiliTheme.textStyle(
               fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-              leadingDistribution: TextLeadingDistribution.even,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ),
@@ -3392,10 +3536,10 @@ class _EmoteStickerTileState extends State<_EmoteStickerTile> {
               context,
               const Duration(milliseconds: 120),
             ),
-            curve: BiliMotion.easeOut,
+            curve: BiliMotion.easeOutExpo,
             decoration: BoxDecoration(
               color: _hovered ? hoverBg : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: BorderRadius.circular(BiliTheme.rSm),
             ),
             alignment: Alignment.center,
             child: widget.emote.url.isNotEmpty
@@ -3410,7 +3554,7 @@ class _EmoteStickerTileState extends State<_EmoteStickerTile> {
                     widget.tooltip,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10.5),
+                    style: const TextStyle(fontSize: 11),
                   ),
           ),
         ),

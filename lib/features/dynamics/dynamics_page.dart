@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import '../../core/api/dynamic_api.dart';
 import '../../core/state/app_state.dart';
+import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
@@ -348,7 +350,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
   }
 }
 
-class _UpStripItem extends StatelessWidget {
+class _UpStripItem extends StatefulWidget {
   final Widget avatar;
   final String label;
   final bool selected;
@@ -362,41 +364,72 @@ class _UpStripItem extends StatelessWidget {
   });
 
   @override
+  State<_UpStripItem> createState() => _UpStripItemState();
+}
+
+class _UpStripItemState extends State<_UpStripItem> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
+    final selected = widget.selected;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: SizedBox(
-          width: 60,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: BiliPressScale(
+        pressedScale: 0.96,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
+          width: 62,
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(BiliTheme.rMd),
+            color: _hovered
+                ? (isDark
+                    ? Colors.white.withValues(alpha: 0.06)
+                    : Colors.black.withValues(alpha: 0.04))
+                : Colors.transparent,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
+              AnimatedContainer(
+                duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+                curve: BiliMotion.easeOutExpo,
                 padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: selected ? primary : Colors.transparent,
+                    color: selected
+                        ? primary
+                        : (_hovered
+                            ? primary.withValues(alpha: 0.45)
+                            : Colors.transparent),
                     width: 1.8,
                   ),
                 ),
-                child: avatar,
+                child: widget.avatar,
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
-                label,
+                widget.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color:
-                      selected ? primary : theme.colorScheme.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                  color: selected
+                      ? primary
+                      : (_hovered
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.onSurfaceVariant),
                 ),
               ),
             ],
@@ -445,24 +478,17 @@ class _DynamicCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => AppNavigator.openSpace(
-                        context,
-                        item.authorMid,
-                        uname: item.authorName,
-                      ),
-                      child: Text(
-                        FormatUtils.safeText(item.authorName, 'UP 主'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
+                  BiliHoverLink(
+                    text: FormatUtils.safeText(item.authorName, 'UP 主'),
+                    onTap: () => AppNavigator.openSpace(
+                      context,
+                      item.authorMid,
+                      uname: item.authorName,
+                    ),
+                    style: BiliTheme.textStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                      color: theme.colorScheme.onSurface,
                     ),
                   ),
                   if (pubMeta.isNotEmpty)
@@ -472,6 +498,7 @@ class _DynamicCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
@@ -512,9 +539,9 @@ class _DynamicCard extends StatelessWidget {
                       BiliImage(
                         url: video.cover,
                         width: 192,
-                        height: 116,
+                        height: 108,
                         thumbType: BiliThumbType.cover,
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(BiliTheme.rSm),
                       ),
                       if (video.durationText.isNotEmpty)
                         Positioned(

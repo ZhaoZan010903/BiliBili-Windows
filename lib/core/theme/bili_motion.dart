@@ -1,30 +1,109 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/physics.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'bili_theme.dart';
 
-/// Motion tokens grounded in Emil Kowalski's design engineering philosophy.
-/// - Strong custom curves instead of weak defaults.
-/// - UI animations strictly <= 250ms (modals/drawers/sheets <= 320ms).
-/// - Honors reduced-motion accessibility settings cleanly.
+/// Motion tokens & physics primitives grounded in Emil Kowalski's design
+/// engineering philosophy and Apple WWDC Fluid Interfaces:
+/// - Explosive fast-out-slow-in ("先快后慢") deceleration curves (`easeOutExpo`,
+///   `easeOutQuint`, `easeOut`) so every UI response starts instantaneously and
+///   glides to a velvety rest.
+/// - Properly flipped exit curves (`easeOutExit`, `easeDrawerExit`) because
+///   Flutter's `CurvedAnimation` evaluates `reverseCurve` directly on `1 -> 0`.
+/// - Critically-damped & gentle-momentum `SpringDescription` presets for
+///   interruptible, velocity-preserving physical motion.
+/// - UI animations stay crisp (<= 240ms; drawers/toasts <= 280ms); keyboard
+///   shortcuts (`Ctrl+K`, `Escape`, player keys) stay zero-latency (`0ms`).
+/// - Reduced-motion (`MediaQuery.disableAnimationsOf`) always collapses slides,
+///   scales, and staggers into short, gentle opacity crossfades.
 class BiliMotion {
   BiliMotion._();
 
+  /// Strong Emil ease-out (snappy start, smooth glide).
   static const Curve easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
+
+  /// Flagship fast-out-slow-in ("先快后慢") exponential deceleration:
+  /// reaches ~74% travel in the first 25% of duration, then glides effortlessly.
+  static const Curve easeOutExpo = Cubic(0.19, 1.0, 0.22, 1.0);
+
+  /// Refined fast-out-slow-in quintic deceleration for cards, menus, and toasts.
+  static const Curve easeOutQuint = Cubic(0.22, 1.0, 0.36, 1.0);
+
+  /// Properly flipped reverse curve for `CurvedAnimation.reverseCurve` /
+  /// `AnimatedSwitcher.switchOutCurve` so exits ALSO run fast-out-slow-in!
+  static final Curve easeOutExit = easeOutExpo.flipped;
+
+  /// Strong ease-in-out for symmetric on-screen repositioning.
   static const Curve easeInOut = Cubic(0.77, 0.0, 0.175, 1.0);
+
+  /// Apple / Ionic drawer deceleration curve + matching flipped exit curve.
   static const Curve easeDrawer = Cubic(0.32, 0.72, 0.0, 1.0);
+  static final Curve easeDrawerExit = easeDrawer.flipped;
+
+  /// Playful slight overshoot reserved strictly for celebratory pops/badges.
   static const Curve popOut = Cubic(0.20, 1.18, 0.32, 1.0);
 
-  static const Duration press = Duration(milliseconds: 140);
-  static const Duration popoverEnter = Duration(milliseconds: 180);
-  static const Duration popoverExit = Duration(milliseconds: 140);
-  static const Duration hover = Duration(milliseconds: 160);
-  static const Duration route = Duration(milliseconds: 200);
-  static const Duration navIcon = Duration(milliseconds: 220);
-  static const Duration panel = Duration(milliseconds: 220);
-  static const Duration drawer = Duration(milliseconds: 260);
+  /// Critically-damped snappy spring (zero overshoot) for dock/tab indicators & presses.
+  static final SpringDescription springSnappy =
+      SpringDescription.withDampingRatio(
+    mass: 1.0,
+    stiffness: 420.0,
+    ratio: 1.0,
+  );
+
+  /// Apple WWDC fluid reposition spring (response ~0.4s, damping ratio 1.0) for PiP & drawers.
+  static final SpringDescription springFluid =
+      SpringDescription.withDampingRatio(
+    mass: 1.0,
+    stiffness: 260.0,
+    ratio: 1.0,
+  );
+
+  /// Gently under-damped momentum spring (ratio 0.84) for flicked drags & playful snaps.
+  static final SpringDescription springMomentum =
+      SpringDescription.withDampingRatio(
+    mass: 1.0,
+    stiffness: 320.0,
+    ratio: 0.84,
+  );
+
+  static const Duration pressDown = Duration(milliseconds: 90);
+  static const Duration press = Duration(milliseconds: 165);
+  static const Duration popoverEnter = Duration(milliseconds: 175);
+  static const Duration popoverExit = Duration(milliseconds: 120);
+  static const Duration hover = Duration(milliseconds: 150);
+  static const Duration route = Duration(milliseconds: 220);
+  static const Duration routeExit = Duration(milliseconds: 160);
+  static const Duration navIcon = Duration(milliseconds: 200);
+  static const Duration panel = Duration(milliseconds: 200);
+  static const Duration drawer = Duration(milliseconds: 250);
+  static const Duration drawerExit = Duration(milliseconds: 190);
   static const Duration holdGrace = Duration(milliseconds: 180);
   static const Duration holdTriple = Duration(milliseconds: 1600);
+
+  /// Apple WWDC exponential-decay momentum projection (px offset from release point).
+  static double projectMomentum(
+    double velocityPxPerSec, {
+    double decelerationRate = 0.994,
+  }) {
+    return (velocityPxPerSec / 1000.0) *
+        decelerationRate /
+        (1.0 - decelerationRate);
+  }
+
+  /// Apple WWDC progressive boundary rubber-banding resistance.
+  static double rubberband(
+    double overshoot,
+    double dimension, {
+    double constant = 0.55,
+  }) {
+    if (dimension <= 0) return 0.0;
+    return (overshoot * dimension * constant) /
+        (dimension + constant * overshoot.abs());
+  }
 
   static bool reduceMotion(BuildContext context) {
     return MediaQuery.maybeDisableAnimationsOf(context) ?? false;
@@ -39,8 +118,46 @@ class BiliMotion {
   }
 }
 
-/// Cohesive Emil-grade modal dialog helper (`180ms` enter / `140ms` exit,
-/// centered `0.95 -> 1.0` scale + fade `BiliMotion.easeOut`; pure fade on reduced-motion).
+/// Reduced-motion-safe scroll helpers preventing `AssertionError: duration > Duration.zero`.
+class BiliSafeScroll {
+  BiliSafeScroll._();
+
+  static Future<void> animateTo(
+    BuildContext context,
+    ScrollController controller,
+    double offset, {
+    Duration duration = const Duration(milliseconds: 240),
+    Curve curve = BiliMotion.easeOutExpo,
+  }) async {
+    if (!controller.hasClients) return;
+    final pos = controller.position;
+    final clamped = offset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if (BiliMotion.reduceMotion(context) || duration <= Duration.zero) {
+      controller.jumpTo(clamped);
+      return;
+    }
+    await controller.animateTo(clamped, duration: duration, curve: curve);
+  }
+
+  static Future<void> animateToPage(
+    BuildContext context,
+    PageController controller,
+    int page, {
+    Duration duration = const Duration(milliseconds: 260),
+    Curve curve = BiliMotion.easeOutExpo,
+  }) async {
+    if (!controller.hasClients) return;
+    if (BiliMotion.reduceMotion(context) || duration <= Duration.zero) {
+      controller.jumpToPage(page);
+      return;
+    }
+    await controller.animateToPage(page, duration: duration, curve: curve);
+  }
+}
+
+/// Cohesive Emil-grade modal dialog helper (`185ms` fast-out-slow-in enter /
+/// `130ms` fast-out-slow-in exit via `RawDialogRoute`, centered `0.95 -> 1.0`
+/// scale + opacity; pure fade on reduced-motion; zero `CurvedAnimation` leaks).
 Future<T?> showBiliDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -48,36 +165,51 @@ Future<T?> showBiliDialog<T>({
   Color barrierColor = const Color(0x88000000),
   String? barrierLabel,
 }) {
-  return showGeneralDialog<T>(
-    context: context,
-    barrierDismissible: barrierDismissible,
-    barrierLabel: barrierLabel ?? '关闭弹窗',
-    barrierColor: barrierColor,
-    transitionDuration: BiliMotion.popoverEnter,
-    pageBuilder: (ctx, _, _) => builder(ctx),
-    transitionBuilder: (ctx, animation, _, child) {
-      final reduce = BiliMotion.reduceMotion(ctx);
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: BiliMotion.easeOut,
-        reverseCurve: BiliMotion.easeOut,
-      );
-      if (reduce) {
-        return FadeTransition(opacity: curved, child: child);
-      }
-      return FadeTransition(
-        opacity: curved,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
-          child: child,
-        ),
-      );
-    },
+  return Navigator.of(context, rootNavigator: true).push<T>(
+    _BiliDialogRoute<T>(
+      builder: builder,
+      barrierDismissible: barrierDismissible,
+      barrierColor: barrierColor,
+      barrierLabel: barrierLabel ?? '关闭弹窗',
+    ),
   );
 }
 
-/// Crisp desktop route transition (200ms easeOut opacity + subtle 1.8% horizontal slide;
-/// pure fade when reduced-motion is active).
+class _BiliDialogRoute<T> extends RawDialogRoute<T> {
+  _BiliDialogRoute({
+    required WidgetBuilder builder,
+    required super.barrierDismissible,
+    required super.barrierColor,
+    required super.barrierLabel,
+  }) : super(
+          pageBuilder: (ctx, _, _) => builder(ctx),
+          transitionDuration: const Duration(milliseconds: 185),
+          transitionBuilder: (ctx, animation, _, child) {
+            final reduce = BiliMotion.reduceMotion(ctx);
+            final isReverse = animation.status == AnimationStatus.reverse;
+            final curve =
+                isReverse ? BiliMotion.easeOutExit : BiliMotion.easeOutExpo;
+            final curved = animation.drive(CurveTween(curve: curve));
+            if (reduce) {
+              return FadeTransition(opacity: curved, child: child);
+            }
+            return FadeTransition(
+              opacity: curved,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.955, end: 1.0).animate(curved),
+                child: child,
+              ),
+            );
+          },
+        );
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 130);
+}
+
+/// Crisp desktop route transition (`220ms` fast-out-slow-in enter / `160ms` exit):
+/// opacity + subtle `2.2%` horizontal glide + `0.988 -> 1.0` spatial depth, plus
+/// subtle outgoing parallax on `secondaryAnimation`. Zero `CurvedAnimation` leaks.
 class BiliPageRoute<T> extends PageRouteBuilder<T> {
   final WidgetBuilder builder;
 
@@ -86,36 +218,47 @@ class BiliPageRoute<T> extends PageRouteBuilder<T> {
     super.settings,
   }) : super(
           transitionDuration: BiliMotion.route,
-          reverseTransitionDuration: const Duration(milliseconds: 160),
+          reverseTransitionDuration: BiliMotion.routeExit,
           pageBuilder: (context, animation, secondaryAnimation) =>
               builder(context),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
             final reduce = BiliMotion.reduceMotion(context);
-            final curved = CurvedAnimation(
-              parent: animation,
-              curve: BiliMotion.easeOut,
-              reverseCurve: BiliMotion.easeOut,
-            );
+            final isReverse = animation.status == AnimationStatus.reverse;
+            final curve =
+                isReverse ? BiliMotion.easeOutExit : BiliMotion.easeOutExpo;
+            final curved = animation.drive(CurveTween(curve: curve));
             if (reduce) {
               return FadeTransition(opacity: curved, child: child);
             }
-            return FadeTransition(
-              opacity: curved,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0.018, 0),
-                  end: Offset.zero,
-                ).animate(curved),
-                child: child,
+            final secondaryCurved = secondaryAnimation.drive(
+              CurveTween(curve: BiliMotion.easeOutQuint),
+            );
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: Offset.zero,
+                end: const Offset(-0.014, 0),
+              ).animate(secondaryCurved),
+              child: FadeTransition(
+                opacity: curved,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0.022, 0),
+                    end: Offset.zero,
+                  ).animate(curved),
+                  child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.99, end: 1.0).animate(curved),
+                    child: child,
+                  ),
+                ),
               ),
             );
           },
         );
 }
 
-/// Tactile press scale (0.965) for interactive buttons & chips.
-/// When [onTap], [onLongPressStart], and [onLongPressEnd] are all null, uses a
-/// passive [Listener] so wrapping Material buttons never creates a double gesture-arena conflict.
+/// Tactile press scale (`0.965` buttons / `0.985` cards) with asymmetric timing:
+/// ultra-snappy `90ms` press-down response and `165ms` velvety fast-out-slow-in release.
+/// Automatically clears pressed state if `enabled` flips `false` mid-tap (never sticks).
 class BiliPressScale extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -147,17 +290,32 @@ class _BiliPressScaleState extends State<BiliPressScale> {
   bool _focused = false;
 
   void _setPressed(bool value) {
-    if (!widget.enabled || _pressed == value) return;
+    if (value && !widget.enabled) return;
+    if (_pressed == value) return;
     setState(() => _pressed = value);
+  }
+
+  @override
+  void didUpdateWidget(covariant BiliPressScale oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && _pressed) {
+      _pressed = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final reduce = BiliMotion.reduceMotion(context);
+    final duration = BiliMotion.resolveDuration(
+      context,
+      _pressed ? BiliMotion.pressDown : BiliMotion.press,
+    );
     final scaledChild = AnimatedScale(
-      scale: (_pressed && !reduce) ? widget.pressedScale : 1.0,
-      duration: BiliMotion.resolveDuration(context, BiliMotion.press),
-      curve: BiliMotion.easeOut,
+      scale: (_pressed && widget.enabled && !reduce)
+          ? widget.pressedScale
+          : 1.0,
+      duration: duration,
+      curve: _pressed ? BiliMotion.easeOutExpo : BiliMotion.easeOutQuint,
       child: widget.child,
     );
 
@@ -201,24 +359,24 @@ class _BiliPressScaleState extends State<BiliPressScale> {
         },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapDown: (_) {
-            _setPressed(true);
-            widget.onLongPressStart?.call();
-          },
-          onTapUp: (_) {
-            _setPressed(false);
-            widget.onLongPressEnd?.call();
-          },
-          onTapCancel: () {
-            _setPressed(false);
-            widget.onLongPressEnd?.call();
-          },
+          onTapDown: (_) => _setPressed(true),
+          onTapUp: (_) => _setPressed(false),
+          onTapCancel: () => _setPressed(false),
+          onLongPressStart: widget.enabled && widget.onLongPressStart != null
+              ? (_) => widget.onLongPressStart?.call()
+              : null,
+          onLongPressEnd: widget.enabled && widget.onLongPressEnd != null
+              ? (_) {
+                  _setPressed(false);
+                  widget.onLongPressEnd?.call();
+                }
+              : null,
           onTap: widget.enabled ? widget.onTap : null,
           child: DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: _focused
                 ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(BiliTheme.rMd),
                     border: Border.all(
                       color: primary.withValues(alpha: 0.85),
                       width: 1.6,
@@ -233,14 +391,17 @@ class _BiliPressScaleState extends State<BiliPressScale> {
   }
 }
 
-/// Origin-aware popover transition: scales from 0.95 -> 1.0 (never 0) with opacity,
-/// anchored at the trigger's alignment. Unmounts its subtree completely when hidden
-/// and caches its [CurvedAnimation] in State (zero listener leaks).
+/// Origin-aware popover transition: scales from `0.95 -> 1.0` (never 0) with a
+/// subtle `4px` directional glide from [origin] and opacity, using fast-out-slow-in
+/// on BOTH enter and exit (`BiliMotion.easeOutExpo` / `BiliMotion.easeOutExit`).
+/// Pass `instant: true` for keyboard-initiated toggles (`Ctrl+K`, `Escape`) to obey
+/// zero-latency keyboard ergonomics. Unmounts its subtree completely when hidden.
 class BiliOriginPopover extends StatefulWidget {
   final bool visible;
   final Alignment origin;
   final Widget? child;
   final WidgetBuilder? builder;
+  final bool instant;
 
   const BiliOriginPopover({
     super.key,
@@ -248,6 +409,7 @@ class BiliOriginPopover extends StatefulWidget {
     required this.origin,
     this.child,
     this.builder,
+    this.instant = false,
   }) : assert(
           child != null || builder != null,
           'Either child or builder must be provided.',
@@ -280,28 +442,28 @@ class _BiliOriginPopoverState extends State<BiliOriginPopover>
       });
     _curved = CurvedAnimation(
       parent: _ctrl,
-      curve: BiliMotion.easeOut,
-      reverseCurve: BiliMotion.easeOut,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
     );
-    _scale = Tween<double>(begin: 0.95, end: 1.0).animate(_curved);
+    _scale = Tween<double>(begin: 0.955, end: 1.0).animate(_curved);
   }
 
   @override
   void didUpdateWidget(covariant BiliOriginPopover oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.visible == oldWidget.visible) return;
-    final reduce = BiliMotion.reduceMotion(context);
+    final skipAnim = widget.instant || BiliMotion.reduceMotion(context);
     if (widget.visible) {
       if (!_mountedChild) {
         setState(() => _mountedChild = true);
       }
-      if (reduce) {
+      if (skipAnim) {
         _ctrl.value = 1.0;
       } else {
         _ctrl.forward();
       }
     } else {
-      if (reduce) {
+      if (skipAnim) {
         _ctrl.value = 0.0;
         if (_mountedChild) setState(() => _mountedChild = false);
       } else {
@@ -322,6 +484,7 @@ class _BiliOriginPopoverState extends State<BiliOriginPopover>
     if (!_mountedChild) return const SizedBox.shrink();
     final reduce = BiliMotion.reduceMotion(context);
     final content = widget.builder?.call(context) ?? widget.child!;
+    final dyDir = widget.origin.y < 0 ? -5.0 : (widget.origin.y > 0 ? 5.0 : 0.0);
     return RepaintBoundary(
       child: ExcludeFocus(
         excluding: !widget.visible,
@@ -333,9 +496,19 @@ class _BiliOriginPopoverState extends State<BiliOriginPopover>
               opacity: _curved,
               child: reduce
                   ? content
-                  : ScaleTransition(
-                      alignment: widget.origin,
-                      scale: _scale,
+                  : AnimatedBuilder(
+                      animation: _curved,
+                      builder: (context, child) {
+                        final shift = (1.0 - _curved.value) * dyDir;
+                        return Transform.translate(
+                          offset: Offset(0, shift),
+                          child: ScaleTransition(
+                            alignment: widget.origin,
+                            scale: _scale,
+                            child: child,
+                          ),
+                        );
+                      },
                       child: content,
                     ),
             ),
@@ -497,6 +670,7 @@ class BiliTripleActionController extends ChangeNotifier {
   bool _isHolding = false;
   bool _triggered = false;
   bool _busy = false;
+  bool _disposed = false;
   int _burstGeneration = 0;
 
   BiliTripleActionController({
@@ -508,18 +682,18 @@ class BiliTripleActionController extends ChangeNotifier {
     _holdCtrl = AnimationController(
       vsync: vsync,
       duration: BiliMotion.holdTriple,
-      reverseDuration: const Duration(milliseconds: 180),
+      reverseDuration: const Duration(milliseconds: 165),
     )
       ..addListener(notifyListeners)
       ..addStatusListener((status) {
-        if (status == AnimationStatus.completed && !_triggered) {
+        if (status == AnimationStatus.completed && !_triggered && !_disposed) {
           _triggered = true;
           _burstGeneration++;
           notifyListeners();
           onTripleTriggered();
           _resetTimer?.cancel();
           _resetTimer = Timer(const Duration(milliseconds: 280), () {
-            if (_holdCtrl.value > 0) {
+            if (!_disposed && _holdCtrl.value > 0) {
               _holdCtrl.reset();
             }
           });
@@ -575,7 +749,7 @@ class BiliTripleActionController extends ChangeNotifier {
 
     if (!wasTriggered) {
       if (progress > 0) {
-        _holdCtrl.animateBack(0, curve: BiliMotion.easeOut);
+        _holdCtrl.animateBack(0, curve: BiliMotion.easeOutExpo);
       }
       if (isTapUp && !fromKeyboard && progress < 0.08) {
         onShortTapLike?.call();
@@ -585,6 +759,7 @@ class BiliTripleActionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _graceTimer?.cancel();
     _resetTimer?.cancel();
     _holdCtrl.dispose();
@@ -637,8 +812,10 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
   late final AnimationController _burstCtrl;
   late final AnimationController _flipCtrl;
   late final AnimationController _thanksCtrl;
+  late Listenable _mergedAnimation;
   Timer? _staggerTimer;
   int _lastBurstGen = 0;
+  DateTime? _lastTapPopAt;
   bool _localPressed = false;
   bool _hovered = false;
   bool _focused = false;
@@ -648,15 +825,15 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
     super.initState();
     _popCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 300),
+      duration: const Duration(milliseconds: 220),
     );
     _burstCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 480),
+      duration: const Duration(milliseconds: 460),
     );
     _flipCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 440),
+      duration: const Duration(milliseconds: 420),
     );
     _thanksCtrl = AnimationController(
       vsync: this,
@@ -664,6 +841,18 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
     );
     _lastBurstGen = widget.tripleController?.burstGeneration ?? 0;
     widget.tripleController?.addListener(_onControllerChanged);
+    _rebuildMergedAnimation();
+  }
+
+  void _rebuildMergedAnimation() {
+    final ctrl = widget.tripleController;
+    _mergedAnimation = Listenable.merge(<Listenable>[
+      _popCtrl,
+      _burstCtrl,
+      _flipCtrl,
+      _thanksCtrl,
+      ?ctrl,
+    ]);
   }
 
   @override
@@ -673,13 +862,22 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
       oldWidget.tripleController?.removeListener(_onControllerChanged);
       _lastBurstGen = widget.tripleController?.burstGeneration ?? 0;
       widget.tripleController?.addListener(_onControllerChanged);
+      _rebuildMergedAnimation();
     }
-    // Avoid double-popping when active flips inside an ongoing triple-like burst!
+    // Avoid double-popping when active flips inside an ongoing triple-like burst
+    // or right after a recent single-tap pop!
     final tripleBurstPending = (widget.tripleController != null &&
             widget.tripleController!.burstGeneration != _lastBurstGen) ||
         _burstCtrl.isAnimating ||
         (_staggerTimer?.isActive ?? false);
-    if (!oldWidget.active && widget.active && mounted && !tripleBurstPending) {
+    final recentTapPop = _lastTapPopAt != null &&
+        DateTime.now().difference(_lastTapPopAt!) <
+            const Duration(milliseconds: 450);
+    if (!oldWidget.active &&
+        widget.active &&
+        mounted &&
+        !tripleBurstPending &&
+        !recentTapPop) {
       _playSinglePop();
     }
   }
@@ -695,6 +893,7 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
 
   void _playSinglePop() {
     if (BiliMotion.reduceMotion(context)) return;
+    _lastTapPopAt = DateTime.now();
     _popCtrl.forward(from: 0);
     if (widget.role == BiliTripleRole.coin) {
       _flipCtrl.forward(from: 0);
@@ -745,17 +944,9 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
     final theme = Theme.of(context);
     final reduce = BiliMotion.reduceMotion(context);
     final ctrl = widget.tripleController;
-    final listenables = <Listenable>[
-      _popCtrl,
-      _burstCtrl,
-      _flipCtrl,
-      _thanksCtrl,
-      ?ctrl,
-    ];
-
     Widget interactive = RepaintBoundary(
       child: AnimatedBuilder(
-        animation: Listenable.merge(listenables),
+        animation: _mergedAnimation,
         builder: (context, _) {
           final hold = ctrl?.holdProgress ?? 0.0;
           final charging = hold > 0.001;
@@ -946,10 +1137,13 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
                     duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
                     curve: BiliMotion.easeOut,
                     style: TextStyle(
+                      fontFamily: BiliTheme.fontFamily,
+                      fontFamilyFallback: BiliTheme.fontFallback,
                       fontSize: 13.5,
                       fontWeight:
                           isHighlighted ? FontWeight.w600 : FontWeight.w500,
                       fontFeatures: const [FontFeature.tabularFigures()],
+                      leadingDistribution: TextLeadingDistribution.even,
                       color: labelColor,
                     ),
                     child: Text(widget.countLabel),
@@ -1074,7 +1268,6 @@ class _BiliTripleSyncButtonState extends State<BiliTripleSyncButton>
               ctrl.endHold(isTapUp: true);
             } else {
               setState(() => _localPressed = false);
-              _playSinglePop();
               widget.onTap();
             }
           },
@@ -1307,4 +1500,1180 @@ class _TripleStarburstPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _TripleStarburstPainter oldDelegate) =>
       oldDelegate.progress != progress || oldDelegate.color != color;
+}
+
+
+// ============================================================================
+// Premium Fluid Motion Primitives (Emil Kowalski + Apple WWDC Fluid Interfaces)
+// ============================================================================
+
+/// GPU-composited spring-gliding vertical indicator pill (`Transform.translate`
+/// + subtle velocity-proportional elastic stretch along Y). Zero Stack relayout.
+class BiliSpringPillIndicator extends StatefulWidget {
+  final int index;
+  final double slotHeight;
+  final double pillWidth;
+  final double pillHeight;
+  final Color color;
+  final BorderRadius borderRadius;
+
+  const BiliSpringPillIndicator({
+    super.key,
+    required this.index,
+    required this.slotHeight,
+    required this.color,
+    this.pillWidth = 3.0,
+    this.pillHeight = 18.0,
+    this.borderRadius = const BorderRadius.horizontal(right: Radius.circular(2)),
+  });
+
+  @override
+  State<BiliSpringPillIndicator> createState() =>
+      _BiliSpringPillIndicatorState();
+}
+
+class _BiliSpringPillIndicatorState extends State<BiliSpringPillIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  double _targetTop(int idx) =>
+      idx * widget.slotHeight + (widget.slotHeight - widget.pillHeight) / 2;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController.unbounded(
+      vsync: this,
+      value: _targetTop(widget.index),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant BiliSpringPillIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextTarget = _targetTop(widget.index);
+    if ((nextTarget - _targetTop(oldWidget.index)).abs() < 0.01 &&
+        oldWidget.slotHeight == widget.slotHeight) {
+      return;
+    }
+    if (BiliMotion.reduceMotion(context)) {
+      _ctrl.stop();
+      _ctrl.value = nextTarget;
+      return;
+    }
+    final velocity = _ctrl.velocity;
+    final sim = SpringSimulation(
+      BiliMotion.springSnappy,
+      _ctrl.value,
+      nextTarget,
+      velocity,
+    );
+    _ctrl.animateWith(sim);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, child) {
+            final v = _ctrl.velocity.abs();
+            final stretchY = BiliMotion.reduceMotion(context)
+                ? 1.0
+                : 1.0 + (v / 2600.0).clamp(0.0, 0.52);
+            return Transform.translate(
+              offset: Offset(0, _ctrl.value),
+              child: Transform.scale(
+                scaleX: 1.0,
+                scaleY: stretchY,
+                alignment: Alignment.center,
+                child: child,
+              ),
+            );
+          },
+          child: Container(
+            width: widget.pillWidth,
+            height: widget.pillHeight,
+            decoration: BoxDecoration(
+              color: widget.color,
+              borderRadius: widget.borderRadius,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// First-viewport non-uniform choreographed entrance wave for card grids.
+/// - Non-uniform shrinking delays `[0, 26, 48, 66, 82, 96, 108, 118]` ms for the
+///   first 8 items (instant for items >= 8 or during scroll recycling).
+/// - Pure GPU `Transform.translate` (10px -> 0) + `Opacity`, `210ms easeOutExpo`.
+/// - Never blocks pointer clicks even while animating; collapses on reduced motion.
+class BiliStaggerItem extends StatefulWidget {
+  final int index;
+  final Widget child;
+  final bool enabled;
+
+  const BiliStaggerItem({
+    super.key,
+    required this.index,
+    required this.child,
+    this.enabled = true,
+  });
+
+  static const List<int> _delaysMs = [0, 24, 44, 62, 78, 92, 104, 114];
+
+  @override
+  State<BiliStaggerItem> createState() => _BiliStaggerItemState();
+}
+
+class _BiliStaggerItemState extends State<BiliStaggerItem>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _ctrl;
+  CurvedAnimation? _curved;
+  Timer? _delayTimer;
+  bool _started = false;
+
+  bool get _shouldAnimate =>
+      widget.enabled &&
+      widget.index >= 0 &&
+      widget.index < BiliStaggerItem._delaysMs.length;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_shouldAnimate) {
+      _ctrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 210),
+      );
+      _curved = CurvedAnimation(
+        parent: _ctrl!,
+        curve: BiliMotion.easeOutExpo,
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started || !_shouldAnimate || _ctrl == null) return;
+    _started = true;
+    if (BiliMotion.reduceMotion(context)) {
+      _ctrl!.value = 1.0;
+      return;
+    }
+    final delayMs = BiliStaggerItem._delaysMs[widget.index];
+    if (delayMs == 0) {
+      _ctrl!.forward();
+    } else {
+      _delayTimer = Timer(Duration(milliseconds: delayMs), () {
+        if (mounted) _ctrl?.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _delayTimer?.cancel();
+    _curved?.dispose();
+    _ctrl?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final curved = _curved;
+    if (curved == null) return widget.child;
+    return AnimatedBuilder(
+      animation: curved,
+      builder: (context, child) {
+        final t = curved.value;
+        if (t >= 0.999) return child!;
+        return Opacity(
+          opacity: t.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - t) * 10.0),
+            child: child,
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
+}
+
+/// Sonner-grade stacked floating desktop toast overlay (`BiliToast.show`).
+/// - Max 3 visible compact translucent pills at top-center, fast-out-slow-in
+///   (`230ms easeOutExpo` enter / `150ms easeOutExit` exit).
+/// - Pauses auto-dismiss while hovered; click or upward flick dismisses immediately.
+class BiliToast {
+  BiliToast._();
+
+  static final List<_BiliToastEntry> _entries = [];
+  static OverlayEntry? _hostOverlay;
+  static final ValueNotifier<int> _revision = ValueNotifier<int>(0);
+  static int _nextId = 1;
+
+  static void show(
+    BuildContext context,
+    String message, {
+    bool isError = false,
+    IconData? icon,
+    Duration duration = const Duration(milliseconds: 2400),
+  }) {
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+
+    final entry = _BiliToastEntry(
+      id: _nextId++,
+      message: trimmed,
+      isError: isError,
+      icon: icon,
+      duration: duration,
+    );
+    _entries.insert(0, entry);
+    if (_entries.length > 3) {
+      _entries.removeRange(3, _entries.length);
+    }
+
+    if (_hostOverlay == null) {
+      _hostOverlay = OverlayEntry(
+        builder: (_) => const _BiliToastHost(),
+      );
+      overlay.insert(_hostOverlay!);
+    }
+    _revision.value++;
+  }
+
+  static void _remove(int id) {
+    _entries.removeWhere((e) => e.id == id);
+    _revision.value++;
+    if (_entries.isEmpty) {
+      final host = _hostOverlay;
+      _hostOverlay = null;
+      host?.remove();
+    }
+  }
+}
+
+class _BiliToastEntry {
+  final int id;
+  final String message;
+  final bool isError;
+  final IconData? icon;
+  final Duration duration;
+
+  const _BiliToastEntry({
+    required this.id,
+    required this.message,
+    required this.isError,
+    required this.icon,
+    required this.duration,
+  });
+}
+
+class _BiliToastHost extends StatelessWidget {
+  const _BiliToastHost();
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: 64,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        ignoring: false,
+        child: SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ValueListenableBuilder<int>(
+              valueListenable: BiliToast._revision,
+              builder: (context, _, _) {
+                final snapshot = List<_BiliToastEntry>.of(BiliToast._entries);
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final item in snapshot)
+                      _BiliToastPill(
+                        key: ValueKey(item.id),
+                        entry: item,
+                        onDismissed: () => BiliToast._remove(item.id),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BiliToastPill extends StatefulWidget {
+  final _BiliToastEntry entry;
+  final VoidCallback onDismissed;
+
+  const _BiliToastPill({
+    super.key,
+    required this.entry,
+    required this.onDismissed,
+  });
+
+  @override
+  State<_BiliToastPill> createState() => _BiliToastPillState();
+}
+
+class _BiliToastPillState extends State<_BiliToastPill>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late final CurvedAnimation _curved;
+  Timer? _autoDismissTimer;
+  bool _hovered = false;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 230),
+      reverseDuration: const Duration(milliseconds: 150),
+    );
+    _curved = CurvedAnimation(
+      parent: _ctrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
+    _ctrl.forward();
+    _startTimer();
+  }
+
+  void _startTimer() {
+    _autoDismissTimer?.cancel();
+    _autoDismissTimer = Timer(widget.entry.duration, _dismiss);
+  }
+
+  Future<void> _dismiss() async {
+    if (_closing || !mounted) return;
+    _closing = true;
+    _autoDismissTimer?.cancel();
+    if (BiliMotion.reduceMotion(context)) {
+      widget.onDismissed();
+      return;
+    }
+    await _ctrl.reverse();
+    if (mounted) widget.onDismissed();
+  }
+
+  @override
+  void dispose() {
+    _autoDismissTimer?.cancel();
+    _curved.dispose();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final reduce = BiliMotion.reduceMotion(context);
+    final accent = widget.entry.isError
+        ? const Color(0xFFF85A54)
+        : BiliTheme.biliPink;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: AnimatedBuilder(
+        animation: _curved,
+        builder: (context, child) {
+          final t = _curved.value;
+          return Opacity(
+            opacity: t.clamp(0.0, 1.0),
+            child: Transform.translate(
+              offset: Offset(0, reduce ? 0.0 : (1.0 - t) * -14.0),
+              child: Transform.scale(
+                scale: reduce ? 1.0 : (0.95 + 0.05 * t),
+                alignment: Alignment.topCenter,
+                child: child,
+              ),
+            ),
+          );
+        },
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) {
+            _hovered = true;
+            _autoDismissTimer?.cancel();
+          },
+          onExit: (_) {
+            _hovered = false;
+            if (!_closing) _startTimer();
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _dismiss,
+            onVerticalDragEnd: (details) {
+              if ((details.primaryVelocity ?? 0) < -100) {
+                _dismiss();
+              }
+            },
+            child: Material(
+              color: Colors.transparent,
+              child: AnimatedContainer(
+                duration: BiliMotion.hover,
+                curve: BiliMotion.easeOutExpo,
+                constraints: const BoxConstraints(maxWidth: 420),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? (_hovered
+                          ? const Color(0xFA2E3138)
+                          : const Color(0xF025282E))
+                      : (_hovered
+                          ? const Color(0xFA1F2126)
+                          : const Color(0xEE18191C)),
+                  borderRadius: BorderRadius.circular(BiliTheme.rMd),
+                  border: Border.all(
+                    color: widget.entry.isError
+                        ? accent.withValues(alpha: 0.45)
+                        : Colors.white.withValues(alpha: 0.10),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.24),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.entry.icon ??
+                          (widget.entry.isError
+                              ? Icons.error_outline_rounded
+                              : Icons.check_circle_rounded),
+                      size: 16,
+                      color: accent,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        widget.entry.message,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: BiliTheme.textStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared warm-up coordinator for [BiliTooltip] (Emil Kowalski Base UI pattern):
+/// first tooltip waits 420ms + 125ms easeOutExpo; moving to any sibling tooltip
+/// within 380ms opens at `0ms` delay & `0ms` animation for instant toolbar scanning.
+class BiliTooltipCoordinator {
+  BiliTooltipCoordinator._();
+  static final BiliTooltipCoordinator instance = BiliTooltipCoordinator._();
+
+  DateTime? _lastHideAt;
+  VoidCallback? _activeHide;
+
+  bool get isWarm =>
+      _activeHide != null ||
+      (_lastHideAt != null &&
+          DateTime.now().difference(_lastHideAt!) <
+              const Duration(milliseconds: 380));
+
+  void registerActive(VoidCallback hideCurrent) {
+    if (_activeHide != null && _activeHide != hideCurrent) {
+      _activeHide!();
+    }
+    _activeHide = hideCurrent;
+  }
+
+  void notifyHidden(VoidCallback who) {
+    if (_activeHide == who) {
+      _activeHide = null;
+    }
+    _lastHideAt = DateTime.now();
+  }
+}
+
+/// Origin-aware desktop tooltip with warm sibling handoff (`0ms` on consecutive hovers).
+class BiliTooltip extends StatefulWidget {
+  final String message;
+  final Widget child;
+  final bool preferBelow;
+
+  const BiliTooltip({
+    super.key,
+    required this.message,
+    required this.child,
+    this.preferBelow = true,
+  });
+
+  @override
+  State<BiliTooltip> createState() => _BiliTooltipState();
+}
+
+class _BiliTooltipState extends State<BiliTooltip>
+    with SingleTickerProviderStateMixin {
+  OverlayEntry? _entry;
+  Timer? _waitTimer;
+  late final AnimationController _ctrl;
+  late final CurvedAnimation _curved;
+  bool _hovered = false;
+  bool _instantMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 125),
+      reverseDuration: const Duration(milliseconds: 90),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed) {
+          _removeEntry();
+        }
+      });
+    _curved = CurvedAnimation(
+      parent: _ctrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
+  }
+
+  void _onEnter() {
+    if (widget.message.trim().isEmpty) return;
+    _hovered = true;
+    _waitTimer?.cancel();
+    if (BiliTooltipCoordinator.instance.isWarm) {
+      _show(instant: true);
+    } else {
+      _waitTimer = Timer(const Duration(milliseconds: 420), () {
+        if (_hovered && mounted) _show(instant: false);
+      });
+    }
+  }
+
+  void _onExit() {
+    _hovered = false;
+    _waitTimer?.cancel();
+    if (_entry == null) return;
+    BiliTooltipCoordinator.instance.notifyHidden(_hideImmediate);
+    if (BiliMotion.reduceMotion(context)) {
+      _removeEntry();
+    } else {
+      _ctrl.reverse();
+    }
+  }
+
+  void _hideImmediate() {
+    _hovered = false;
+    _waitTimer?.cancel();
+    _ctrl.stop();
+    _ctrl.value = 0.0;
+    _removeEntry();
+  }
+
+  void _removeEntry() {
+    final e = _entry;
+    _entry = null;
+    e?.remove();
+  }
+
+  void _show({required bool instant}) {
+    if (!mounted) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    final box = context.findRenderObject() as RenderBox?;
+    if (overlay == null || box == null || !box.hasSize) return;
+
+    BiliTooltipCoordinator.instance.registerActive(_hideImmediate);
+    _removeEntry();
+    _instantMode = instant || BiliMotion.reduceMotion(context);
+
+    final targetOffset = box.localToGlobal(Offset.zero);
+    final targetSize = box.size;
+    final screen = MediaQuery.sizeOf(context);
+    final showBelow = widget.preferBelow
+        ? (targetOffset.dy + targetSize.height + 42 < screen.height)
+        : (targetOffset.dy < 44);
+    final centerX = targetOffset.dx + targetSize.width / 2;
+    final topY = showBelow
+        ? targetOffset.dy + targetSize.height + 7
+        : targetOffset.dy - 34;
+
+    _entry = OverlayEntry(
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final clampedLeft = (centerX - 110)
+            .clamp(8.0, math.max(8.0, screen.width - 228))
+            .toDouble();
+        return Positioned(
+          left: clampedLeft,
+          top: topY
+              .clamp(6.0, math.max(6.0, screen.height - 36))
+              .toDouble(),
+          width: 220,
+          child: IgnorePointer(
+            child: Align(
+              alignment:
+                  showBelow ? Alignment.topCenter : Alignment.bottomCenter,
+              child: AnimatedBuilder(
+                animation: _curved,
+                builder: (_, child) {
+                  final t = _curved.value;
+                  return Opacity(
+                    opacity: t.clamp(0.0, 1.0),
+                    child: Transform.scale(
+                      scale: _instantMode ? 1.0 : (0.96 + 0.04 * t),
+                      alignment: showBelow
+                          ? Alignment.topCenter
+                          : Alignment.bottomCenter,
+                      child: child,
+                    ),
+                  );
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xF22B2E35)
+                          : const Color(0xED18191C),
+                      borderRadius: BorderRadius.circular(BiliTheme.rSm),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.10),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.22),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      widget.message,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: BiliTheme.textStyle(
+                        fontSize: 11.5,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    overlay.insert(_entry!);
+    if (_instantMode) {
+      _ctrl.value = 1.0;
+    } else {
+      _ctrl.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _waitTimer?.cancel();
+    BiliTooltipCoordinator.instance.notifyHidden(_hideImmediate);
+    _removeEntry();
+    _curved.dispose();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) => _onEnter(),
+      onExit: (_) => _onExit(),
+      child: widget.child,
+    );
+  }
+}
+
+/// Option descriptor for [showBiliOriginMenu] & [BiliOriginMenuButton].
+class BiliOriginMenuItem<T> {
+  final T value;
+  final String label;
+  final IconData? icon;
+  final bool selected;
+  final bool destructive;
+  final bool dividerBefore;
+
+  const BiliOriginMenuItem({
+    required this.value,
+    required this.label,
+    this.icon,
+    this.selected = false,
+    this.destructive = false,
+    this.dividerBefore = false,
+  });
+}
+
+/// Origin-anchored desktop menu replacing sluggish 300ms Material `showMenu` /
+/// `PopupMenuButton` / `DropdownButton`. Animates `165ms easeOutExpo` enter /
+/// `115ms easeOutExit` exit (`scale 0.95 -> 1.0` + subtle 4px glide + opacity)
+/// anchored to the exact trigger/cursor corner, with viewport clamping & `Esc`.
+Future<T?> showBiliOriginMenu<T>({
+  required BuildContext context,
+  required Offset anchor,
+  required List<BiliOriginMenuItem<T>> items,
+  double minWidth = 148,
+  double maxWidth = 260,
+  double maxHeight = 320,
+}) {
+  if (items.isEmpty) return Future<T?>.value(null);
+  return Navigator.of(context, rootNavigator: true).push<T>(
+    _BiliOriginMenuRoute<T>(
+      anchor: anchor,
+      items: items,
+      minWidth: minWidth,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+    ),
+  );
+}
+
+class _BiliOriginMenuRoute<T> extends PopupRoute<T> {
+  final Offset anchor;
+  final List<BiliOriginMenuItem<T>> items;
+  final double minWidth;
+  final double maxWidth;
+  final double maxHeight;
+
+  _BiliOriginMenuRoute({
+    required this.anchor,
+    required this.items,
+    required this.minWidth,
+    required this.maxWidth,
+    required this.maxHeight,
+  });
+
+  @override
+  Color? get barrierColor => Colors.transparent;
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  String? get barrierLabel => '关闭菜单';
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 165);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 115);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    final screen = MediaQuery.sizeOf(context);
+    final estHeight = math.min(maxHeight, items.length * 36.0 + 14.0);
+    final openUp = anchor.dy + estHeight + 12 > screen.height &&
+        anchor.dy - estHeight > 12;
+    final openLeft = anchor.dx + minWidth + 12 > screen.width;
+
+    final left = (openLeft
+            ? (anchor.dx - maxWidth)
+                .clamp(8.0, math.max(8.0, screen.width - minWidth - 8))
+            : anchor.dx.clamp(8.0, math.max(8.0, screen.width - minWidth - 8)))
+        .toDouble();
+    final top = (openUp
+            ? (anchor.dy - estHeight)
+                .clamp(8.0, math.max(8.0, screen.height - estHeight - 8))
+            : anchor.dy.clamp(8.0, math.max(8.0, screen.height - estHeight - 8)))
+        .toDouble();
+
+    final origin = Alignment(
+      openLeft ? 1.0 : -1.0,
+      openUp ? 1.0 : -1.0,
+    );
+    final dyStart = openUp ? 5.0 : -5.0;
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).pop(),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: top,
+              child: _BiliOriginMenuSurface<T>(
+                animation: animation,
+                origin: origin,
+                dyStart: dyStart,
+                items: items,
+                minWidth: minWidth,
+                maxWidth: maxWidth,
+                maxHeight: maxHeight,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BiliOriginMenuSurface<T> extends StatelessWidget {
+  final Animation<double> animation;
+  final Alignment origin;
+  final double dyStart;
+  final List<BiliOriginMenuItem<T>> items;
+  final double minWidth;
+  final double maxWidth;
+  final double maxHeight;
+
+  const _BiliOriginMenuSurface({
+    required this.animation,
+    required this.origin,
+    required this.dyStart,
+    required this.items,
+    required this.minWidth,
+    required this.maxWidth,
+    required this.maxHeight,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final reduce = BiliMotion.reduceMotion(context);
+    final isReverse = animation.status == AnimationStatus.reverse;
+    final curved = animation.drive(
+      CurveTween(
+        curve: isReverse ? BiliMotion.easeOutExit : BiliMotion.easeOutExpo,
+      ),
+    );
+
+    final panel = Material(
+      color: Colors.transparent,
+      child: Container(
+        constraints: BoxConstraints(
+          minWidth: minWidth,
+          maxWidth: maxWidth,
+          maxHeight: maxHeight,
+        ),
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+        decoration: BoxDecoration(
+          color: isDark ? BiliTheme.darkCard : BiliTheme.lightCanvas,
+          borderRadius: BorderRadius.circular(BiliTheme.rMd),
+          border: Border.all(color: theme.dividerColor),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.48 : 0.14),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final item in items) ...[
+                if (item.dividerBefore)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Divider(height: 1, color: theme.dividerColor),
+                  ),
+                _BiliOriginMenuRow<T>(item: item),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return AnimatedBuilder(
+      animation: curved,
+      builder: (context, child) {
+        final t = curved.value;
+        return Opacity(
+          opacity: t.clamp(0.0, 1.0),
+          child: reduce
+              ? child
+              : Transform.translate(
+                  offset: Offset(0, (1.0 - t) * dyStart),
+                  child: Transform.scale(
+                    scale: 0.95 + 0.05 * t,
+                    alignment: origin,
+                    child: child,
+                  ),
+                ),
+        );
+      },
+      child: panel,
+    );
+  }
+}
+
+class _BiliOriginMenuRow<T> extends StatefulWidget {
+  final BiliOriginMenuItem<T> item;
+  const _BiliOriginMenuRow({required this.item});
+
+  @override
+  State<_BiliOriginMenuRow<T>> createState() => _BiliOriginMenuRowState<T>();
+}
+
+class _BiliOriginMenuRowState<T> extends State<_BiliOriginMenuRow<T>> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final item = widget.item;
+    final fg = item.destructive
+        ? const Color(0xFFE5484D)
+        : (item.selected
+            ? theme.colorScheme.primary
+            : theme.colorScheme.onSurface);
+    final hoverBg = item.destructive
+        ? const Color(0xFFE5484D).withValues(alpha: isDark ? 0.16 : 0.10)
+        : (isDark
+            ? Colors.white.withValues(alpha: 0.07)
+            : Colors.black.withValues(alpha: 0.045));
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(context).pop<T>(item.value),
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(
+            context,
+            const Duration(milliseconds: 110),
+          ),
+          curve: BiliMotion.easeOutExpo,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? hoverBg
+                : (item.selected
+                    ? theme.colorScheme.primary
+                        .withValues(alpha: isDark ? 0.14 : 0.08)
+                    : Colors.transparent),
+            borderRadius: BorderRadius.circular(BiliTheme.rSm),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (item.icon != null) ...[
+                Icon(item.icon, size: 15, color: fg),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BiliTheme.textStyle(
+                    fontSize: 12.5,
+                    fontWeight:
+                        item.selected ? FontWeight.w700 : FontWeight.w400,
+                    color: fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              if (item.selected) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.check_rounded,
+                  size: 14,
+                  color: theme.colorScheme.primary,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Drop-in replacement for Material `DropdownButton` / `PopupMenuButton` with
+/// origin-anchored fast-out-slow-in popup menu, hover highlight, and press scale.
+class BiliOriginMenuButton<T> extends StatefulWidget {
+  final List<BiliOriginMenuItem<T>> items;
+  final ValueChanged<T> onSelected;
+  final Widget child;
+  final double minWidth;
+  final double maxWidth;
+  final double maxHeight;
+  final String? tooltip;
+
+  const BiliOriginMenuButton({
+    super.key,
+    required this.items,
+    required this.onSelected,
+    required this.child,
+    this.minWidth = 148,
+    this.maxWidth = 260,
+    this.maxHeight = 320,
+    this.tooltip,
+  });
+
+  @override
+  State<BiliOriginMenuButton<T>> createState() =>
+      _BiliOriginMenuButtonState<T>();
+}
+
+class _BiliOriginMenuButtonState<T> extends State<BiliOriginMenuButton<T>> {
+  Future<void> _open() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final pos = box.localToGlobal(Offset(0, box.size.height + 5));
+    final picked = await showBiliOriginMenu<T>(
+      context: context,
+      anchor: pos,
+      items: widget.items,
+      minWidth: math.max(widget.minWidth, box.size.width),
+      maxWidth: widget.maxWidth,
+      maxHeight: widget.maxHeight,
+    );
+    if (picked != null && mounted) {
+      widget.onSelected(picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final btn = BiliPressScale(
+      onTap: _open,
+      child: widget.child,
+    );
+    if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
+      return BiliTooltip(message: widget.tooltip!, child: btn);
+    }
+    return btn;
+  }
+}
+
+/// Desktop hoverable link text (`#00AEEC` / `#3CC4FF` hover transition + click cursor)
+/// for UP names, author links, and interactive inline metadata.
+class BiliHoverLink extends StatefulWidget {
+  final String text;
+  final VoidCallback? onTap;
+  final TextStyle? style;
+  final Color? hoverColor;
+  final int maxLines;
+  final TextOverflow overflow;
+
+  const BiliHoverLink({
+    super.key,
+    required this.text,
+    this.onTap,
+    this.style,
+    this.hoverColor,
+    this.maxLines = 1,
+    this.overflow = TextOverflow.ellipsis,
+  });
+
+  @override
+  State<BiliHoverLink> createState() => _BiliHoverLinkState();
+}
+
+class _BiliHoverLinkState extends State<BiliHoverLink> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final baseStyle = widget.style ??
+        BiliTheme.textStyle(
+          fontSize: 12.5,
+          color: theme.colorScheme.onSurfaceVariant,
+        );
+    final targetHover =
+        widget.hoverColor ?? BiliTheme.linkColorFor(theme.brightness);
+    final effectiveColor =
+        (_hovered && widget.onTap != null) ? targetHover : baseStyle.color;
+
+    Widget child = AnimatedDefaultTextStyle(
+      duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+      curve: BiliMotion.easeOutExpo,
+      style: baseStyle.copyWith(
+        fontFamily: baseStyle.fontFamily ?? BiliTheme.fontFamily,
+        fontFamilyFallback:
+            baseStyle.fontFamilyFallback ?? BiliTheme.fontFallback,
+        leadingDistribution: TextLeadingDistribution.even,
+        color: effectiveColor,
+      ),
+      child: Text(
+        widget.text,
+        maxLines: widget.maxLines,
+        overflow: widget.overflow,
+      ),
+    );
+
+    if (widget.onTap == null) return child;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: child,
+      ),
+    );
+  }
 }

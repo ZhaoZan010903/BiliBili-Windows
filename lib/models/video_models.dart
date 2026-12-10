@@ -80,12 +80,12 @@ class VideoItem {
       ownerMid: (json['mid'] as num?)?.toInt() ?? 0,
       ownerFace: FormatUtils.normalizeUrl(json['upic']?.toString()),
       duration: FormatUtils.parseDurationString(json['duration']),
-      viewCount: (json['play'] as num?)?.toInt() ?? 0,
-      danmakuCount: (json['video_review'] as num?)?.toInt() ??
-          (json['danmaku'] as num?)?.toInt() ??
-          0,
-      likeCount: (json['like'] as num?)?.toInt() ?? 0,
-      pubdate: (json['pubdate'] as num?)?.toInt() ?? 0,
+      viewCount: FormatUtils.asInt(json['play']),
+      danmakuCount: FormatUtils.asInt(
+        json['video_review'] ?? json['danmaku'],
+      ),
+      likeCount: FormatUtils.asInt(json['like']),
+      pubdate: FormatUtils.asInt(json['pubdate']),
       tname: json['typename']?.toString() ?? '',
     );
   }
@@ -958,14 +958,16 @@ class LiveRoomItem {
       title: FormatUtils.stripHtmlTags(json['title']?.toString() ?? ''),
       uname: FormatUtils.stripHtmlTags(json['uname']?.toString() ?? ''),
       face: FormatUtils.normalizeUrl(
-        json['face']?.toString() ?? json['uface']?.toString(),
+        FormatUtils.firstNonEmpty([json['face'], json['uface']]),
       ),
       cover: FormatUtils.normalizeUrl(
-        json['cover']?.toString() ??
-            json['user_cover']?.toString() ??
-            json['system_cover']?.toString(),
+        FormatUtils.firstNonEmpty([
+          json['cover'],
+          json['user_cover'],
+          json['system_cover'],
+        ]),
       ),
-      areaName: json['area_name']?.toString() ?? json['cate_name']?.toString() ?? '',
+      areaName: FormatUtils.firstNonEmpty([json['area_name'], json['cate_name']]),
       parentAreaName: json['parent_name']?.toString() ?? '',
       online: (json['online'] as num?)?.toInt() ?? 0,
       watchedText: watchedShow['text_small']?.toString() ?? '',

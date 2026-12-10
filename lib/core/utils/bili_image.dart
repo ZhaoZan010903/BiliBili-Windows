@@ -83,11 +83,28 @@ class BiliImageLoader {
     if (uri == null || !uri.host.endsWith('hdslb.com')) return normalized;
     if (uri.path.contains('@') || uri.query.isNotEmpty) return normalized;
     final lowerPath = uri.path.toLowerCase();
+    final isPng = lowerPath.endsWith('.png');
+    final isWebp = lowerPath.endsWith('.webp');
     if (!lowerPath.endsWith('.jpg') &&
         !lowerPath.endsWith('.jpeg') &&
-        !lowerPath.endsWith('.png') &&
-        !lowerPath.endsWith('.webp')) {
+        !isPng &&
+        !isWebp) {
       return normalized;
+    }
+    // Preserve full alpha transparency and aspect ratio for PNG/WebP assets
+    // (avatar pendants, comment emotes, hot-search icon badges) using `.webp`
+    // instead of converting to opaque cropped `.jpg`.
+    if (isPng || isWebp) {
+      return switch (type) {
+        BiliThumbType.cover => '$normalized@672w_378h_1c.webp',
+        BiliThumbType.smallThumb => '$normalized@320w_180h_1c.webp',
+        BiliThumbType.micro => '$normalized@160w.webp',
+        BiliThumbType.avatar => '$normalized@128w_128h_1c.webp',
+        BiliThumbType.poster => '$normalized@360w_480h_1c.webp',
+        BiliThumbType.banner => '$normalized@1200w_240h_1c.webp',
+        BiliThumbType.photo => '$normalized@480w.webp',
+        BiliThumbType.original => normalized,
+      };
     }
     return switch (type) {
       BiliThumbType.cover => '$normalized@672w_378h_1c.jpg',
@@ -140,9 +157,14 @@ class BiliImageLoader {
     _memBytes = 0;
   }
 
-  Future<Directory?> _getCacheDir() async {
-    if (_cacheDirResolved) return _cacheDir;
-    _cacheDirResolved = true;
+  Future<Directory?>? _cacheDirFuture;
+
+  Future<Directory?> _getCacheDir() {
+    if (_cacheDirResolved) return Future<Directory?>.value(_cacheDir);
+    return _cacheDirFuture ??= _resolveCacheDir();
+  }
+
+  Future<Directory?> _resolveCacheDir() async {
     try {
       final tmp = await getTemporaryDirectory();
       final dir =
@@ -153,6 +175,9 @@ class BiliImageLoader {
       _cacheDir = dir;
     } catch (_) {
       _cacheDir = null;
+    } finally {
+      _cacheDirResolved = true;
+      _cacheDirFuture = null;
     }
     return _cacheDir;
   }
@@ -357,6 +382,8 @@ class BiliNetworkImageProvider extends ImageProvider<BiliNetworkImageProvider> {
     final bytes =
         await BiliImageLoader.instance.load(key.rawUrl, type: key.thumbType);
     if (bytes == null || bytes.isEmpty) {
+      // Evict failed entry from Flutter's ImageCache so retries/scroll-back recover cleanly.
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
       throw StateError('Failed to load Bilibili image: ${key._cacheKey}');
     }
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
@@ -593,10 +620,11 @@ class BiliAvatar extends StatelessWidget {
     final hasOfficial = officialType == 0 || officialType == 1;
 
     if (hasPendant || hasOfficial) {
-      final boxSize = hasPendant ? diameter * 1.36 : diameter;
-      avatar = SizedBox(
-        width: boxSize,
-        height: boxSize,
+      final pendantSize = diameter * 1.36;
+      // Keep the layout footprint strictly equal to `diameter x diameter` so
+      // avatars with or without pendants align identically on the top baseline.
+      avatar = SizedBox.square(
+        dimension: diameter,
         child: Stack(
           alignment: Alignment.center,
           clipBehavior: Clip.none,
@@ -604,19 +632,25 @@ class BiliAvatar extends StatelessWidget {
             avatar,
             if (hasPendant)
               IgnorePointer(
-                child: BiliImage(
-                  url: pendantUrl!,
-                  width: boxSize,
-                  height: boxSize,
-                  fit: BoxFit.contain,
-                  thumbType: BiliThumbType.avatar,
-                  errorWidget: const SizedBox.shrink(),
+                child: OverflowBox(
+                  minWidth: pendantSize,
+                  maxWidth: pendantSize,
+                  minHeight: pendantSize,
+                  maxHeight: pendantSize,
+                  child: BiliImage(
+                    url: pendantUrl!,
+                    width: pendantSize,
+                    height: pendantSize,
+                    fit: BoxFit.contain,
+                    thumbType: BiliThumbType.original,
+                    errorWidget: const SizedBox.shrink(),
+                  ),
                 ),
               ),
             if (hasOfficial)
               Positioned(
-                right: hasPendant ? (boxSize - diameter) / 2 - 1 : -1,
-                bottom: hasPendant ? (boxSize - diameter) / 2 - 1 : -1,
+                right: -1,
+                bottom: -1,
                 child: Container(
                   width: (radius * 0.68).clamp(11.0, 16.0),
                   height: (radius * 0.68).clamp(11.0, 16.0),

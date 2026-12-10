@@ -14,10 +14,10 @@ class BiliLevelBadge extends StatelessWidget {
 
   static Color colorForLevel(int lv) {
     return switch (lv) {
-      <= 1 => const Color(0xFFBFBFBF),
-      2 => const Color(0xFF95DDB2),
-      3 => const Color(0xFF92D1E5),
-      4 => const Color(0xFFFFB37C),
+      <= 1 => const Color(0xFF8C919A),
+      2 => const Color(0xFF3FA66F),
+      3 => const Color(0xFF2F94BA),
+      4 => const Color(0xFFE07834),
       5 => const Color(0xFFFF6C00),
       _ => const Color(0xFFFF3333),
     };
@@ -43,7 +43,7 @@ class BiliLevelBadge extends StatelessWidget {
                 end: Alignment.bottomRight,
               )
             : null,
-        borderRadius: BorderRadius.circular(3.5),
+        borderRadius: BorderRadius.circular(BiliTheme.rXs),
         boxShadow: isLv6
             ? [
                 BoxShadow(
@@ -59,23 +59,22 @@ class BiliLevelBadge extends StatelessWidget {
         children: [
           Text(
             'LV',
-            style: TextStyle(
+            style: BiliTheme.textStyle(
               color: Colors.white.withValues(alpha: 0.96),
-              fontSize: 8.5,
-              fontWeight: FontWeight.w900,
-              fontStyle: FontStyle.italic,
-              letterSpacing: -0.2,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.1,
               height: 1.1,
             ),
           ),
           Text(
             '$safeLevel',
-            style: const TextStyle(
+            style: BiliTheme.textStyle(
               color: Colors.white,
-              fontSize: 9.5,
-              fontWeight: FontWeight.w900,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
               height: 1.1,
-              fontFeatures: [FontFeature.tabularFigures()],
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
           if (isLv6) ...[
@@ -142,11 +141,11 @@ class BiliVipBadge extends StatelessWidget {
         text,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
+        style: BiliTheme.textStyle(
           color: Colors.white,
-          fontSize: 9.5,
+          fontSize: 11,
           fontWeight: FontWeight.w700,
-          height: 1.25,
+          height: 1.2,
         ),
       ),
     );
@@ -175,14 +174,14 @@ class BiliUpTag extends StatelessWidget {
         border: filled
             ? null
             : Border.all(color: base.withValues(alpha: 0.85), width: 1.0),
-        borderRadius: BorderRadius.circular(3.5),
+        borderRadius: BorderRadius.circular(BiliTheme.rXs),
       ),
       child: Text(
         'UP',
         maxLines: 1,
-        style: TextStyle(
-          fontSize: 8.5,
-          fontWeight: FontWeight.w800,
+        style: BiliTheme.textStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
           color: filled ? Colors.white : base,
           letterSpacing: 0.1,
           height: 1.15,
@@ -199,17 +198,17 @@ class BiliPinnedTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
         border: Border.all(color: BiliTheme.biliPink, width: 1.0),
-        borderRadius: BorderRadius.circular(3.5),
+        borderRadius: BorderRadius.circular(BiliTheme.rXs),
       ),
-      child: const Text(
+      child: Text(
         '置顶',
-        style: TextStyle(
+        style: BiliTheme.textStyle(
           color: BiliTheme.biliPink,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
           height: 1.15,
         ),
       ),
@@ -224,16 +223,16 @@ class BiliHotCommentTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
         color: const Color(0xFFFF6699).withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(3.5),
+        borderRadius: BorderRadius.circular(BiliTheme.rXs),
       ),
-      child: const Text(
+      child: Text(
         '热评',
-        style: TextStyle(
+        style: BiliTheme.textStyle(
           color: BiliTheme.biliPink,
-          fontSize: 10,
+          fontSize: 11,
           fontWeight: FontWeight.w700,
           height: 1.15,
         ),
@@ -243,17 +242,20 @@ class BiliHotCommentTag extends StatelessWidget {
 }
 
 /// Interactive blinking Bilibili small-TV vector emblem!
-/// Plays a quick playful blink on mount or whenever tapped.
+/// Plays a quick playful blink on mount (only when interactive / [blinkOnMount])
+/// or whenever tapped. Decorative instances spawn zero timers or controllers.
 class BiliTvMark extends StatefulWidget {
   final double size;
   final Color color;
   final VoidCallback? onTap;
+  final bool? blinkOnMount;
 
   const BiliTvMark({
     super.key,
     this.size = 28,
     this.color = BiliTheme.biliPink,
     this.onTap,
+    this.blinkOnMount,
   });
 
   @override
@@ -262,51 +264,73 @@ class BiliTvMark extends StatefulWidget {
 
 class _BiliTvMarkState extends State<BiliTvMark>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _blinkCtrl;
+  AnimationController? _blinkCtrl;
   Timer? _mountBlinkTimer;
+
+  bool get _shouldBlinkOnMount => widget.blinkOnMount ?? (widget.onTap != null);
+
+  AnimationController _ensureController() {
+    return _blinkCtrl ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    _blinkCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 240),
-    );
-    _mountBlinkTimer = Timer(const Duration(milliseconds: 450), () {
-      if (mounted && !BiliMotion.reduceMotion(context)) {
-        _blinkCtrl.forward(from: 0);
-      }
-    });
+    if (_shouldBlinkOnMount) {
+      _ensureController();
+      _mountBlinkTimer = Timer(const Duration(milliseconds: 450), () {
+        if (mounted && !BiliMotion.reduceMotion(context)) {
+          _blinkCtrl?.forward(from: 0);
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _mountBlinkTimer?.cancel();
-    _blinkCtrl.dispose();
+    _blinkCtrl?.dispose();
     super.dispose();
   }
 
-  void _triggerBlink() {
-    if (!BiliMotion.reduceMotion(context)) {
-      _blinkCtrl.forward(from: 0);
+  void triggerBlink() {
+    if (!mounted || BiliMotion.reduceMotion(context)) return;
+    final created = _blinkCtrl == null;
+    final ctrl = _ensureController();
+    if (created) {
+      setState(() {});
     }
+    ctrl.forward(from: 0);
+  }
+
+  void _handleTap() {
+    triggerBlink();
     widget.onTap?.call();
   }
 
   @override
   Widget build(BuildContext context) {
     final reduce = BiliMotion.reduceMotion(context);
+    final ctrl = _blinkCtrl;
     final child = RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _blinkCtrl,
-        builder: (context, _) {
-          final blink = reduce ? 0.0 : math.sin(_blinkCtrl.value * math.pi);
-          return CustomPaint(
-            size: Size(widget.size * 1.14, widget.size),
-            painter: _BiliTvMarkPainter(color: widget.color, blink: blink),
-          );
-        },
-      ),
+      child: ctrl == null
+          ? CustomPaint(
+              size: Size(widget.size * 1.14, widget.size),
+              painter: _BiliTvMarkPainter(color: widget.color, blink: 0),
+            )
+          : AnimatedBuilder(
+              animation: ctrl,
+              builder: (context, _) {
+                final blink = reduce ? 0.0 : math.sin(ctrl.value * math.pi);
+                return CustomPaint(
+                  size: Size(widget.size * 1.14, widget.size),
+                  painter: _BiliTvMarkPainter(color: widget.color, blink: blink),
+                );
+              },
+            ),
     );
 
     if (widget.onTap == null) {
@@ -316,20 +340,20 @@ class _BiliTvMarkState extends State<BiliTvMark>
     return Semantics(
       button: true,
       label: '返回首页',
-      onTap: _triggerBlink,
+      onTap: _handleTap,
       child: FocusableActionDetector(
         mouseCursor: SystemMouseCursors.click,
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) {
-              _triggerBlink();
+              _handleTap();
               return null;
             },
           ),
         },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: _triggerBlink,
+          onTap: _handleTap,
           child: child,
         ),
       ),
@@ -423,7 +447,7 @@ class _BiliTvMarkPainter extends CustomPainter {
 }
 
 /// Official-style `bilibili` brand header logo mark (small-TV + custom rounded-stroke `bilibili` vector wordmark).
-class BiliBrandLogo extends StatelessWidget {
+class BiliBrandLogo extends StatefulWidget {
   final Color color;
   final double iconSize;
   final bool showTvIcon;
@@ -438,42 +462,62 @@ class BiliBrandLogo extends StatelessWidget {
   });
 
   @override
+  State<BiliBrandLogo> createState() => _BiliBrandLogoState();
+}
+
+class _BiliBrandLogoState extends State<BiliBrandLogo> {
+  final GlobalKey<_BiliTvMarkState> _tvKey = GlobalKey<_BiliTvMarkState>();
+
+  void _handleTap() {
+    _tvKey.currentState?.triggerBlink();
+    widget.onTap?.call();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final wordmarkHeight = (iconSize * 0.74).clamp(16.0, 26.0);
+    final wordmarkHeight = (widget.iconSize * 0.74).clamp(16.0, 26.0);
     final content = Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (showTvIcon) ...[
-          BiliTvMark(size: iconSize, color: color, onTap: onTap),
+        if (widget.showTvIcon) ...[
+          BiliTvMark(
+            key: _tvKey,
+            size: widget.iconSize,
+            color: widget.color,
+            blinkOnMount: widget.onTap != null,
+          ),
           const SizedBox(width: 8),
         ],
         CustomPaint(
           size: Size(wordmarkHeight * 3.65, wordmarkHeight),
-          painter: _BiliWordmarkPainter(color: color),
+          painter: _BiliWordmarkPainter(color: widget.color),
         ),
       ],
     );
 
-    if (onTap != null && !showTvIcon) {
+    if (widget.onTap != null) {
       return Semantics(
         button: true,
         label: '返回首页',
-        onTap: onTap,
+        onTap: _handleTap,
         child: FocusableActionDetector(
           mouseCursor: SystemMouseCursors.click,
           actions: {
             ActivateIntent: CallbackAction<ActivateIntent>(
               onInvoke: (_) {
-                onTap?.call();
+                _handleTap();
                 return null;
               },
             ),
           },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: content,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _handleTap,
+              child: content,
+            ),
           ),
         ),
       );

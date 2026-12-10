@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
 import '../../core/api/bili_http_client.dart';
 import '../../core/api/video_api.dart';
 import '../../core/constants/bili_constants.dart';
@@ -93,10 +94,13 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   int _activeEpDurationSec = 0;
   int _opSkippedEpId = -1;
   int _edPromptedEpId = -1;
+  BangumiEpisode? _edPendingNextEp;
+  String _lastEdPromptLabel = '';
   Timer? _edSkipTimer;
 
   int _seasonSeq = 0;
-  int _playSeq = 0;
+  int _mediaSeq = 0;
+  int _streamSeq = 0;
 
   @override
   void initState() {
@@ -109,7 +113,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   @override
   void dispose() {
     _seasonSeq++;
-    _playSeq++;
+    _mediaSeq++;
+    _streamSeq++;
     _edSkipTimer?.cancel();
     _danmakuController.dispose();
     _mainScrollCtrl.dispose();
@@ -119,17 +124,41 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     super.dispose();
   }
 
+  void _exitCinemaModes() {
+    if (_isFullscreen) {
+      try {
+        final win = WindowManager.instance.getCurrent();
+        if (win != null && win.isFullScreen) {
+          win.isFullScreen = false;
+        }
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _isFullscreen = false;
+        _isWebFullscreen = false;
+        _lightsOff = false;
+      });
+    }
+  }
+
+  void _cancelPendingEdSkip() {
+    _edSkipTimer?.cancel();
+    _edSkipTimer = null;
+    if (_edPendingNextEp != null && mounted) {
+      setState(() => _edPendingNextEp = null);
+    }
+  }
+
   Future<bool> _ensureLogin() async {
     if (AppState.instance.isLoggedIn) return true;
     final ok = await QrLoginDialog.show(context);
     return ok == true;
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
+    BiliToast.show(context, msg, isError: isError);
   }
 
   Future<void> _loadSeason() async {
@@ -165,6 +194,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
 
   Future<void> _loadFollowStatus(int seq) async {
     if (!await BiliHttpClient.instance.hasLoginCookie()) return;
+    if (!mounted || seq != _seasonSeq) return;
     try {
       final json = await BiliHttpClient.instance.getJson(
         '${BiliConstants.apiBase}/pgc/view/web/season/user/status',
@@ -198,7 +228,10 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     } catch (e) {
       if (mounted) {
         setState(() => _followed = prev);
-        _toast(FormatUtils.friendlyError(e, '追番操作失败，请稍后重试'));
+        _toast(
+          FormatUtils.friendlyError(e, '追番操作失败，请稍后重试'),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _followBusy = false);
@@ -206,8 +239,10 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   }
 
   Future<void> _loadEpisode(BangumiEpisode ep) async {
-    final seq = ++_playSeq;
+    final mSeq = ++_mediaSeq;
+    final sSeq = ++_streamSeq;
     _edSkipTimer?.cancel();
+    _edSkipTimer = null;
 
     // Immediately clear stream URLs so switching episodes never carries over
     // the previous episode's playback position or plays stale audio.
@@ -228,6 +263,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       _activeEpDurationSec = 0;
       _opSkippedEpId = -1;
       _edPromptedEpId = -1;
+      _edPendingNextEp = null;
     });
 
     // Fire stream, segmented protobuf danmaku, PBP curve, sprite shots, and v2 metadata in parallel.
@@ -239,7 +275,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
 
     unawaited(
       VideoApi.fetchDanmakuSegments(aid: ep.aid, cid: ep.cid).then((dms) {
-        if (mounted && seq == _playSeq) {
+        if (mounted && mSeq == _mediaSeq) {
           setState(() => _danmakus = dms);
         }
       }),
@@ -247,7 +283,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
 
     unawaited(
       VideoApi.fetchHighEnergyCurve(bvid: ep.bvid, cid: ep.cid).then((curve) {
-        if (mounted && seq == _playSeq) {
+        if (mounted && mSeq == _mediaSeq) {
           setState(() => _highEnergyCurve = curve);
         }
       }),
@@ -256,7 +292,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     if (ep.bvid.isNotEmpty) {
       unawaited(
         VideoApi.fetchVideoShot(bvid: ep.bvid, cid: ep.cid).then((shot) {
-          if (mounted && seq == _playSeq) {
+          if (mounted && mSeq == _mediaSeq) {
             setState(() {
               _videoShot = shot;
               if (shot != null &&
@@ -270,21 +306,21 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       );
       unawaited(
         VideoApi.fetchPlayerV2(bvid: ep.bvid, cid: ep.cid).then((v2) {
-          if (mounted && seq == _playSeq) {
+          if (mounted && mSeq == _mediaSeq) {
             setState(() => _playerV2 = v2);
           }
         }),
       );
     }
 
-    // Best-effort duration lookup for accurate ED skip timing
+    // Best-effort duration lookup for accurate OP/ED skip timing
     if (ep.bvid.isNotEmpty || ep.aid > 0) {
       unawaited(
         VideoApi.fetchVideoDetail(
           bvid: ep.bvid.isNotEmpty ? ep.bvid : null,
           aid: ep.bvid.isEmpty ? ep.aid : null,
         ).then((vd) {
-          if (mounted && seq == _playSeq && vd.duration > 0) {
+          if (mounted && mSeq == _mediaSeq && vd.duration > 0) {
             _activeEpDurationSec = vd.duration;
           }
         }).catchError((_) {}),
@@ -293,10 +329,10 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
 
     try {
       final info = await playFuture;
-      if (!mounted || seq != _playSeq) return;
+      if (!mounted || sSeq != _streamSeq || _activeEp?.epId != ep.epId) return;
       _applyStreams(info, _currentQn);
     } catch (e) {
-      if (!mounted || seq != _playSeq) return;
+      if (!mounted || sSeq != _streamSeq || _activeEp?.epId != ep.epId) return;
       setState(() {
         _loadingStream = false;
         _streamError =
@@ -314,9 +350,9 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       _applyStreams(cached, qn);
       return;
     }
-    final seq = ++_playSeq;
+    final sSeq = ++_streamSeq;
+    final targetEpId = ep.epId;
     setState(() {
-      _currentQn = qn;
       _loadingStream = true;
       _streamError = null;
     });
@@ -326,10 +362,14 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
         cid: ep.cid,
         qn: qn,
       );
-      if (!mounted || seq != _playSeq) return;
+      if (!mounted || sSeq != _streamSeq || _activeEp?.epId != targetEpId) {
+        return;
+      }
       _applyStreams(info, qn);
     } catch (e) {
-      if (!mounted || seq != _playSeq) return;
+      if (!mounted || sSeq != _streamSeq || _activeEp?.epId != targetEpId) {
+        return;
+      }
       setState(() {
         _loadingStream = false;
         _streamError = FormatUtils.friendlyError(e, '清晰度切换失败，请稍后重试');
@@ -339,8 +379,9 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
 
   Future<void> _onQualityBlocked(VideoQualityOption opt) async {
     if (opt.needLogin && !AppState.instance.isLoggedIn) {
+      final targetEpId = _activeEp?.epId;
       final ok = await _ensureLogin();
-      if (ok && mounted) {
+      if (ok && mounted && targetEpId == _activeEp?.epId) {
         await _reloadQuality(opt.qn);
       }
       return;
@@ -394,11 +435,16 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     if (ep == null || ep.cid <= 0) {
       throw Exception('当前剧集暂不支持发送弹幕');
     }
+    final targetEpId = ep.epId;
+    final targetCid = ep.cid;
     if (!await _ensureLogin()) {
       throw Exception('请先登录哔哩哔哩账号后再发送弹幕');
     }
     if (!mounted) {
       throw Exception('页面已关闭');
+    }
+    if (_activeEp?.epId != targetEpId || _activeEp?.cid != targetCid) {
+      throw Exception('剧集已切换，请重新发送');
     }
 
     final posMs =
@@ -407,7 +453,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     final rgb = color & 0xFFFFFF;
     try {
       await VideoApi.sendDanmaku(
-        oid: ep.cid,
+        oid: targetCid,
         bvid: ep.bvid,
         msg: trimmed,
         progressMs: posMs,
@@ -415,7 +461,9 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
         color: rgb,
         fontsize: resolvedSize,
       );
-      if (!mounted) return;
+      if (!mounted || _activeEp?.epId != targetEpId || _activeEp?.cid != targetCid) {
+        return;
+      }
       final newItem = DanmakuItem(
         timeSec: posMs / 1000.0,
         mode: mode,
@@ -437,7 +485,10 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       }
     } catch (e) {
       if (showToastOnResult && mounted) {
-        _toast(FormatUtils.friendlyError(e, '发送弹幕失败，请稍后重试'));
+        _toast(
+          FormatUtils.friendlyError(e, '发送弹幕失败，请稍后重试'),
+          isError: true,
+        );
       }
       rethrow;
     }
@@ -466,12 +517,18 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   Future<void> _onLikeDanmaku(DanmakuItem item) async {
     final ep = _activeEp;
     if (ep == null || item.dmid <= 0) return;
+    final targetEpId = ep.epId;
+    final targetCid = ep.cid;
     if (!await _ensureLogin()) return;
+    if (!mounted || _activeEp?.epId != targetEpId) return;
     try {
-      await VideoApi.likeDanmaku(cid: ep.cid, dmid: item.dmid, like: true);
+      await VideoApi.likeDanmaku(cid: targetCid, dmid: item.dmid, like: true);
+      if (!mounted) return;
       _toast('已点赞弹幕');
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '弹幕点赞失败'));
+      if (mounted) {
+        _toast(FormatUtils.friendlyError(e, '弹幕点赞失败'), isError: true);
+      }
     }
   }
 
@@ -488,6 +545,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   }
 
   void _onPositionTick(Duration pos) {
+    if (!mounted) return;
     final ep = _activeEp;
     if (ep == null) return;
     final sec = pos.inSeconds;
@@ -502,8 +560,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       );
     }
 
-    // 2. Skip OP / ED automation when enabled
-    if (_skipOpEdEnabled) {
+    // 2. Skip OP / ED automation when enabled (only for full-length > 4 min episodes!)
+    if (_skipOpEdEnabled && _activeEpDurationSec > 240) {
       // Auto-skip OP (first 88 seconds) when entering 1..5s
       if (sec >= 1 && sec <= 5 && _opSkippedEpId != ep.epId) {
         _opSkippedEpId = ep.epId;
@@ -516,31 +574,24 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       final idx = _activeEpIndex;
       final hasNext = idx >= 0 && idx + 1 < eps.length;
       if (hasNext &&
-          _activeEpDurationSec > 240 &&
           sec >= _activeEpDurationSec - 85 &&
           sec < _activeEpDurationSec - 4 &&
-          _edPromptedEpId != ep.epId) {
+          _edPromptedEpId != ep.epId &&
+          (_playerKey.currentState?.isPlaying ?? false)) {
         _edPromptedEpId = ep.epId;
         final nextEp = eps[idx + 1];
         _edSkipTimer?.cancel();
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 3),
-            content: Text(
-              '进入片尾，3秒后自动播放下一集：${_formatEpisodeHeading(nextEp)}',
-            ),
-            action: SnackBarAction(
-              label: '取消',
-              onPressed: () {
-                _edSkipTimer?.cancel();
-              },
-            ),
-          ),
-        );
+        setState(() {
+          _edPendingNextEp = nextEp;
+          _lastEdPromptLabel = _formatEpisodeHeading(nextEp);
+        });
         _edSkipTimer = Timer(const Duration(seconds: 3), () {
-          if (mounted && _activeEp?.epId == ep.epId && _skipOpEdEnabled) {
+          if (!mounted) return;
+          final stillPlaying = _playerKey.currentState?.isPlaying ?? false;
+          if (_edPendingNextEp != null) {
+            setState(() => _edPendingNextEp = null);
+          }
+          if (_activeEp?.epId == ep.epId && _skipOpEdEnabled && stillPlaying) {
             _loadEpisode(nextEp);
           }
         });
@@ -713,47 +764,52 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
             child: AnimatedOpacity(
               opacity: _lightsOff ? 1.0 : 0.0,
               duration: dur,
-              curve: BiliMotion.easeOut,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _lightsOff = false),
-                child: Container(
-                  color: const Color(0xD808090B),
-                  alignment: showLightsOnPill ? Alignment.topRight : null,
-                  padding: showLightsOnPill ? const EdgeInsets.all(16) : null,
-                  child: showLightsOnPill
-                      ? Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.18),
+              curve: BiliMotion.easeOutExpo,
+              child: MouseRegion(
+                cursor: _lightsOff
+                    ? SystemMouseCursors.click
+                    : MouseCursor.defer,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _lightsOff = false),
+                  child: Container(
+                    color: const Color(0xD808090B),
+                    alignment: showLightsOnPill ? Alignment.topRight : null,
+                    padding: showLightsOnPill ? const EdgeInsets.all(16) : null,
+                    child: showLightsOnPill
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
                             ),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.wb_sunny_outlined,
-                                size: 14,
-                                color: Colors.white,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.18),
                               ),
-                              SizedBox(width: 6),
-                              Text(
-                                '点击暗处开灯',
-                                style: TextStyle(
-                                  fontSize: 12,
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.wb_sunny_outlined,
+                                  size: 14,
                                   color: Colors.white,
                                 ),
-                              ),
-                            ],
-                          ),
-                        )
-                      : null,
+                                SizedBox(width: 6),
+                                Text(
+                                  '点击暗处开灯',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : null,
+                  ),
                 ),
               ),
             ),
@@ -885,17 +941,26 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       skipOpEdEnabled: _skipOpEdEnabled,
       onToggleSkipOpEd: (v) {
         setState(() => _skipOpEdEnabled = v);
+        if (!v) _cancelPendingEdSkip();
         _toast(v ? '已开启自动跳过片头/片尾' : '已关闭跳过片头/片尾');
       },
       isWebFullscreen: _isWebFullscreen,
       onToggleWebFullscreen: (wf) => setState(() {
         _isWebFullscreen = wf;
-        if (wf) _lightsOff = false;
+        if (wf) {
+          _isFullscreen = false;
+          _lightsOff = false;
+        }
       }),
       isFullscreen: _isFullscreen,
       onToggleFullscreen: (fs) => setState(() {
         _isFullscreen = fs;
-        if (fs) _lightsOff = false;
+        if (fs) {
+          _isWebFullscreen = false;
+          _lightsOff = false;
+        } else {
+          _isWebFullscreen = false;
+        }
       }),
     );
   }
@@ -974,15 +1039,15 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                'A',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  height: 1.0,
-                                  color: theme.colorScheme.onSurface,
+                                Text(
+                                  'A',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.0,
+                                    color: theme.colorScheme.onSurface,
+                                  ),
                                 ),
-                              ),
                               const SizedBox(height: 2),
                               Container(
                                 width: 14,
@@ -1025,30 +1090,9 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                       ),
                     ),
                   ),
-                  MouseRegion(
-                    cursor: _sendingDanmaku
-                        ? SystemMouseCursors.basic
-                        : SystemMouseCursors.click,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _sendingDanmaku ? null : _onSendDanmakuBar,
-                      child: Container(
-                        width: 62,
-                        height: 34,
-                        color: _sendingDanmaku
-                            ? BiliTheme.biliBlue.withValues(alpha: 0.6)
-                            : BiliTheme.biliBlue,
-                        alignment: Alignment.center,
-                        child: Text(
-                          _sendingDanmaku ? '...' : '发送',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ),
+                  _BangumiSendCapButton(
+                    loading: _sendingDanmaku,
+                    onTap: _onSendDanmakuBar,
                   ),
                 ],
               ),
@@ -1107,7 +1151,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                           scoreText,
                           style: const TextStyle(
                             fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w700,
                             color: Color(0xFFFF9800),
                             fontFeatures: [FontFeature.tabularFigures()],
                           ),
@@ -1164,6 +1208,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                         visualDensity: VisualDensity.compact,
                         onSelected: (v) {
                           setState(() => _skipOpEdEnabled = v);
+                          if (!v) _cancelPendingEdSkip();
                           _toast(v ? '已开启自动跳过片头/片尾' : '已关闭跳过片头/片尾');
                         },
                       ),
@@ -1268,29 +1313,33 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                     context,
                     BiliMotion.panel,
                   ),
-                  sizeCurve: BiliMotion.easeOut,
+                  firstCurve: BiliMotion.easeOutExpo,
+                  secondCurve: BiliMotion.easeOutExit,
+                  sizeCurve: BiliMotion.easeOutExpo,
                   crossFadeState: _commentsExpanded
                       ? CrossFadeState.showFirst
                       : CrossFadeState.showSecond,
-                  firstChild: Column(
-                    children: [
-                      const Divider(height: 1),
-                      SizedBox(
-                        height: 520,
-                        child: BiliCommentSection(
-                          key: ValueKey('bangumi-comments-${ep.aid}'),
-                          oid: ep.aid,
-                          onSeekTimestamp: (target) {
-                            _playerKey.currentState?.seekTo(target);
-                            _toast(
-                              '已跳转至 ${FormatUtils.formatDurationObj(target)}',
-                            );
-                          },
-                          onRequireLogin: _ensureLogin,
-                        ),
-                      ),
-                    ],
-                  ),
+                  firstChild: _commentsExpanded
+                      ? Column(
+                          children: [
+                            const Divider(height: 1),
+                            SizedBox(
+                              height: 520,
+                              child: BiliCommentSection(
+                                key: ValueKey('bangumi-comments-${ep.aid}'),
+                                oid: ep.aid,
+                                onSeekTimestamp: (target) {
+                                  _playerKey.currentState?.seekTo(target);
+                                  _toast(
+                                    '已跳转至 ${FormatUtils.formatDurationObj(target)}',
+                                  );
+                                },
+                                onRequireLogin: _ensureLogin,
+                              ),
+                            ),
+                          ],
+                        )
+                      : const SizedBox.shrink(),
                   secondChild: const SizedBox.shrink(),
                 ),
               ],
@@ -1404,7 +1453,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                               ep.badge,
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 10.5,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -1422,6 +1471,95 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     );
   }
 
+  Widget _buildEdSkipPromptBanner() {
+    final nextEp = _edPendingNextEp;
+    final epLabel = nextEp != null
+        ? _formatEpisodeHeading(nextEp)
+        : _lastEdPromptLabel;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 24,
+      child: Center(
+        child: BiliOriginPopover(
+          visible: nextEp != null,
+          origin: Alignment.bottomCenter,
+          builder: (_) {
+            if (epLabel.isEmpty) return const SizedBox.shrink();
+            return Material(
+              color: Colors.transparent,
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 460),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xF018191C),
+                  borderRadius: BorderRadius.circular(BiliTheme.rMd),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.36),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.skip_next_rounded,
+                      size: 17,
+                      color: BiliTheme.biliPink,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '进入片尾，3秒后自动播放下一集：$epLabel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: BiliTheme.textStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    BiliPressScale(
+                      onTap: _cancelPendingEdSkip,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(BiliTheme.rSm),
+                        ),
+                        child: Text(
+                          '取消',
+                          style: BiliTheme.textStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = _detail;
@@ -1430,11 +1568,25 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     final epTitle = _activeEp == null
         ? seasonTitle
         : '$seasonTitle - ${_formatEpisodeHeading(_activeEp!)}';
+    final inCinemaMode = _isFullscreen || _isWebFullscreen || _lightsOff;
 
     if (_isFullscreen || _isWebFullscreen) {
-      return Scaffold(
-        backgroundColor: Colors.black,
-        body: _buildPlayer(epTitle),
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _exitCinemaModes();
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildPlayer(epTitle),
+              _buildEdSkipPromptBanner(),
+            ],
+          ),
+        ),
       );
     }
 
@@ -1444,216 +1596,321 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       const Duration(milliseconds: 200),
     );
 
-    return Scaffold(
-      backgroundColor: _lightsOff
-          ? const Color(0xFF0A0B0E)
-          : theme.scaffoldBackgroundColor,
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(kToolbarHeight),
-        child: Stack(
-          children: [
-            AppBar(
-              title: Text(
-                seasonTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+    return PopScope(
+      canPop: !inCinemaMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _exitCinemaModes();
+      },
+      child: Scaffold(
+        backgroundColor: _lightsOff
+            ? const Color(0xFF0A0B0E)
+            : theme.scaffoldBackgroundColor,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(kToolbarHeight),
+          child: Stack(
+            children: [
+              AppBar(
+                title: Text(
+                  seasonTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-            ),
-            Positioned.fill(
-              child: IgnorePointer(
-                ignoring: !_lightsOff,
-                child: AnimatedOpacity(
-                  opacity: _lightsOff ? 1.0 : 0.0,
-                  duration: cinemaDur,
-                  curve: BiliMotion.easeOut,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => setState(() => _lightsOff = false),
-                    child: Container(color: const Color(0xD808090B)),
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: !_lightsOff,
+                  child: AnimatedOpacity(
+                    opacity: _lightsOff ? 1.0 : 0.0,
+                    duration: cinemaDur,
+                    curve: BiliMotion.easeOutExpo,
+                    child: MouseRegion(
+                      cursor: _lightsOff
+                          ? SystemMouseCursors.click
+                          : MouseCursor.defer,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _lightsOff = false),
+                        child: Container(color: const Color(0xD808090B)),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-      body: _loading
-          ? const Center(
-              child: BiliTvLoadingIndicator(size: 46, label: '正在加载番剧信息...'),
-            )
-          : _error != null || detail == null
-              ? BiliEmptyStateIllustration(
-                  type: BiliEmptyIllustrationType.networkError,
-                  message: _error ?? '番剧信息加载失败',
-                  actionLabel: '重试',
-                  onAction: _loadSeason,
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final playerStage = Container(
-                      decoration: _lightsOff
-                          ? BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.72),
-                                  blurRadius: 32,
-                                  spreadRadius: 4,
-                                ),
-                              ],
-                            )
-                          : null,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: AspectRatio(
-                          aspectRatio: 16 / 9,
-                          child: _buildPlayer(epTitle),
-                        ),
-                      ),
-                    );
-
-                    Widget content;
-                    if (_isWidescreen) {
-                      final maxStageH =
-                          (constraints.maxHeight * 0.72).clamp(360.0, 680.0);
-                      content = Scrollbar(
-                        controller: _mainScrollCtrl,
-                        child: SingleChildScrollView(
-                          controller: _mainScrollCtrl,
-                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Center(
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight: maxStageH,
+        body: _loading
+            ? const Center(
+                child: BiliTvLoadingIndicator(size: 46, label: '正在加载番剧信息...'),
+              )
+            : _error != null || detail == null
+                ? BiliEmptyStateIllustration(
+                    type: BiliEmptyIllustrationType.networkError,
+                    message: _error ?? '番剧信息加载失败',
+                    actionLabel: '重试',
+                    onAction: _loadSeason,
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isWide = constraints.maxWidth >= 980;
+                      final playerStage = Container(
+                        decoration: _lightsOff
+                            ? BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.72),
+                                    blurRadius: 32,
+                                    spreadRadius: 4,
                                   ),
-                                  child: playerStage,
-                                ),
-                              ),
-                              _wrapLightsOffScrim(
-                                showLightsOnPill: true,
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    _buildDanmakuBar(theme),
-                                    const SizedBox(height: 10),
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(
-                                          flex: 7,
-                                          child: _buildSeasonInfoAndComments(
-                                            theme,
-                                            detail,
-                                            seasonTitle,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 20),
-                                        SizedBox(
-                                          width: 340,
-                                          height: 620,
-                                          child: Container(
-                                            decoration: BoxDecoration(
-                                              color: theme.colorScheme.surface,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              border: Border.all(
-                                                color: theme.dividerColor,
-                                              ),
-                                            ),
-                                            clipBehavior: Clip.antiAlias,
-                                            child: _buildEpisodeRail(
-                                              theme,
-                                              detail,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
+                                ],
+                              )
+                            : null,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: AspectRatio(
+                            aspectRatio: 16 / 9,
+                            child: _buildPlayer(epTitle),
                           ),
                         ),
                       );
-                    } else {
-                      content = Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 7,
-                            child: Scrollbar(
-                              controller: _mainScrollCtrl,
-                              child: SingleChildScrollView(
-                                controller: _mainScrollCtrl,
-                                padding: const EdgeInsets.all(16),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    playerStage,
-                                    _wrapLightsOffScrim(
-                                      child: Column(
+
+                      Widget content;
+                      if (!isWide) {
+                        content = Scrollbar(
+                          controller: _mainScrollCtrl,
+                          child: SingleChildScrollView(
+                            controller: _mainScrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                playerStage,
+                                _wrapLightsOffScrim(
+                                  showLightsOnPill: true,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      _buildDanmakuBar(theme),
+                                      const SizedBox(height: 12),
+                                      Container(
+                                        height: 360,
+                                        decoration: BoxDecoration(
+                                          color: theme.colorScheme.surface,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: theme.dividerColor,
+                                          ),
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: _buildEpisodeRail(theme, detail),
+                                      ),
+                                      _buildSeasonInfoAndComments(
+                                        theme,
+                                        detail,
+                                        seasonTitle,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      } else if (_isWidescreen) {
+                        final maxStageH =
+                            (constraints.maxHeight * 0.72).clamp(360.0, 680.0);
+                        content = Scrollbar(
+                          controller: _mainScrollCtrl,
+                          child: SingleChildScrollView(
+                            controller: _mainScrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Center(
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxHeight: maxStageH,
+                                    ),
+                                    child: playerStage,
+                                  ),
+                                ),
+                                _wrapLightsOffScrim(
+                                  showLightsOnPill: true,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      _buildDanmakuBar(theme),
+                                      const SizedBox(height: 10),
+                                      Row(
                                         crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
+                                            CrossAxisAlignment.start,
                                         children: [
-                                          _buildDanmakuBar(theme),
-                                          _buildSeasonInfoAndComments(
-                                            theme,
-                                            detail,
-                                            seasonTitle,
+                                          Expanded(
+                                            flex: 7,
+                                            child: _buildSeasonInfoAndComments(
+                                              theme,
+                                              detail,
+                                              seasonTitle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 20),
+                                          SizedBox(
+                                            width: 340,
+                                            height: 620,
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    theme.colorScheme.surface,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: theme.dividerColor,
+                                                ),
+                                              ),
+                                              clipBehavior: Clip.antiAlias,
+                                              child: _buildEpisodeRail(
+                                                theme,
+                                                detail,
+                                              ),
+                                            ),
                                           ),
                                         ],
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          // Episode selector rail
-                          SizedBox(
-                            width: 340,
-                            child: _wrapLightsOffScrim(
-                              showLightsOnPill: true,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.surface,
-                                  border: Border(
-                                    left: BorderSide(
-                                      color: theme.dividerColor
-                                          .withValues(alpha: 0.6),
-                                    ),
+                                    ],
                                   ),
                                 ),
-                                child: _buildEpisodeRail(theme, detail),
+                              ],
+                            ),
+                          ),
+                        );
+                      } else {
+                        content = Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 7,
+                              child: Scrollbar(
+                                controller: _mainScrollCtrl,
+                                child: SingleChildScrollView(
+                                  controller: _mainScrollCtrl,
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      playerStage,
+                                      _wrapLightsOffScrim(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            _buildDanmakuBar(theme),
+                                            _buildSeasonInfoAndComments(
+                                              theme,
+                                              detail,
+                                              seasonTitle,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
+                            // Episode selector rail
+                            SizedBox(
+                              width: 340,
+                              child: _wrapLightsOffScrim(
+                                showLightsOnPill: true,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.surface,
+                                    border: Border(
+                                      left: BorderSide(
+                                        color: theme.dividerColor
+                                            .withValues(alpha: 0.6),
+                                      ),
+                                    ),
+                                  ),
+                                  child: _buildEpisodeRail(theme, detail),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+
+                      return Stack(
+                        children: [
+                          content,
+                          if (!_lightsOff)
+                            Positioned(
+                              right: 20,
+                              bottom: 24,
+                              child: BiliBackToTopButton(
+                                controller: _mainScrollCtrl,
+                              ),
+                            ),
+                          _buildEdSkipPromptBanner(),
                         ],
                       );
-                    }
+                    },
+                  ),
+      ),
+    );
+  }
+}
 
-                    return Stack(
-                      children: [
-                        content,
-                        if (!_lightsOff)
-                          Positioned(
-                            right: 20,
-                            bottom: 24,
-                            child: BiliBackToTopButton(
-                              controller: _mainScrollCtrl,
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
+class _BangumiSendCapButton extends StatefulWidget {
+  final bool loading;
+  final VoidCallback onTap;
+
+  const _BangumiSendCapButton({required this.loading, required this.onTap});
+
+  @override
+  State<_BangumiSendCapButton> createState() => _BangumiSendCapButtonState();
+}
+
+class _BangumiSendCapButtonState extends State<_BangumiSendCapButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: widget.loading
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.loading ? null : widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
+          width: 62,
+          height: 34,
+          color: widget.loading
+              ? BiliTheme.biliBlue.withValues(alpha: 0.6)
+              : (_hovered ? BiliTheme.biliBlueHover : BiliTheme.biliBlue),
+          alignment: Alignment.center,
+          child: Text(
+            widget.loading ? '...' : '发送',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

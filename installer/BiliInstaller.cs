@@ -25,7 +25,7 @@ namespace BiliBiliSetup
     {
         public const string AppDisplayName = "\u54D4\u54E9\u54D4\u54E9\u684C\u9762\u7AEF"; // 哔哩哔哩桌面端
         public const string AppEnName = "BiliBili Desktop";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.0.1";
         public const string AppPublisher = "BiliBili Windows Desktop";
         public const string MainExeName = "bili_windows.exe";
         public const string UninstallExeName = "Uninstall.exe";

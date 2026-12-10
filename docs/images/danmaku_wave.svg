@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 216" width="900" height="216">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14161B"/>
+      <stop offset="55%" stop-color="#191B22"/>
+      <stop offset="100%" stop-color="#141820"/>
+    </linearGradient>
+    <linearGradient id="pinkGlow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF6699"/>
+      <stop offset="50%" stop-color="#FF85AD"/>
+      <stop offset="100%" stop-color="#00AEEC"/>
+    </linearGradient>
+    <linearGradient id="waveFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF6699" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#FF6699" stop-opacity="0.02"/>
+    </linearGradient>
+    <radialGradient id="orbPink" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF6699" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF6699" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#00AEEC" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#00AEEC" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="stageClip">
+      <rect x="0" y="0" width="900" height="216" rx="16"/>
+    </clipPath>
+    <clipPath id="progClip">
+      <rect id="progMaskRect" x="32" y="130" width="540" height="72"/>
+    </clipPath>
+    <style>
+      .t { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; }
+      .sub { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 400; }
+      .dm { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; font-weight: 700; font-size: 16px; }
+      @keyframes scrollA { 0% { transform: translateX(940px); } 100% { transform: translateX(-340px); } }
+      @keyframes scrollB { 0% { transform: translateX(960px); } 100% { transform: translateX(-380px); } }
+      @keyframes scrollC { 0% { transform: translateX(980px); } 100% { transform: translateX(-300px); } }
+      @keyframes knobGlide {
+        0%, 100% { transform: translateX(0px); }
+        50% { transform: translateX(260px); }
+      }
+      @keyframes pulseDot {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+      }
+      .dm1 { animation: scrollA 9.5s linear infinite; }
+      .dm2 { animation: scrollB 11.2s linear -3.4s infinite; }
+      .dm3 { animation: scrollC 8.4s linear -5.8s infinite; }
+      .dm4 { animation: scrollA 10.6s linear -6.9s infinite; }
+      .dm5 { animation: scrollB 9.0s linear -1.6s infinite; }
+      .dm6 { animation: scrollC 12.0s linear -8.2s infinite; }
+      .dm7 { animation: scrollA 8.8s linear -4.3s infinite; }
+      .knob { animation: knobGlide 7.5s cubic-bezier(0.19, 1, 0.22, 1) infinite; }
+      .liveDot { animation: pulseDot 1.6s ease-in-out infinite; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#stageClip)">
+    <rect width="900" height="216" fill="url(#bg)"/>
+    <circle cx="150" cy="40" r="190" fill="url(#orbPink)"/>
+    <circle cx="760" cy="175" r="210" fill="url(#orbBlue)"/>
+
+    <!-- Subtle grid lines -->
+    <g stroke="#FFFFFF" stroke-opacity="0.03" stroke-width="1">
+      <line x1="0" y1="54" x2="900" y2="54"/>
+      <line x1="0" y1="108" x2="900" y2="108"/>
+      <line x1="0" y1="162" x2="900" y2="162"/>
+    </g>
+
+    <!-- Top status pills -->
+    <g transform="translate(28, 18)">
+      <rect width="84" height="24" rx="12" fill="#FF6699" fill-opacity="0.16" stroke="#FF6699" stroke-opacity="0.45"/>
+      <circle cx="15" cy="12" r="3.5" fill="#FF6699" class="liveDot"/>
+      <text x="26" y="16" fill="#FF92B7" font-size="11.5" class="t">60FPS 弹幕</text>
+    </g>
+    <g transform="translate(122, 18)">
+      <rect width="96" height="24" rx="12" fill="#00AEEC" fill-opacity="0.14" stroke="#00AEEC" stroke-opacity="0.42"/>
+      <text x="14" y="16" fill="#6BD8FF" font-size="11.5" class="t">4K · libmpv</text>
+    </g>
+    <g transform="translate(734, 18)">
+      <rect width="138" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <text x="14" y="16" fill="#C9D1D9" font-size="11" class="sub">Protobuf seg.so · WS</text>
+    </g>
+
+    <!-- Live animated Bilibili Danmaku Streams -->
+    <g opacity="0.95">
+      <text y="70" fill="#FFFFFF" class="dm dm1" style="text-shadow: 0 1px 3px rgba(0,0,0,0.8)">干杯 ( ゜- ゜)つロ ~ 丝滑得离谱！</text>
+      <text y="72" fill="#FF85AD" class="dm dm2">前方高能预警！！名场面来了！！</text>
+      <text y="100" fill="#6BD8FF" class="dm dm3">4K 60帧 硬件解码 + 原生 Flutter 真香</text>
+      <text y="102" fill="#FFD166" class="dm dm4">23333333 已长按 Q 一键三连！</text>
+      <text y="128" fill="#FFFFFF" class="dm dm5">下次一定（这次真一定）</text>
+      <text y="128" fill="#80ED99" class="dm dm6">这弹幕防碰撞和悬停冻结也太舒服了</text>
+      <text y="70" fill="#FFD166" class="dm dm7">高能进度条梦回 B 站本体</text>
+    </g>
+
+    <!-- High-Energy PBP Bezier Wave -->
+    <path d="M32 184 C78 184, 102 174, 134 166 C168 156, 192 174, 232 162 C276 148, 304 134, 344 138 C384 142, 408 168, 452 164 C496 160, 526 124, 566 128 C606 132, 634 164, 678 158 C724 152, 756 140, 792 150 C826 160, 846 178, 868 184 L868 184 L32 184 Z"
+          fill="url(#waveFill)"/>
+    <path d="M32 184 C78 184, 102 174, 134 166 C168 156, 192 174, 232 162 C276 148, 304 134, 344 138 C384 142, 408 168, 452 164 C496 160, 526 124, 566 128 C606 132, 634 164, 678 158 C724 152, 756 140, 792 150 C826 160, 846 178, 868 184"
+          fill="none" stroke="url(#pinkGlow)" stroke-width="2" stroke-opacity="0.88"/>
+
+    <!-- Progress track -->
+    <rect x="32" y="182" width="836" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.16"/>
+    <rect x="32" y="182" width="470" height="4" rx="2" fill="url(#pinkGlow)"/>
+
+    <!-- Gliding Small-TV Scrubber Knob -->
+    <g class="knob">
+      <g transform="translate(360, 184)">
+        <circle r="13" fill="#FF6699" fill-opacity="0.22"/>
+        <rect x="-10" y="-8" width="20" height="15" rx="4" fill="#FFFFFF" stroke="#FF6699" stroke-width="1.8"/>
+        <line x1="-4" y1="-8" x2="-7" y2="-12" stroke="#FF6699" stroke-width="1.7" stroke-linecap="round"/>
+        <line x1="4" y1="-8" x2="7" y2="-12" stroke="#FF6699" stroke-width="1.7" stroke-linecap="round"/>
+        <circle cx="-3.8" cy="-0.5" r="1.4" fill="#FF6699"/>
+        <circle cx="3.8" cy="-0.5" r="1.4" fill="#FF6699"/>
+      </g>
+    </g>
+
+    <!-- Bottom timecode & badge -->
+    <text x="32" y="204" fill="#9AA4B2" font-size="11" class="sub">03:18 / 08:42 · 高能片段</text>
+    <text x="868" y="204" text-anchor="end" fill="#9AA4B2" font-size="11" class="sub">双语字幕 · 杜比全景声 · 弹幕列表</text>
+    <rect x="0.5" y="0.5" width="899" height="215" rx="15.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.09"/>
+  </g>
+</svg>

@@ -12,9 +12,9 @@ import 'bili_badges.dart';
 import 'bili_icons.dart';
 
 /// Official Bilibili PC Desktop 16:9 borderless video card:
-/// - Crisp 6px cover radius, 1.04 hover zoom (200ms easeOut), delayed 550ms sprite-scrub preview.
+/// - Crisp 6px cover radius, 1.04 hover zoom (180ms easeOutExpo), 320ms sprite-scrub preview.
 /// - Authentic Bilibili vector play/danmaku/watch-later icons with popOut checkmark morph.
-/// - Crisp 14px/20px title (hover -> #00AEEC), 12px UP row (smooth 160ms hover -> #00AEEC).
+/// - Crisp 14px/20px title & 12px UP row with smooth desktop link hover & press compression.
 class VideoCard extends StatefulWidget {
   final VideoItem video;
   final VoidCallback onTap;
@@ -37,17 +37,21 @@ class VideoCard extends StatefulWidget {
 
 class _VideoCardState extends State<VideoCard> {
   static const int _maxShotCacheEntries = 12;
-  static final LinkedHashMap<String, VideoShotData?> _shotCache =
+  static final LinkedHashMap<String, VideoShotData> _shotCache =
       LinkedHashMap();
 
   bool _hovered = false;
   bool _coverHovered = false;
   bool _upHovered = false;
+  bool _watchLaterFocused = false;
   bool _addedWatchLater = false;
   bool _addingWatchLater = false;
 
+  final FocusNode _watchLaterFocus = FocusNode();
+
   // Delayed sprite-scrub preview state (zero full-widget setState during mouse scrubbing)
   Timer? _previewTimer;
+  Timer? _sheetCleanupTimer;
   int _previewSession = 0;
   bool _scrubActive = false;
   VideoShotData? _shotData;
@@ -61,6 +65,14 @@ class _VideoCardState extends State<VideoCard> {
   void initState() {
     super.initState();
     _previewListenable = Listenable.merge([_scrubFraction, _sheetVersion]);
+    _watchLaterFocus.addListener(_onWatchLaterFocusChanged);
+  }
+
+  void _onWatchLaterFocusChanged() {
+    final focused = _watchLaterFocus.hasFocus;
+    if (_watchLaterFocused != focused && mounted) {
+      setState(() => _watchLaterFocused = focused);
+    }
   }
 
   @override
@@ -68,7 +80,7 @@ class _VideoCardState extends State<VideoCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.video.bvid != widget.video.bvid ||
         oldWidget.video.cid != widget.video.cid) {
-      _stopSpritePreview(notify: true);
+      _stopSpritePreview(notify: false);
       _addedWatchLater = false;
       _addingWatchLater = false;
     }
@@ -76,10 +88,31 @@ class _VideoCardState extends State<VideoCard> {
 
   @override
   void dispose() {
+    _watchLaterFocus.removeListener(_onWatchLaterFocusChanged);
+    _watchLaterFocus.dispose();
     _stopSpritePreview(notify: false);
     _scrubFraction.dispose();
     _sheetVersion.dispose();
     super.dispose();
+  }
+
+  static void _deferDisposeImage(ui.Image img) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      img.dispose();
+    });
+  }
+
+  void _clearDecodedSheetsDeferred() {
+    if (_decodedSheets.isNotEmpty) {
+      final toDispose = _decodedSheets.values.toList(growable: false);
+      _decodedSheets.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final img in toDispose) {
+          img.dispose();
+        }
+      });
+    }
+    _shotData = null;
   }
 
   String get _shotCacheKey => '${widget.video.bvid}_${widget.video.cid}';
@@ -94,6 +127,8 @@ class _VideoCardState extends State<VideoCard> {
 
   void _onCoverEnter(bool reduceMotion, double localDx, double width) {
     _coverHovered = true;
+    _sheetCleanupTimer?.cancel();
+    _sheetCleanupTimer = null;
     if (width > 0) {
       _scrubFraction.value = (localDx / width).clamp(0.0, 1.0);
     }
@@ -102,7 +137,7 @@ class _VideoCardState extends State<VideoCard> {
 
     _previewTimer?.cancel();
     final session = ++_previewSession;
-    _previewTimer = Timer(const Duration(milliseconds: 550), () {
+    _previewTimer = Timer(const Duration(milliseconds: 320), () {
       _activateSpritePreview(session);
     });
   }
@@ -132,16 +167,20 @@ class _VideoCardState extends State<VideoCard> {
     VideoShotData? shot;
     if (_shotCache.containsKey(key)) {
       shot = _shotCache.remove(key);
-      _shotCache[key] = shot;
+      if (shot != null) {
+        _shotCache[key] = shot;
+      }
     } else {
       shot = await VideoApi.fetchVideoShot(
         bvid: widget.video.bvid,
         cid: widget.video.cid,
       );
-      _shotCache.remove(key);
-      _shotCache[key] = shot;
-      while (_shotCache.length > _maxShotCacheEntries) {
-        _shotCache.remove(_shotCache.keys.first);
+      if (shot != null && shot.isValid) {
+        _shotCache.remove(key);
+        _shotCache[key] = shot;
+        while (_shotCache.length > _maxShotCacheEntries) {
+          _shotCache.remove(_shotCache.keys.first);
+        }
       }
     }
 
@@ -195,11 +234,12 @@ class _VideoCardState extends State<VideoCard> {
       }
 
       final old = _decodedSheets.remove(url);
-      old?.dispose();
+      if (old != null) _deferDisposeImage(old);
       _decodedSheets[url] = image;
       while (_decodedSheets.length > 3) {
         final oldestUrl = _decodedSheets.keys.first;
-        _decodedSheets.remove(oldestUrl)?.dispose();
+        final evicted = _decodedSheets.remove(oldestUrl);
+        if (evicted != null) _deferDisposeImage(evicted);
       }
       _sheetVersion.value++;
       if (!_scrubActive && mounted) {
@@ -216,49 +256,53 @@ class _VideoCardState extends State<VideoCard> {
     _previewSession++;
     _coverHovered = false;
     _loadingSheetUrls.clear();
-    for (final img in _decodedSheets.values) {
-      img.dispose();
+    if (!notify) {
+      _sheetCleanupTimer?.cancel();
+      _sheetCleanupTimer = null;
+      _scrubActive = false;
+      _clearDecodedSheetsDeferred();
+      return;
     }
-    _decodedSheets.clear();
-    _shotData = null;
-    if (_scrubActive) {
-      if (notify && mounted) {
-        setState(() => _scrubActive = false);
-      } else {
-        _scrubActive = false;
-      }
+    if (_scrubActive && mounted) {
+      _sheetCleanupTimer?.cancel();
+      setState(() => _scrubActive = false);
+      // Keep decoded frames alive while the 140ms fade-out completes, then defer-dispose.
+      _sheetCleanupTimer = Timer(const Duration(milliseconds: 175), () {
+        _sheetCleanupTimer = null;
+        if (!_coverHovered && !_scrubActive) {
+          _clearDecodedSheetsDeferred();
+        }
+      });
+    } else if (_sheetCleanupTimer == null) {
+      _scrubActive = false;
+      _clearDecodedSheetsDeferred();
     }
   }
 
   Future<void> _addWatchLater() async {
     if (_addingWatchLater) return;
+    final targetBvid = widget.video.bvid;
     if (_addedWatchLater) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('已加入稍后再看'),
-          duration: Duration(seconds: 2),
-        ),
-      );
+      BiliToast.show(context, '已加入稍后再看');
       return;
     }
     _addingWatchLater = true;
     try {
-      await VideoApi.addWatchLater(bvid: widget.video.bvid);
-      if (!mounted) return;
+      await VideoApi.addWatchLater(bvid: targetBvid);
+      if (!mounted || widget.video.bvid != targetBvid) return;
       setState(() => _addedWatchLater = true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('已加入稍后再看'),
-          duration: Duration(seconds: 2),
-        ),
-      );
+      BiliToast.show(context, '已加入稍后再看');
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('添加失败：${FormatUtils.friendlyError(e)}')),
+      if (!mounted || widget.video.bvid != targetBvid) return;
+      BiliToast.show(
+        context,
+        '添加失败：${FormatUtils.friendlyError(e)}',
+        isError: true,
       );
     } finally {
-      _addingWatchLater = false;
+      if (widget.video.bvid == targetBvid) {
+        _addingWatchLater = false;
+      }
     }
   }
 
@@ -267,16 +311,22 @@ class _VideoCardState extends State<VideoCard> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final muted = isDark ? BiliTheme.darkTextMuted : BiliTheme.lightTextMuted;
+    final linkHoverColor = BiliTheme.linkColorFor(theme.brightness);
     final video = widget.video;
     final reduce = BiliMotion.reduceMotion(context);
     final hoverDuration = BiliMotion.resolveDuration(context, BiliMotion.hover);
     final coverZoomDuration = BiliMotion.resolveDuration(
       context,
-      const Duration(milliseconds: 200),
+      const Duration(milliseconds: 180),
+    );
+    final spriteFadeDuration = BiliMotion.resolveDuration(
+      context,
+      const Duration(milliseconds: 140),
     );
     final ownerName = FormatUtils.safeText(video.ownerName, '');
     final pubText =
         video.pubdate > 0 ? FormatUtils.formatTimestamp(video.pubdate) : '';
+    final showWatchLater = _hovered || _watchLaterFocused;
 
     return RepaintBoundary(
       child: MouseRegion(
@@ -286,14 +336,15 @@ class _VideoCardState extends State<VideoCard> {
           _stopSpritePreview(notify: true);
           if (_hovered) setState(() => _hovered = false);
         },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
+        child: BiliPressScale(
+          pressedScale: 0.985,
+          semanticLabel: FormatUtils.safeText(video.title, ''),
           onTap: widget.onTap,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(BiliTheme.rSm),
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
                   child: LayoutBuilder(
@@ -313,115 +364,138 @@ class _VideoCardState extends State<VideoCard> {
                           fit: StackFit.expand,
                           children: [
                             AnimatedScale(
-                              scale: (_hovered && !reduce && !_scrubActive)
-                                  ? 1.04
-                                  : 1.0,
+                              scale: (_hovered && !reduce) ? 1.04 : 1.0,
                               duration: coverZoomDuration,
-                              curve: BiliMotion.easeOut,
+                              curve: BiliMotion.easeOutExpo,
                               child: BiliImage(
                                 url: video.cover,
                                 fit: BoxFit.cover,
                                 thumbType: BiliThumbType.cover,
                               ),
                             ),
-                            // Delayed hover sprite-scrubbing layer (zero setState on mousemove)
-                            if (_scrubActive && _shotData != null)
-                              Positioned.fill(
-                                child: RepaintBoundary(
-                                  child: AnimatedBuilder(
-                                    animation: _previewListenable,
-                                    builder: (context, _) {
-                                      final shot = _shotData;
-                                      if (shot == null) {
-                                        return const SizedBox.shrink();
-                                      }
-                                      final frac = _scrubFraction.value;
-                                      final total =
-                                          _effectiveTotalSeconds(shot);
-                                      final currentSec = frac * total;
-                                      final frame =
-                                          shot.resolveFrame(currentSec, total);
-                                      final img = frame != null
-                                          ? (_decodedSheets[frame.imageUrl] ??
-                                              (_decodedSheets.isNotEmpty
-                                                  ? _decodedSheets.values.last
-                                                  : null))
-                                          : null;
+                            // Delayed hover sprite-scrubbing layer (smooth 140ms crossfade)
+                            Positioned.fill(
+                              child: AnimatedSwitcher(
+                                duration: spriteFadeDuration,
+                                switchInCurve: BiliMotion.easeOutExpo,
+                                switchOutCurve: BiliMotion.easeOutExit,
+                                child: (_scrubActive && _shotData != null)
+                                    ? RepaintBoundary(
+                                        key: ValueKey('sprite_${video.bvid}'),
+                                        child: AnimatedBuilder(
+                                          animation: _previewListenable,
+                                          builder: (context, _) {
+                                            final shot = _shotData;
+                                            if (shot == null) {
+                                              return const SizedBox.shrink();
+                                            }
+                                            final frac = _scrubFraction.value;
+                                            final total =
+                                                _effectiveTotalSeconds(shot);
+                                            final currentSec = frac * total;
+                                            final frame = shot.resolveFrame(
+                                              currentSec,
+                                              total,
+                                            );
+                                            final img = frame != null
+                                                ? (_decodedSheets[
+                                                        frame.imageUrl] ??
+                                                    (_decodedSheets.isNotEmpty
+                                                        ? _decodedSheets
+                                                            .values.last
+                                                        : null))
+                                                : null;
 
-                                      return Stack(
-                                        fit: StackFit.expand,
-                                        children: [
-                                          if (img != null && frame != null)
-                                            CustomPaint(
-                                              painter: _VideoSpriteTilePainter(
-                                                image: img,
-                                                shot: shot,
-                                                col: frame.col,
-                                                row: frame.row,
-                                              ),
-                                            ),
-                                          // Subtle top scrub bar (2.5px pink progress)
-                                          Positioned(
-                                            left: 0,
-                                            right: 0,
-                                            top: 0,
-                                            child: Container(
-                                              height: 2.5,
-                                              color: Colors.black.withValues(
-                                                alpha: 0.45,
-                                              ),
-                                              alignment: Alignment.centerLeft,
-                                              child: FractionallySizedBox(
-                                                widthFactor:
-                                                    frac.clamp(0.0, 1.0),
-                                                child: Container(
-                                                  color: BiliTheme.biliPink,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          // Hover timecode pill
-                                          Positioned(
-                                            right: 6,
-                                            bottom: 6,
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 2,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: Colors.black
-                                                    .withValues(alpha: 0.72),
-                                                borderRadius:
-                                                    BorderRadius.circular(4),
-                                              ),
-                                              child: Text(
-                                                video.duration > 0
-                                                    ? '${FormatUtils.formatDuration(currentSec.round())} / ${FormatUtils.formatDuration(video.duration)}'
-                                                    : FormatUtils
-                                                        .formatDuration(
-                                                        currentSec.round(),
+                                            return Stack(
+                                              fit: StackFit.expand,
+                                              children: [
+                                                if (img != null &&
+                                                    frame != null)
+                                                  CustomPaint(
+                                                    painter:
+                                                        _VideoSpriteTilePainter(
+                                                      image: img,
+                                                      shot: shot,
+                                                      col: frame.col,
+                                                      row: frame.row,
+                                                    ),
+                                                  ),
+                                                // Subtle top scrub bar (2.5px pink progress)
+                                                Positioned(
+                                                  left: 0,
+                                                  right: 0,
+                                                  top: 0,
+                                                  child: Container(
+                                                    height: 2.5,
+                                                    color: Colors.black
+                                                        .withValues(
+                                                      alpha: 0.45,
+                                                    ),
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    child:
+                                                        FractionallySizedBox(
+                                                      widthFactor:
+                                                          frac.clamp(0.0, 1.0),
+                                                      child: Container(
+                                                        color:
+                                                            BiliTheme.biliPink,
                                                       ),
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 11,
-                                                  height: 1.15,
-                                                  fontFeatures: [
-                                                    FontFeature
-                                                        .tabularFigures(),
-                                                  ],
+                                                    ),
+                                                  ),
                                                 ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      );
-                                    },
-                                  ),
-                                ),
+                                                // Hover timecode pill
+                                                Positioned(
+                                                  right: 6,
+                                                  bottom: 6,
+                                                  child: Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 5,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                        alpha: 0.72,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        BiliTheme.rXs,
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      video.duration > 0
+                                                          ? '${FormatUtils.formatDuration(currentSec.round())} / ${FormatUtils.formatDuration(video.duration)}'
+                                                          : FormatUtils
+                                                              .formatDuration(
+                                                              currentSec
+                                                                  .round(),
+                                                            ),
+                                                      style:
+                                                          BiliTheme.textStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 11,
+                                                        height: 1.15,
+                                                        fontFeatures: const [
+                                                          FontFeature
+                                                              .tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            );
+                                          },
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(
+                                        key: ValueKey('sprite_idle'),
+                                      ),
                               ),
-                            // Crisp, subtle 30px bottom scrim (fades out during sprite scrub)
+                            ),
+                            // Crisp padding-based bottom scrim (never clips at large fontScale)
                             Positioned(
                               left: 0,
                               right: 0,
@@ -429,103 +503,113 @@ class _VideoCardState extends State<VideoCard> {
                               child: IgnorePointer(
                                 child: AnimatedOpacity(
                                   opacity: _scrubActive ? 0.0 : 1.0,
-                                  duration: hoverDuration,
-                                  curve: BiliMotion.easeOut,
-                                  child: Container(
-                                    height: 30,
-                                    padding:
-                                        const EdgeInsets.fromLTRB(8, 8, 8, 5),
-                                    decoration: const BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          Colors.transparent,
-                                          Color(0x99000000),
+                                  duration: spriteFadeDuration,
+                                  curve: BiliMotion.easeOutExpo,
+                                  child: Align(
+                                    alignment: Alignment.bottomCenter,
+                                    child: Container(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        8,
+                                        14,
+                                        8,
+                                        6,
+                                      ),
+                                      decoration: const BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            Colors.transparent,
+                                            Color(0x99000000),
+                                          ],
+                                        ),
+                                      ),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
+                                        children: [
+                                          Expanded(
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.center,
+                                              children: [
+                                                if (video.viewCount > 0) ...[
+                                                  const BiliPlayCountIcon(
+                                                    color: Colors.white,
+                                                    size: 14,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Flexible(
+                                                    child: Text(
+                                                      FormatUtils.formatCount(
+                                                        video.viewCount,
+                                                      ),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style:
+                                                          BiliTheme.textStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 12,
+                                                        height: 1.15,
+                                                        fontFeatures: const [
+                                                          FontFeature
+                                                              .tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                ],
+                                                if (video.danmakuCount > 0) ...[
+                                                  const BiliDanmakuCountIcon(
+                                                    color: Colors.white,
+                                                    size: 14,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Flexible(
+                                                    child: Text(
+                                                      FormatUtils.formatCount(
+                                                        video.danmakuCount,
+                                                      ),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style:
+                                                          BiliTheme.textStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 12,
+                                                        height: 1.15,
+                                                        fontFeatures: const [
+                                                          FontFeature
+                                                              .tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          if (video.duration > 0) ...[
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              FormatUtils.formatDuration(
+                                                video.duration,
+                                              ),
+                                              style: BiliTheme.textStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                height: 1.15,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       ),
-                                    ),
-                                    child: Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: [
-                                        Expanded(
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (video.viewCount > 0) ...[
-                                                const BiliPlayCountIcon(
-                                                  color: Colors.white,
-                                                  size: 14,
-                                                ),
-                                                const SizedBox(width: 4),
-                                                Flexible(
-                                                  child: Text(
-                                                    FormatUtils.formatCount(
-                                                      video.viewCount,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 12,
-                                                      height: 1.15,
-                                                      fontFeatures: [
-                                                        FontFeature
-                                                            .tabularFigures(),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                              ],
-                                              if (video.danmakuCount > 0) ...[
-                                                const BiliDanmakuCountIcon(
-                                                  color: Colors.white,
-                                                  size: 14,
-                                                ),
-                                                const SizedBox(width: 4),
-                                                Flexible(
-                                                  child: Text(
-                                                    FormatUtils.formatCount(
-                                                      video.danmakuCount,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 12,
-                                                      height: 1.15,
-                                                      fontFeatures: [
-                                                        FontFeature
-                                                            .tabularFigures(),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                        if (video.duration > 0) ...[
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            FormatUtils.formatDuration(
-                                              video.duration,
-                                            ),
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 12,
-                                              height: 1.15,
-                                              fontFeatures: [
-                                                FontFeature.tabularFigures(),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ],
                                     ),
                                   ),
                                 ),
@@ -541,84 +625,74 @@ class _VideoCardState extends State<VideoCard> {
                               Positioned(
                                 top: 6,
                                 right: 6,
-                                child: ExcludeFocus(
-                                  excluding: !_hovered,
-                                  child: ExcludeSemantics(
-                                    excluding: !_hovered,
-                                    child: IgnorePointer(
-                                      ignoring: !_hovered,
-                                      child: AnimatedOpacity(
-                                        opacity: _hovered ? 1.0 : 0.0,
-                                        duration: hoverDuration,
-                                        curve: BiliMotion.easeOut,
-                                        child: AnimatedScale(
-                                          alignment: Alignment.topRight,
-                                          scale: (_hovered || reduce)
-                                              ? 1.0
-                                              : 0.92,
-                                          duration: hoverDuration,
-                                          curve: BiliMotion.easeOut,
-                                          child: Tooltip(
-                                            message: _addedWatchLater
-                                                ? '已加入稍后再看'
-                                                : '稍后再看',
-                                            excludeFromSemantics: true,
-                                            child: BiliPressScale(
-                                              semanticLabel: _addedWatchLater
-                                                  ? '已加入稍后再看'
-                                                  : '稍后再看',
-                                              onTap: _addWatchLater,
-                                              child: AnimatedContainer(
-                                                duration: hoverDuration,
-                                                curve: BiliMotion.easeOut,
-                                                padding:
-                                                    const EdgeInsets.all(6),
-                                                decoration: BoxDecoration(
-                                                  color: _addedWatchLater
-                                                      ? BiliTheme.biliPink
-                                                          .withValues(
-                                                          alpha: 0.92,
-                                                        )
-                                                      : Colors.black.withValues(
-                                                          alpha: 0.72,
-                                                        ),
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                ),
-                                                child: AnimatedSwitcher(
-                                                  duration: hoverDuration,
-                                                  switchInCurve:
-                                                      BiliMotion.popOut,
-                                                  switchOutCurve:
-                                                      BiliMotion.easeOut,
-                                                  transitionBuilder:
-                                                      (child, anim) {
-                                                    if (reduce) {
-                                                      return FadeTransition(
-                                                        opacity: anim,
-                                                        child: child,
-                                                      );
-                                                    }
-                                                    return FadeTransition(
-                                                      opacity: anim,
-                                                      child: ScaleTransition(
-                                                        scale: Tween<double>(
-                                                          begin: 0.84,
-                                                          end: 1.0,
-                                                        ).animate(anim),
-                                                        child: child,
-                                                      ),
-                                                    );
-                                                  },
-                                                  child: BiliWatchLaterIcon(
-                                                    key: ValueKey(
-                                                      _addedWatchLater,
-                                                    ),
-                                                    color: Colors.white,
-                                                    size: 16,
-                                                    added: _addedWatchLater,
+                                child: IgnorePointer(
+                                  ignoring: !showWatchLater,
+                                  child: AnimatedOpacity(
+                                    opacity: showWatchLater ? 1.0 : 0.0,
+                                    duration: hoverDuration,
+                                    curve: BiliMotion.easeOutExpo,
+                                    child: AnimatedScale(
+                                      alignment: Alignment.topRight,
+                                      scale: (showWatchLater || reduce)
+                                          ? 1.0
+                                          : 0.92,
+                                      duration: hoverDuration,
+                                      curve: BiliMotion.easeOutExpo,
+                                      child: BiliTooltip(
+                                        message: _addedWatchLater
+                                            ? '已加入稍后再看'
+                                            : '稍后再看',
+                                        child: BiliPressScale(
+                                          focusNode: _watchLaterFocus,
+                                          semanticLabel: _addedWatchLater
+                                              ? '已加入稍后再看'
+                                              : '稍后再看',
+                                          onTap: _addWatchLater,
+                                          child: AnimatedContainer(
+                                            duration: hoverDuration,
+                                            curve: BiliMotion.easeOutExpo,
+                                            padding: const EdgeInsets.all(6),
+                                            decoration: BoxDecoration(
+                                              color: _addedWatchLater
+                                                  ? BiliTheme.biliPink
+                                                      .withValues(alpha: 0.92)
+                                                  : Colors.black
+                                                      .withValues(alpha: 0.72),
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                BiliTheme.rSm,
+                                              ),
+                                            ),
+                                            child: AnimatedSwitcher(
+                                              duration: hoverDuration,
+                                              switchInCurve: BiliMotion.popOut,
+                                              switchOutCurve:
+                                                  BiliMotion.easeOutExit,
+                                              transitionBuilder: (child, anim) {
+                                                if (reduce) {
+                                                  return FadeTransition(
+                                                    opacity: anim,
+                                                    child: child,
+                                                  );
+                                                }
+                                                return FadeTransition(
+                                                  opacity: anim,
+                                                  child: ScaleTransition(
+                                                    scale: Tween<double>(
+                                                      begin: 0.84,
+                                                      end: 1.0,
+                                                    ).animate(anim),
+                                                    child: child,
                                                   ),
+                                                );
+                                              },
+                                              child: BiliWatchLaterIcon(
+                                                key: ValueKey(
+                                                  _addedWatchLater,
                                                 ),
+                                                color: Colors.white,
+                                                size: 16,
+                                                added: _addedWatchLater,
                                               ),
                                             ),
                                           ),
@@ -656,13 +730,15 @@ class _VideoCardState extends State<VideoCard> {
               // Crisp 14px/20px title, max 2 lines (never leaves awkward wide gap)
               AnimatedDefaultTextStyle(
                 duration: hoverDuration,
-                curve: BiliMotion.easeOut,
-                style:
-                    (theme.textTheme.titleSmall ?? const TextStyle(fontSize: 14))
-                        .copyWith(
-                  color: _hovered
-                      ? BiliTheme.biliBlue
-                      : theme.colorScheme.onSurface,
+                curve: BiliMotion.easeOutExpo,
+                style: (theme.textTheme.titleSmall ??
+                        BiliTheme.textStyle(fontSize: 14, height: 20 / 14))
+                    .copyWith(
+                  fontFamily: BiliTheme.fontFamily,
+                  fontFamilyFallback: BiliTheme.fontFallback,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  color:
+                      _hovered ? linkHoverColor : theme.colorScheme.onSurface,
                 ),
                 child: Text(
                   FormatUtils.safeText(video.title, ''),
@@ -686,13 +762,13 @@ class _VideoCardState extends State<VideoCard> {
                             color: isDark
                                 ? const Color(0xFF3A2418)
                                 : BiliTheme.rcmdOrangeBg,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: BorderRadius.circular(BiliTheme.rXs),
                           ),
                           child: Text(
                             video.rcmdReason.trim(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: BiliTheme.textStyle(
                               color: BiliTheme.rcmdOrange,
                               fontSize: 11,
                               height: 1.25,
@@ -724,10 +800,10 @@ class _VideoCardState extends State<VideoCard> {
                           padding: const EdgeInsets.symmetric(vertical: 1),
                           child: TweenAnimationBuilder<Color?>(
                             tween: ColorTween(
-                              end: _upHovered ? BiliTheme.biliBlue : muted,
+                              end: _upHovered ? linkHoverColor : muted,
                             ),
                             duration: hoverDuration,
-                            curve: BiliMotion.easeOut,
+                            curve: BiliMotion.easeOutExpo,
                             builder: (context, animatedUpColor, _) {
                               final upColor = animatedUpColor ?? muted;
                               return Row(
@@ -744,7 +820,7 @@ class _VideoCardState extends State<VideoCard> {
                                           children: [
                                             TextSpan(
                                               text: ownerName,
-                                              style: TextStyle(
+                                              style: BiliTheme.textStyle(
                                                 fontSize: 12,
                                                 height: 16 / 12,
                                                 color: upColor,
@@ -753,7 +829,7 @@ class _VideoCardState extends State<VideoCard> {
                                             if (pubText.isNotEmpty)
                                               TextSpan(
                                                 text: ' · $pubText',
-                                                style: TextStyle(
+                                                style: BiliTheme.textStyle(
                                                   fontSize: 12,
                                                   height: 16 / 12,
                                                   fontFeatures: const [
@@ -775,7 +851,7 @@ class _VideoCardState extends State<VideoCard> {
                                         pubText,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        style: BiliTheme.textStyle(
                                           fontSize: 12,
                                           height: 16 / 12,
                                           fontFeatures: const [
@@ -884,10 +960,11 @@ class _RankBadge extends StatelessWidget {
       ),
       child: Text(
         '$rank',
-        style: TextStyle(
+        style: BiliTheme.textStyle(
           color: isTop3 ? const Color(0xFF18191C) : Colors.white,
           fontSize: 11,
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.w700,
+          height: 1.15,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
@@ -914,6 +991,7 @@ double calcVideoCardAspectRatio(
   final cardW = ((width - horizontalPadding - spacing * (cols - 1)) / cols)
       .clamp(120.0, 640.0);
   final coverH = cardW * 9 / 16;
-  final infoH = (86.0 + extraInfoHeight) * textScale.clamp(1.0, 2.0);
-  return (cardW / (coverH + infoH)).clamp(0.66, 1.30);
+  // 8px cover->title gap + 5px title->UP gap (fixed 13px) + 61px scaled text rows = 74px at 1.0x
+  final infoH = 13.0 + (61.0 + extraInfoHeight) * textScale.clamp(0.9, 2.0);
+  return (cardW / (coverH + infoH)).clamp(0.66, 1.32);
 }

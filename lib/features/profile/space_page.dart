@@ -32,10 +32,13 @@ class _SpacePageState extends State<SpacePage> {
   final List<VideoItem> _videos = [];
   int _total = 0;
   int _page = 1;
+  int _videosSeq = 0;
   String _order = 'pubdate';
   bool _loading = true;
   bool _loadingMore = false;
+  bool _hasMore = true;
   bool _following = false;
+  bool _followBusy = false;
   int _followerDelta = 0;
   String? _error;
 
@@ -52,20 +55,24 @@ class _SpacePageState extends State<SpacePage> {
   }
 
   Future<void> _loadAll() async {
+    final seq = ++_videosSeq;
     setState(() {
       _loading = true;
+      _loadingMore = false;
+      _hasMore = true;
       _error = null;
       _page = 1;
     });
     try {
       final info = await UserApi.fetchUpSpaceInfo(widget.mid);
+      if (!mounted || seq != _videosSeq) return;
       final arc = await UserApi.fetchUpVideos(
         mid: widget.mid,
         page: 1,
         order: _order,
         ownerName: info.name,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _videosSeq) return;
       setState(() {
         _info = info;
         _following = info.isFollowed;
@@ -74,10 +81,12 @@ class _SpacePageState extends State<SpacePage> {
           ..clear()
           ..addAll(arc.items);
         _total = arc.total;
+        _page = 1;
+        _hasMore = arc.items.isNotEmpty && _videos.length < arc.total;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _videosSeq) return;
       setState(() {
         _loading = false;
         _error = FormatUtils.friendlyError(e);
@@ -86,55 +95,84 @@ class _SpacePageState extends State<SpacePage> {
   }
 
   Future<void> _loadVideos({bool append = false}) async {
-    if (_loadingMore) return;
-    setState(() => _loadingMore = true);
+    if (append && (_loadingMore || !_hasMore)) return;
+    final seq = ++_videosSeq;
+    final targetPage = append ? _page + 1 : 1;
+    setState(() {
+      _loadingMore = true;
+      if (!append) _hasMore = true;
+    });
     try {
       final arc = await UserApi.fetchUpVideos(
         mid: widget.mid,
-        page: _page,
+        page: targetPage,
         order: _order,
         ownerName: _info?.name ?? widget.initialName ?? '',
       );
-      if (!mounted) return;
+      if (!mounted || seq != _videosSeq) return;
       setState(() {
+        _page = targetPage;
         if (!append) {
           _videos
             ..clear()
             ..addAll(arc.items);
+          _hasMore = arc.items.isNotEmpty && _videos.length < arc.total;
         } else {
           final existing = _videos.map((v) => v.bvid).toSet();
-          _videos.addAll(arc.items.where((v) => existing.add(v.bvid)));
+          final added = arc.items
+              .where((v) => existing.add(v.bvid))
+              .toList(growable: false);
+          _videos.addAll(added);
+          _hasMore = added.isNotEmpty && _videos.length < arc.total;
         }
         _total = arc.total;
         _loadingMore = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loadingMore = false);
+    } catch (e) {
+      if (!mounted || seq != _videosSeq) return;
+      setState(() => _loadingMore = false);
+      BiliToast.show(
+        context,
+        '视频列表加载失败：${FormatUtils.friendlyError(e)}',
+        isError: true,
+      );
     }
   }
 
   Future<void> _toggleFollow() async {
-    if (!AppState.instance.isLoggedIn) {
-      final ok = await QrLoginDialog.show(context);
-      if (ok != true) return;
-      // If user just signed into their own space account, don't self-follow
-      if (widget.mid == AppState.instance.currentUser?.mid) return;
-    }
-    final next = !_following;
+    if (_followBusy) return;
+    _followBusy = true;
     try {
-      await VideoApi.modifyFollow(fid: widget.mid, follow: next);
-      if (mounted) {
-        setState(() {
-          _following = next;
-          _followerDelta += next ? 1 : -1;
-        });
+      if (!AppState.instance.isLoggedIn) {
+        final ok = await QrLoginDialog.show(context);
+        if (!mounted || ok != true) return;
+        await _loadAll();
+        if (!mounted) return;
+        // If user just signed into their own space account, don't self-follow
+        if (widget.mid == AppState.instance.currentUser?.mid) return;
+        if (_following) {
+          BiliToast.show(context, '已关注该 UP 主');
+          return;
+        }
       }
+      final next = !_following;
+      await VideoApi.modifyFollow(fid: widget.mid, follow: next);
+      if (!mounted) return;
+      setState(() {
+        _following = next;
+        _followerDelta += next ? 1 : -1;
+      });
+      BiliToast.show(context, next ? '关注成功' : '已取消关注');
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('操作失败：${FormatUtils.friendlyError(e)}')),
+        BiliToast.show(
+          context,
+          '操作失败：${FormatUtils.friendlyError(e)}',
+          isError: true,
         );
       }
+    } finally {
+      _followBusy = false;
     }
   }
 
@@ -392,7 +430,6 @@ class _SpacePageState extends State<SpacePage> {
                                                   if (_order != 'pubdate') {
                                                     setState(() {
                                                       _order = 'pubdate';
-                                                      _page = 1;
                                                     });
                                                     _loadVideos();
                                                   }
@@ -406,7 +443,6 @@ class _SpacePageState extends State<SpacePage> {
                                                   if (_order != 'click') {
                                                     setState(() {
                                                       _order = 'click';
-                                                      _page = 1;
                                                     });
                                                     _loadVideos();
                                                   }
@@ -465,7 +501,7 @@ class _SpacePageState extends State<SpacePage> {
                                         ),
                                       ),
                                     ),
-                                  if (_videos.length < _total)
+                                  if (_hasMore && _videos.length < _total)
                                     SliverToBoxAdapter(
                                       child: Padding(
                                         padding:
@@ -476,10 +512,9 @@ class _SpacePageState extends State<SpacePage> {
                                                   size: 26,
                                                 )
                                               : TextButton.icon(
-                                                  onPressed: () {
-                                                    _page++;
-                                                    _loadVideos(append: true);
-                                                  },
+                                                  onPressed: () => _loadVideos(
+                                                    append: true,
+                                                  ),
                                                   icon: const Icon(
                                                     Icons.expand_more,
                                                   ),
@@ -542,21 +577,21 @@ class _SpaceFollowButtonState extends State<_SpaceFollowButton> {
           onTap: widget.onToggleFollow,
           child: AnimatedContainer(
             duration: animDuration,
-            curve: BiliMotion.easeOut,
+            curve: BiliMotion.easeOutExpo,
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             decoration: BoxDecoration(
               color: _hovered ? BiliTheme.biliBlueHover : BiliTheme.biliBlue,
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: BorderRadius.circular(BiliTheme.rSm),
             ),
             alignment: Alignment.center,
             child: Text(
               '+ 关注 ${FormatUtils.formatCount(widget.followerCount)}',
-              style: const TextStyle(
+              style: BiliTheme.textStyle(
                 color: Colors.white,
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
-                fontFeatures: [FontFeature.tabularFigures()],
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
@@ -568,57 +603,57 @@ class _SpaceFollowButtonState extends State<_SpaceFollowButton> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: PopupMenuButton<String>(
+      child: BiliOriginMenuButton<String>(
         tooltip: '关注选项',
-        offset: const Offset(0, 40),
+        minWidth: 132,
+        items: const [
+          BiliOriginMenuItem<String>(
+            value: 'unfollow',
+            label: '取消关注',
+            icon: Icons.person_remove_outlined,
+            destructive: true,
+          ),
+        ],
         onSelected: (value) {
           if (value == 'unfollow') {
             widget.onToggleFollow();
           }
         },
-        itemBuilder: (_) => const [
-          PopupMenuItem<String>(
-            value: 'unfollow',
-            child: Text('取消关注'),
+        child: AnimatedContainer(
+          duration: animDuration,
+          curve: BiliMotion.easeOutExpo,
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? theme.colorScheme.surfaceContainerHighest
+                    .withValues(alpha: 0.85)
+                : theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(BiliTheme.rSm),
+            border: Border.all(color: theme.dividerColor),
           ),
-        ],
-        child: BiliPressScale(
-          child: AnimatedContainer(
-            duration: animDuration,
-            curve: BiliMotion.easeOut,
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? theme.colorScheme.surfaceContainerHighest
-                      .withValues(alpha: 0.85)
-                  : theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: theme.dividerColor),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '已关注',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: _hovered
-                        ? theme.colorScheme.onSurface
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 16,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '已关注',
+                style: BiliTheme.textStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w400,
                   color: _hovered
                       ? theme.colorScheme.onSurface
                       : theme.colorScheme.onSurfaceVariant,
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: _hovered
+                    ? theme.colorScheme.onSurface
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
           ),
         ),
       ),

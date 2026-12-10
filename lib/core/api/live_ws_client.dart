@@ -34,6 +34,8 @@ class LiveWsClient {
   int _reconnectAttempt = 0;
   int _hostIndex = 0;
   int _seq = 1;
+  int _connectSeq = 0;
+  DateTime _lastServerActivity = DateTime.now();
 
   LiveWsClient({
     required this.roomId,
@@ -48,6 +50,7 @@ class LiveWsClient {
 
   Future<void> connect() async {
     if (_disposed || roomId <= 0) return;
+    final seq = ++_connectSeq;
     _cleanupSocket();
     final urls = wsUrls.isNotEmpty
         ? wsUrls
@@ -63,19 +66,26 @@ class LiveWsClient {
         },
       ).timeout(const Duration(seconds: 10));
 
-      if (_disposed) {
-        await ws.close();
+      if (_disposed || seq != _connectSeq) {
+        unawaited(ws.close().catchError((_) {}));
         return;
       }
 
       _socket = ws;
       _reconnectAttempt = 0;
-      _connectedCtrl.add(true);
+      _lastServerActivity = DateTime.now();
+      if (!_connectedCtrl.isClosed) {
+        _connectedCtrl.add(true);
+      }
 
       _socketSub = ws.listen(
         _onData,
-        onError: (_) => _scheduleReconnect(),
-        onDone: _scheduleReconnect,
+        onError: (_) {
+          if (!_disposed && seq == _connectSeq) _scheduleReconnect();
+        },
+        onDone: () {
+          if (!_disposed && seq == _connectSeq) _scheduleReconnect();
+        },
         cancelOnError: true,
       );
 
@@ -91,15 +101,25 @@ class LiveWsClient {
       };
       _sendPacket(op: 7, body: utf8.encode(jsonEncode(authPayload)));
 
-      // 30-second keepalive heartbeat (op = 2)
+      // 30-second keepalive heartbeat (op = 2) with 70s liveness watchdog
       _heartbeatTimer?.cancel();
       _heartbeatTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-        if (!_disposed && _socket?.readyState == WebSocket.open) {
+        if (_disposed || seq != _connectSeq) return;
+        if (DateTime.now().difference(_lastServerActivity) >
+            const Duration(seconds: 70)) {
+          _scheduleReconnect();
+          return;
+        }
+        if (_socket?.readyState == WebSocket.open) {
           _sendPacket(op: 2, body: utf8.encode('[object Object]'));
+        } else {
+          _scheduleReconnect();
         }
       });
     } catch (_) {
-      _scheduleReconnect();
+      if (!_disposed && seq == _connectSeq) {
+        _scheduleReconnect();
+      }
     }
   }
 
@@ -117,7 +137,9 @@ class LiveWsClient {
     buf.setRange(16, totalLen, body);
     try {
       ws.add(buf);
-    } catch (_) {}
+    } catch (_) {
+      _scheduleReconnect();
+    }
   }
 
   void _onData(dynamic raw) {
@@ -129,7 +151,8 @@ class LiveWsClient {
     }
   }
 
-  void _parsePacketBuffer(Uint8List bytes) {
+  void _parsePacketBuffer(Uint8List bytes, {int depth = 0}) {
+    if (depth > 4) return;
     int offset = 0;
     while (offset + 16 <= bytes.length) {
       final bd = ByteData.view(
@@ -142,7 +165,9 @@ class LiveWsClient {
       final protoVer = bd.getUint16(6, Endian.big);
       final op = bd.getUint32(8, Endian.big);
 
-      if (packetLen < headerLen || headerLen < 16 || offset + packetLen > bytes.length) {
+      if (packetLen < headerLen ||
+          headerLen < 16 ||
+          offset + packetLen > bytes.length) {
         break;
       }
 
@@ -153,17 +178,26 @@ class LiveWsClient {
       );
       offset += packetLen;
 
-      if (op == 3 && body.length >= 4) {
-        // Popularity heartbeat reply (fallback metric only if > 1)
+      if (op == 8) {
+        // Auth handshake ACK
+        _lastServerActivity = DateTime.now();
+        continue;
+      }
+
+      if (op == 3) {
+        // Popularity heartbeat reply ACK
+        _lastServerActivity = DateTime.now();
         continue;
       }
 
       if (op == 5) {
+        _lastServerActivity = DateTime.now();
         if (protoVer == 2) {
           try {
             final inflated = zlib.decode(body);
             _parsePacketBuffer(
               inflated is Uint8List ? inflated : Uint8List.fromList(inflated),
+              depth: depth + 1,
             );
           } catch (_) {}
         } else if (protoVer == 0 || protoVer == 1) {
@@ -318,17 +352,24 @@ class LiveWsClient {
   void _cleanupSocket() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
-    _socketSub?.cancel();
+    final sub = _socketSub;
     _socketSub = null;
-    try {
-      _socket?.close();
-    } catch (_) {}
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    final ws = _socket;
     _socket = null;
+    if (ws != null) {
+      try {
+        unawaited(ws.close().catchError((_) {}));
+      } catch (_) {}
+    }
   }
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _connectSeq++;
     _reconnectTimer?.cancel();
     _cleanupSocket();
     _eventsCtrl.close();

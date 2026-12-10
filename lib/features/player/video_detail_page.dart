@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
+import '../../app.dart';
 import '../../core/api/video_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
@@ -40,7 +43,7 @@ class VideoDetailPage extends StatefulWidget {
 }
 
 class _VideoDetailPageState extends State<VideoDetailPage>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, RouteAware {
   static const List<int> _biliDmColors = [
     0xFFFFFF,
     0xFE0302,
@@ -70,9 +73,24 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   final ValueNotifier<double> _tripleHoldProgressNotifier = ValueNotifier(0.0);
   final LayerLink _dmStyleLayerLink = LayerLink();
   OverlayEntry? _dmStyleOverlayEntry;
+  final GlobalKey<_DmStylePopoverOverlayState> _dmStyleOverlayKey = GlobalKey();
+  PageRoute<dynamic>? _subscribedRoute;
+  bool _disposed = false;
 
   late final TabController _sideTabController;
   late final BiliTripleActionController _tripleCtrl;
+
+  // Apple WWDC 2D Fluid PiP Spring Physics + Reveal Animation
+  late final AnimationController _miniSpringX;
+  late final AnimationController _miniSpringY;
+  late final Listenable _miniSpringListenable;
+  late final AnimationController _miniRevealCtrl;
+  late final CurvedAnimation _miniRevealCurved;
+  bool _miniSpringInitialized = false;
+  bool _miniDragging = false;
+  Offset _miniRawDragPos = Offset.zero;
+  bool _wasFloatingMini = false;
+  double _stageHeight = 460.0;
 
   late String _bvid;
   int? _fallbackAid;
@@ -104,9 +122,13 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   PlayerV2Info _playerV2 = const PlayerV2Info();
   String _onlineTotal = '';
 
-  // Monotonic async race-condition guards
+  // Monotonic async race-condition guards:
+  // - _detailSeq guards video detail & relation fetches
+  // - _mediaSeq increments ONLY on bvid/cid/part change (guards danmaku, shot, playerV2, curve, online)
+  // - _streamSeq increments on stream/quality/retry fetches so quality swaps never drop danmaku/subtitles
   int _detailSeq = 0;
-  int _playSeq = 0;
+  int _mediaSeq = 0;
+  int _streamSeq = 0;
 
   // Danmaku send style (bidirectionally synced with BiliVideoPlayer)
   int _dmSendMode = 1; // 1=scroll, 5=top, 4=bottom
@@ -135,7 +157,6 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   bool _isPipMode = false;
   bool _scrolledPastPlayer = false;
   bool _miniPlayerDismissed = false;
-  Offset? _miniPlayerOffset;
 
   int _lastHeartbeatSec = 0;
 
@@ -153,13 +174,30 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     _activeCid = widget.initialCid ?? 0;
     _currentQn = AppState.instance.defaultQuality;
     _selectedCodec = AppState.instance.preferredCodec;
-    _sideTabController = TabController(length: 3, vsync: this);
+    _sideTabController = TabController(
+      length: 3,
+      vsync: this,
+      animationDuration: const Duration(milliseconds: 200),
+    );
     _tripleCtrl = BiliTripleActionController(
       vsync: this,
       onShortTapLike: _onToggleLike,
       onTripleTriggered: _executeTripleLike,
       isAlreadyTripled: () => _liked && _coins > 0 && _favored,
     )..addListener(_onTripleCtrlChanged);
+
+    _miniSpringX = AnimationController.unbounded(vsync: this);
+    _miniSpringY = AnimationController.unbounded(vsync: this);
+    _miniSpringListenable = Listenable.merge([_miniSpringX, _miniSpringY]);
+    _miniRevealCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+    );
+    _miniRevealCurved = CurvedAnimation(
+      parent: _miniRevealCtrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
 
     _mainScrollCtrl.addListener(_onMainScroll);
     _dmSearchCtrl.addListener(_onDmSearchChanged);
@@ -168,11 +206,41 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic> && route != _subscribedRoute) {
+      if (_subscribedRoute != null) {
+        appRouteObserver.unsubscribe(this);
+      }
+      _subscribedRoute = route;
+      appRouteObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPushNext() {
+    _removeDmStyleOverlay();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
+    _detailSeq++;
+    _mediaSeq++;
+    _streamSeq++;
+    if (_subscribedRoute != null) {
+      appRouteObserver.unsubscribe(this);
+      _subscribedRoute = null;
+    }
     _removeDmStyleOverlay();
     _tripleCtrl.removeListener(_onTripleCtrlChanged);
     _mainScrollCtrl.removeListener(_onMainScroll);
     _dmSearchCtrl.removeListener(_onDmSearchChanged);
+    _miniSpringX.dispose();
+    _miniSpringY.dispose();
+    _miniRevealCurved.dispose();
+    _miniRevealCtrl.dispose();
     _tripleHoldProgressNotifier.dispose();
     _tripleCtrl.dispose();
     _sideTabController.dispose();
@@ -187,6 +255,26 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     _seasonScrollCtrl.dispose();
     _danmakuListScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _exitCinemaModes() {
+    _removeDmStyleOverlay();
+    if (_isFullscreen) {
+      try {
+        final win = WindowManager.instance.getCurrent();
+        if (win != null && win.isFullScreen) {
+          win.isFullScreen = false;
+        }
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _isFullscreen = false;
+        _isWebFullscreen = false;
+        _lightsOff = false;
+        _scrolledPastPlayer = false;
+      });
+    }
   }
 
   void _onTripleCtrlChanged() {
@@ -204,9 +292,12 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       return;
     }
     final offset = _mainScrollCtrl.offset;
-    if (!_scrolledPastPlayer && offset > 460) {
+    final enterThreshold = (_stageHeight * 0.88).clamp(240.0, 620.0);
+    final exitThreshold =
+        (enterThreshold - 72.0).clamp(160.0, enterThreshold - 24.0);
+    if (!_scrolledPastPlayer && offset > enterThreshold) {
       setState(() => _scrolledPastPlayer = true);
-    } else if (_scrolledPastPlayer && offset < 380) {
+    } else if (_scrolledPastPlayer && offset < exitThreshold) {
       setState(() {
         _scrolledPastPlayer = false;
         _miniPlayerDismissed = false;
@@ -256,13 +347,14 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   void _switchVideo(String bvid, {int? aid, int? cid}) {
     _loadVideo(bvid, preferredCid: cid, fallbackAid: aid);
     if (_mainScrollCtrl.hasClients && _mainScrollCtrl.offset > 0) {
-      _mainScrollCtrl.animateTo(
-        0,
-        duration: BiliMotion.resolveDuration(
+      unawaited(
+        BiliSafeScroll.animateTo(
           context,
-          const Duration(milliseconds: 220),
+          _mainScrollCtrl,
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: BiliMotion.easeOutExpo,
         ),
-        curve: BiliMotion.easeOut,
       );
     }
   }
@@ -273,7 +365,8 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     int? fallbackAid,
   }) async {
     final dSeq = ++_detailSeq;
-    final pSeq = ++_playSeq;
+    final mSeq = ++_mediaSeq;
+    final sSeq = ++_streamSeq;
     _removeDmStyleOverlay();
 
     // Immediately clear stream URLs & PBP curve so BiliVideoPlayer never treats
@@ -330,14 +423,14 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       });
 
       await Future.wait([
-        _loadStream(detail.bvid, cid, _currentQn, seq: pSeq),
+        _loadStream(detail.bvid, cid, _currentQn, streamSeq: sSeq),
         _loadDanmaku(
           aid: detail.aid,
           cid: cid,
           durationSec: detail.duration,
-          seq: pSeq,
+          mediaSeq: mSeq,
         ),
-        _loadPlayerExtras(detail.bvid, cid, seq: pSeq),
+        _loadPlayerExtras(detail.bvid, cid, mediaSeq: mSeq),
         _loadRelationStatus(detail, seq: dSeq),
       ]);
     } catch (e) {
@@ -354,19 +447,23 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     String bvid,
     int cid,
     int qn, {
-    int? seq,
+    int? streamSeq,
   }) async {
-    final pSeq = seq ?? ++_playSeq;
+    final sSeq = streamSeq ?? ++_streamSeq;
     setState(() {
       _loadingStream = true;
       _streamError = null;
     });
     try {
       final info = await VideoApi.fetchPlayUrl(bvid: bvid, cid: cid, qn: qn);
-      if (!mounted || pSeq != _playSeq) return;
+      if (!mounted || sSeq != _streamSeq || bvid != _bvid || cid != _activeCid) {
+        return;
+      }
       _applySelectedStreams(info, qn);
     } catch (e) {
-      if (!mounted || pSeq != _playSeq) return;
+      if (!mounted || sSeq != _streamSeq || bvid != _bvid || cid != _activeCid) {
+        return;
+      }
       setState(() {
         _loadingStream = false;
         _streamError = FormatUtils.friendlyError(e, '获取视频流失败，请稍后重试');
@@ -381,17 +478,17 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _applySelectedStreams(info, qn);
       return;
     }
-    setState(() => _currentQn = qn);
     _loadStream(_bvid, _activeCid, qn);
   }
 
   Future<void> _onQualityBlocked(VideoQualityOption opt) async {
     if (opt.needLogin && !AppState.instance.isLoggedIn) {
+      final targetBvid = _bvid;
+      final targetCid = _activeCid;
       final ok = await _ensureLogin();
-      if (ok && mounted) {
+      if (ok && mounted && _bvid == targetBvid && _activeCid == targetCid) {
         AppState.instance.setDefaultQuality(opt.qn);
-        setState(() => _currentQn = opt.qn);
-        _loadStream(_bvid, _activeCid, opt.qn);
+        _loadStream(targetBvid, targetCid, opt.qn);
       }
       return;
     }
@@ -435,26 +532,26 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   Future<void> _loadPlayerExtras(
     String bvid,
     int cid, {
-    required int seq,
+    required int mediaSeq,
   }) async {
     await Future.wait([
       VideoApi.fetchVideoShot(bvid: bvid, cid: cid).then((shot) {
-        if (mounted && seq == _playSeq) {
+        if (mounted && mediaSeq == _mediaSeq) {
           setState(() => _videoShot = shot);
         }
       }),
       VideoApi.fetchPlayerV2(bvid: bvid, cid: cid).then((v2) {
-        if (mounted && seq == _playSeq) {
+        if (mounted && mediaSeq == _mediaSeq) {
           setState(() => _playerV2 = v2);
         }
       }),
       VideoApi.fetchOnlineTotal(bvid: bvid, cid: cid).then((online) {
-        if (mounted && seq == _playSeq) {
+        if (mounted && mediaSeq == _mediaSeq) {
           setState(() => _onlineTotal = online);
         }
       }),
       VideoApi.fetchHighEnergyCurve(bvid: bvid, cid: cid).then((curve) {
-        if (mounted && seq == _playSeq) {
+        if (mounted && mediaSeq == _mediaSeq) {
           setState(() => _highEnergyCurve = curve);
         }
       }),
@@ -465,14 +562,14 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     required int aid,
     required int cid,
     required int durationSec,
-    required int seq,
+    required int mediaSeq,
   }) async {
     final list = await VideoApi.fetchDanmakuSegments(
       aid: aid,
       cid: cid,
       durationSec: durationSec,
     );
-    if (mounted && seq == _playSeq) {
+    if (mounted && mediaSeq == _mediaSeq) {
       setState(() {
         _danmakus = list;
         _rebuildFilteredDanmakus();
@@ -506,7 +603,11 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   }
 
   Future<void> _onToggleLike() async {
-    if (!await _ensureLogin() || _detail == null) return;
+    final detail = _detail;
+    if (detail == null) return;
+    final targetBvid = detail.bvid;
+    if (!await _ensureLogin()) return;
+    if (!mounted || _bvid != targetBvid) return;
     final next = !_liked;
     final prevLiked = _liked;
     final prevDelta = _likeDelta;
@@ -515,23 +616,27 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _likeDelta += next ? 1 : -1;
     });
     try {
-      await VideoApi.toggleLike(bvid: _detail!.bvid, like: next);
+      await VideoApi.toggleLike(bvid: targetBvid, like: next);
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _liked = prevLiked;
-        _likeDelta = prevDelta;
-      });
-      _toast(FormatUtils.friendlyError(e, '点赞操作失败，请稍后重试'));
+      if (_bvid == targetBvid) {
+        setState(() {
+          _liked = prevLiked;
+          _likeDelta = prevDelta;
+        });
+      }
+      _toast(FormatUtils.friendlyError(e, '点赞操作失败，请稍后重试'), isError: true);
     }
   }
 
   /// Authentic Bilibili 1:1 One-Click Triple (`一键三连`) via official atomic API.
   Future<void> _executeTripleLike() async {
-    if (_tripleCtrl.busy) return;
-    if (!await _ensureLogin() || _detail == null) return;
+    final detail = _detail;
+    if (_tripleCtrl.busy || detail == null) return;
+    final targetBvid = detail.bvid;
+    if (!await _ensureLogin()) return;
+    if (!mounted || _bvid != targetBvid) return;
 
-    final detail = _detail!;
     _tripleCtrl.busy = true;
 
     final prevLiked = _liked;
@@ -558,8 +663,8 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     });
 
     try {
-      final res = await VideoApi.tripleLike(bvid: detail.bvid);
-      if (!mounted) return;
+      final res = await VideoApi.tripleLike(bvid: targetBvid);
+      if (!mounted || _bvid != targetBvid) return;
       final finalLiked = prevLiked || res.like;
       final finalCoins = math.max(
         prevCoins,
@@ -577,22 +682,33 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _toast('一键三连成功！感谢支持 UP 主');
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _liked = prevLiked;
-        _coins = prevCoins;
-        _favored = prevFavored;
-        _likeDelta = prevLikeDelta;
-        _coinDelta = prevCoinDelta;
-        _favDelta = prevFavDelta;
-      });
-      _toast(FormatUtils.friendlyError(e, '一键三连失败，请稍后重试'));
+      if (_bvid == targetBvid) {
+        setState(() {
+          _liked = prevLiked;
+          _coins = prevCoins;
+          _favored = prevFavored;
+          _likeDelta = prevLikeDelta;
+          _coinDelta = prevCoinDelta;
+          _favDelta = prevFavDelta;
+        });
+      }
+      _toast(
+        FormatUtils.friendlyError(e, '一键三连失败，请稍后重试'),
+        isError: true,
+      );
     } finally {
-      _tripleCtrl.busy = false;
+      if (!_disposed) {
+        _tripleCtrl.busy = false;
+      }
     }
   }
 
   Future<void> _onCoinDialog() async {
-    if (!await _ensureLogin() || _detail == null || !mounted) return;
+    final detail = _detail;
+    if (detail == null) return;
+    final targetBvid = detail.bvid;
+    if (!await _ensureLogin()) return;
+    if (!mounted || _bvid != targetBvid) return;
     if (_coins >= 2) {
       _toast('该视频已投满 2 枚硬币');
       return;
@@ -648,14 +764,14 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       ),
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || _bvid != targetBvid) return;
     try {
       await VideoApi.addCoin(
-        bvid: _detail!.bvid,
+        bvid: targetBvid,
         multiply: count,
         alsoLike: alsoLike,
       );
-      if (!mounted) return;
+      if (!mounted || _bvid != targetBvid) return;
       setState(() {
         _coins += count;
         _coinDelta += count;
@@ -666,21 +782,29 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       });
       _toast('投币成功！');
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '投币失败，请稍后重试'));
+      if (mounted) {
+        _toast(FormatUtils.friendlyError(e, '投币失败，请稍后重试'), isError: true);
+      }
     }
   }
 
   Future<void> _onFavoriteDialog() async {
-    if (!await _ensureLogin() || _detail == null) return;
+    final detail = _detail;
+    if (detail == null) return;
+    final targetBvid = detail.bvid;
+    final targetAid = detail.aid;
+    if (!await _ensureLogin()) return;
+    if (!mounted || _bvid != targetBvid) return;
     final user = AppState.instance.currentUser;
     if (user == null) return;
 
+    final favScrollCtrl = ScrollController();
     try {
       final folders = await VideoApi.fetchFavFoldersForVideo(
         mid: user.mid,
-        aid: _detail!.aid,
+        aid: targetAid,
       );
-      if (!mounted) return;
+      if (!mounted || _bvid != targetBvid) return;
       final selected =
           folders.where((f) => f.favState).map((f) => f.id).toSet();
       final initial = Set<int>.from(selected);
@@ -694,26 +818,34 @@ class _VideoDetailPageState extends State<VideoDetailPage>
               width: 340,
               child: folders.isEmpty
                   ? const Text('暂无可用收藏夹')
-                  : ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: folders.length,
-                      itemBuilder: (context, index) {
-                        final FavFolder f = folders[index];
-                        return CheckboxListTile(
-                          value: selected.contains(f.id),
-                          title: Text(f.title),
-                          subtitle: Text('${f.mediaCount} 个内容'),
-                          onChanged: (v) {
-                            setLocal(() {
-                              if (v == true) {
-                                selected.add(f.id);
-                              } else {
-                                selected.remove(f.id);
-                              }
-                            });
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 340),
+                      child: Scrollbar(
+                        controller: favScrollCtrl,
+                        thumbVisibility: folders.length > 5,
+                        child: ListView.builder(
+                          controller: favScrollCtrl,
+                          shrinkWrap: true,
+                          itemCount: folders.length,
+                          itemBuilder: (context, index) {
+                            final FavFolder f = folders[index];
+                            return CheckboxListTile(
+                              value: selected.contains(f.id),
+                              title: Text(f.title),
+                              subtitle: Text('${f.mediaCount} 个内容'),
+                              onChanged: (v) {
+                                setLocal(() {
+                                  if (v == true) {
+                                    selected.add(f.id);
+                                  } else {
+                                    selected.remove(f.id);
+                                  }
+                                });
+                              },
+                            );
                           },
-                        );
-                      },
+                        ),
+                      ),
                     ),
             ),
             actions: [
@@ -730,28 +862,34 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         ),
       );
 
-      if (saved != true) return;
+      if (saved != true || !mounted || _bvid != targetBvid) return;
       final addIds = selected.difference(initial).toList();
       final delIds = initial.difference(selected).toList();
       if (addIds.isNotEmpty || delIds.isNotEmpty) {
         await VideoApi.dealFavorite(
-          aid: _detail!.aid,
+          aid: targetAid,
           addFolderIds: addIds,
           delFolderIds: delIds,
         );
-        if (mounted) {
-          final nextFav = selected.isNotEmpty;
-          setState(() {
-            if (nextFav != _favored) {
-              _favDelta += nextFav ? 1 : -1;
-            }
-            _favored = nextFav;
-          });
-          _toast('收藏夹已更新');
-        }
+        if (!mounted || _bvid != targetBvid) return;
+        final nextFav = selected.isNotEmpty;
+        setState(() {
+          if (nextFav != _favored) {
+            _favDelta += nextFav ? 1 : -1;
+          }
+          _favored = nextFav;
+        });
+        _toast('收藏夹已更新');
       }
     } catch (e) {
-      _toast(FormatUtils.friendlyError(e, '获取收藏夹失败，请稍后重试'));
+      if (mounted) {
+        _toast(
+          FormatUtils.friendlyError(e, '获取收藏夹失败，请稍后重试'),
+          isError: true,
+        );
+      }
+    } finally {
+      favScrollCtrl.dispose();
     }
   }
 
@@ -858,7 +996,13 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   }
 
   Future<void> _onSetFollow(bool next) async {
-    if (!await _ensureLogin() || _detail == null) return;
+    final detail = _detail;
+    if (detail == null) return;
+    final targetBvid = detail.bvid;
+    final targetMid = detail.ownerMid;
+    final ownerName = detail.ownerName;
+    if (!await _ensureLogin()) return;
+    if (!mounted || _bvid != targetBvid) return;
     final prev = _following;
     if (prev == next) return;
     setState(() {
@@ -866,18 +1010,20 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _followDelta += next ? 1 : -1;
     });
     try {
-      await VideoApi.modifyFollow(fid: _detail!.ownerMid, follow: next);
-      if (mounted) {
-        _toast(next ? '已关注 ${_detail!.ownerName}' : '已取消关注');
+      await VideoApi.modifyFollow(fid: targetMid, follow: next);
+      if (!mounted) return;
+      if (_bvid == targetBvid) {
+        _toast(next ? '已关注 $ownerName' : '已取消关注');
       }
     } catch (e) {
-      if (mounted) {
+      if (!mounted) return;
+      if (_bvid == targetBvid) {
         setState(() {
           _following = prev;
           _followDelta += next ? -1 : 1;
         });
-        _toast(FormatUtils.friendlyError(e, '关注操作失败，请稍后重试'));
       }
+      _toast(FormatUtils.friendlyError(e, '关注操作失败，请稍后重试'), isError: true);
     }
   }
 
@@ -886,7 +1032,10 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _toast('该弹幕暂不支持点赞');
       return;
     }
+    final targetBvid = _bvid;
+    final targetCid = _activeCid;
     if (!await _ensureLogin()) return;
+    if (!mounted || _bvid != targetBvid || _activeCid != targetCid) return;
     final nextLiked = !_likedDmIds.contains(item.dmid);
     setState(() {
       if (nextLiked) {
@@ -908,34 +1057,37 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     });
     try {
       await VideoApi.likeDanmaku(
-        cid: _activeCid,
+        cid: targetCid,
         dmid: item.dmid,
         like: nextLiked,
       );
-      if (mounted) {
+      if (!mounted) return;
+      if (_bvid == targetBvid && _activeCid == targetCid) {
         _toast(nextLiked ? '已点赞弹幕' : '已取消弹幕点赞');
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        if (nextLiked) {
-          _likedDmIds.remove(item.dmid);
-        } else {
-          _likedDmIds.add(item.dmid);
-        }
-        _danmakus = _danmakus
-            .map(
-              (d) => d.dmid == item.dmid
-                  ? d.copyWith(
-                      likeCount: (d.likeCount + (nextLiked ? -1 : 1))
-                          .clamp(0, 999999999),
-                    )
-                  : d,
-            )
-            .toList();
-        _rebuildFilteredDanmakus();
-      });
-      _toast(FormatUtils.friendlyError(e, '弹幕点赞失败'));
+      if (_bvid == targetBvid && _activeCid == targetCid) {
+        setState(() {
+          if (nextLiked) {
+            _likedDmIds.remove(item.dmid);
+          } else {
+            _likedDmIds.add(item.dmid);
+          }
+          _danmakus = _danmakus
+              .map(
+                (d) => d.dmid == item.dmid
+                    ? d.copyWith(
+                        likeCount: (d.likeCount + (nextLiked ? -1 : 1))
+                            .clamp(0, 999999999),
+                      )
+                    : d,
+              )
+              .toList();
+          _rebuildFilteredDanmakus();
+        });
+      }
+      _toast(FormatUtils.friendlyError(e, '弹幕点赞失败'), isError: true);
     }
   }
 
@@ -962,14 +1114,20 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     if (trimmed.isEmpty) {
       throw Exception('请输入弹幕内容');
     }
-    if (_detail == null || _activeCid <= 0) {
+    final detail = _detail;
+    final targetCid = _activeCid;
+    if (detail == null || targetCid <= 0) {
       throw Exception('当前视频暂不支持发送弹幕');
     }
+    final targetBvid = detail.bvid;
     if (!await _ensureLogin()) {
       throw Exception('请先登录哔哩哔哩账号后再发送弹幕');
     }
     if (!mounted) {
       throw Exception('页面已关闭');
+    }
+    if (_bvid != targetBvid || _activeCid != targetCid) {
+      throw Exception('视频已切换，请重新发送');
     }
 
     final pos = _playerKey.currentState?.currentPosition ?? Duration.zero;
@@ -977,15 +1135,15 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     final rgb = color & 0xFFFFFF;
     try {
       await VideoApi.sendDanmaku(
-        oid: _activeCid,
-        bvid: _detail!.bvid,
+        oid: targetCid,
+        bvid: targetBvid,
         msg: trimmed,
         progressMs: pos.inMilliseconds,
         mode: mode,
         color: rgb,
         fontsize: resolvedSize,
       );
-      if (!mounted) return;
+      if (!mounted || _bvid != targetBvid || _activeCid != targetCid) return;
       final newItem = DanmakuItem(
         timeSec: pos.inMilliseconds / 1000.0,
         mode: mode,
@@ -1008,7 +1166,10 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       }
     } catch (e) {
       if (showToastOnResult && mounted) {
-        _toast(FormatUtils.friendlyError(e, '发送弹幕失败，请稍后重试'));
+        _toast(
+          FormatUtils.friendlyError(e, '发送弹幕失败，请稍后重试'),
+          isError: true,
+        );
       }
       rethrow;
     }
@@ -1221,7 +1382,9 @@ class _VideoDetailPageState extends State<VideoDetailPage>
 
   void _switchPart(VideoPage page) {
     if (page.cid == _activeCid) return;
-    final pSeq = ++_playSeq;
+    final mSeq = ++_mediaSeq;
+    final sSeq = ++_streamSeq;
+    _removeDmStyleOverlay();
 
     // Clear URLs & PBP immediately so BiliVideoPlayer never reuses old stream timestamp
     setState(() {
@@ -1239,17 +1402,18 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _likedDmIds.clear();
       _lastHeartbeatSec = 0;
     });
-    _loadStream(_bvid, page.cid, _currentQn, seq: pSeq);
+    _loadStream(_bvid, page.cid, _currentQn, streamSeq: sSeq);
     _loadDanmaku(
       aid: _detail?.aid ?? 0,
       cid: page.cid,
       durationSec: page.duration,
-      seq: pSeq,
+      mediaSeq: mSeq,
     );
-    _loadPlayerExtras(_bvid, page.cid, seq: pSeq);
+    _loadPlayerExtras(_bvid, page.cid, mediaSeq: mSeq);
   }
 
   void _togglePipMode() {
+    _removeDmStyleOverlay();
     if (_isFloatingMini) {
       _restoreFromMiniPlayer();
     } else {
@@ -1264,39 +1428,49 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   void _restoreFromMiniPlayer() {
     setState(() {
       _isPipMode = false;
-      _miniPlayerDismissed = true;
+      if (_scrolledPastPlayer) {
+        _miniPlayerDismissed = true;
+      }
     });
     if (_mainScrollCtrl.hasClients && _mainScrollCtrl.offset > 0) {
-      if (BiliMotion.reduceMotion(context)) {
-        _mainScrollCtrl.jumpTo(0);
-      } else {
-        _mainScrollCtrl.animateTo(
+      unawaited(
+        BiliSafeScroll.animateTo(
+          context,
+          _mainScrollCtrl,
           0,
           duration: const Duration(milliseconds: 240),
-          curve: BiliMotion.easeOut,
-        );
-      }
+          curve: BiliMotion.easeOutExpo,
+        ),
+      );
     }
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
+    BiliToast.show(context, msg, isError: isError);
   }
 
   // ---------------------------------------------------------------------------
-  // Inline Anchored Danmaku Style Popover (A)
+  // Inline Anchored Danmaku Style Popover (A) — 165ms easeOutExpo + Esc dismiss
   // ---------------------------------------------------------------------------
   void _removeDmStyleOverlay() {
-    _dmStyleOverlayEntry?.remove();
+    final e = _dmStyleOverlayEntry;
     _dmStyleOverlayEntry = null;
+    e?.remove();
+  }
+
+  void _dismissDmStyleOverlayAnimated() {
+    final state = _dmStyleOverlayKey.currentState;
+    if (state != null) {
+      state.dismissAnimated(_removeDmStyleOverlay);
+    } else {
+      _removeDmStyleOverlay();
+    }
   }
 
   void _toggleDmStylePopover() {
     if (_dmStyleOverlayEntry != null) {
-      _removeDmStyleOverlay();
+      _dismissDmStyleOverlayAnimated();
       return;
     }
     final overlay = Overlay.of(context);
@@ -1304,159 +1478,143 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       builder: (ctx) {
         final theme = Theme.of(ctx);
         final isDark = theme.brightness == Brightness.dark;
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: _removeDmStyleOverlay,
+        return _DmStylePopoverOverlay(
+          key: _dmStyleOverlayKey,
+          link: _dmStyleLayerLink,
+          onDismiss: _dismissDmStyleOverlayAnimated,
+          child: Container(
+            width: 288,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xF5212328) : Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isDark
+                    ? BiliTheme.darkDivider
+                    : BiliTheme.lightDivider,
               ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.14),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
             ),
-            CompositedTransformFollower(
-              link: _dmStyleLayerLink,
-              showWhenUnlinked: false,
-              targetAnchor: Alignment.topLeft,
-              followerAnchor: Alignment.bottomLeft,
-              offset: const Offset(0, -8),
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: 288,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xF5212328) : Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: isDark
-                          ? BiliTheme.darkDivider
-                          : BiliTheme.lightDivider,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: isDark ? 0.45 : 0.14),
-                        blurRadius: 18,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '字号',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          _styleOptionChip(
-                            label: '小',
-                            selected: _dmSendFontSize == 18,
-                            onTap: () {
-                              setState(() => _dmSendFontSize = 18);
-                              _dmStyleOverlayEntry?.markNeedsBuild();
-                            },
-                          ),
-                          const SizedBox(width: 8),
-                          _styleOptionChip(
-                            label: '标准',
-                            selected: _dmSendFontSize == 25,
-                            onTap: () {
-                              setState(() => _dmSendFontSize = 25);
-                              _dmStyleOverlayEntry?.markNeedsBuild();
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        '模式',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          _styleOptionChip(
-                            label: '滚动',
-                            selected: _dmSendMode == 1,
-                            onTap: () {
-                              setState(() => _dmSendMode = 1);
-                              _dmStyleOverlayEntry?.markNeedsBuild();
-                            },
-                          ),
-                          _styleOptionChip(
-                            label: '顶部',
-                            selected: _dmSendMode == 5,
-                            onTap: () {
-                              setState(() => _dmSendMode = 5);
-                              _dmStyleOverlayEntry?.markNeedsBuild();
-                            },
-                          ),
-                          _styleOptionChip(
-                            label: '底部',
-                            selected: _dmSendMode == 4,
-                            onTap: () {
-                              setState(() => _dmSendMode = 4);
-                              _dmStyleOverlayEntry?.markNeedsBuild();
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        '颜色',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 9,
-                        runSpacing: 9,
-                        children: _biliDmColors.map((hex) {
-                          final selected = _dmSendColor == hex;
-                          return MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () {
-                                setState(() => _dmSendColor = hex);
-                                _dmStyleOverlayEntry?.markNeedsBuild();
-                              },
-                              child: Container(
-                                width: 22,
-                                height: 22,
-                                decoration: BoxDecoration(
-                                  color: Color(0xFF000000 | hex),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: selected
-                                        ? BiliTheme.biliBlue
-                                        : Colors.grey.withValues(alpha: 0.45),
-                                    width: selected ? 2.4 : 1,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '字号',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    _styleOptionChip(
+                      label: '小',
+                      selected: _dmSendFontSize == 18,
+                      onTap: () {
+                        setState(() => _dmSendFontSize = 18);
+                        _dmStyleOverlayEntry?.markNeedsBuild();
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _styleOptionChip(
+                      label: '标准',
+                      selected: _dmSendFontSize == 25,
+                      onTap: () {
+                        setState(() => _dmSendFontSize = 25);
+                        _dmStyleOverlayEntry?.markNeedsBuild();
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  '模式',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    _styleOptionChip(
+                      label: '滚动',
+                      selected: _dmSendMode == 1,
+                      onTap: () {
+                        setState(() => _dmSendMode = 1);
+                        _dmStyleOverlayEntry?.markNeedsBuild();
+                      },
+                    ),
+                    _styleOptionChip(
+                      label: '顶部',
+                      selected: _dmSendMode == 5,
+                      onTap: () {
+                        setState(() => _dmSendMode = 5);
+                        _dmStyleOverlayEntry?.markNeedsBuild();
+                      },
+                    ),
+                    _styleOptionChip(
+                      label: '底部',
+                      selected: _dmSendMode == 4,
+                      onTap: () {
+                        setState(() => _dmSendMode = 4);
+                        _dmStyleOverlayEntry?.markNeedsBuild();
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  '颜色',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 9,
+                  runSpacing: 9,
+                  children: _biliDmColors.map((hex) {
+                    final selected = _dmSendColor == hex;
+                    return MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          setState(() => _dmSendColor = hex);
+                          _dmStyleOverlayEntry?.markNeedsBuild();
+                        },
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: Color(0xFF000000 | hex),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: selected
+                                  ? BiliTheme.biliBlue
+                                  : Colors.grey.withValues(alpha: 0.45),
+                              width: selected ? 2.4 : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
             ),
-          ],
+          ),
         );
       },
     );
@@ -1518,47 +1676,52 @@ class _VideoDetailPageState extends State<VideoDetailPage>
             child: AnimatedOpacity(
               opacity: _lightsOff ? 1.0 : 0.0,
               duration: dur,
-              curve: BiliMotion.easeOut,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _lightsOff = false),
-                child: Container(
-                  color: const Color(0xD808090B),
-                  alignment: showLightsOnPill ? Alignment.topRight : null,
-                  padding: showLightsOnPill ? const EdgeInsets.all(16) : null,
-                  child: showLightsOnPill
-                      ? Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.18),
+              curve: BiliMotion.easeOutExpo,
+              child: MouseRegion(
+                cursor: _lightsOff
+                    ? SystemMouseCursors.click
+                    : MouseCursor.defer,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _lightsOff = false),
+                  child: Container(
+                    color: const Color(0xD808090B),
+                    alignment: showLightsOnPill ? Alignment.topRight : null,
+                    padding: showLightsOnPill ? const EdgeInsets.all(16) : null,
+                    child: showLightsOnPill
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
                             ),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.wb_sunny_outlined,
-                                size: 14,
-                                color: Colors.white,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.18),
                               ),
-                              SizedBox(width: 6),
-                              Text(
-                                '点击任意暗处开灯',
-                                style: TextStyle(
-                                  fontSize: 12,
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.wb_sunny_outlined,
+                                  size: 14,
                                   color: Colors.white,
                                 ),
-                              ),
-                            ],
-                          ),
-                        )
-                      : null,
+                                SizedBox(width: 6),
+                                Text(
+                                  '点击任意暗处开灯',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : null,
+                  ),
                 ),
               ),
             ),
@@ -1607,30 +1770,107 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     );
   }
 
+  void _snapMiniPlayerToCorner(
+    Velocity velocity, {
+    required double minX,
+    required double maxX,
+    required double minY,
+    required double maxY,
+  }) {
+    final vel = velocity.pixelsPerSecond;
+    final curX = _miniSpringX.value;
+    final curY = _miniSpringY.value;
+    final projected = Offset(
+      curX + BiliMotion.projectMomentum(vel.dx),
+      curY + BiliMotion.projectMomentum(vel.dy),
+    );
+    final corners = [
+      Offset(minX, minY),
+      Offset(maxX, minY),
+      Offset(minX, maxY),
+      Offset(maxX, maxY),
+    ];
+    Offset target = corners.last;
+    double bestDistSq = double.infinity;
+    for (final c in corners) {
+      final d = (c - projected).distanceSquared;
+      if (d < bestDistSq) {
+        bestDistSq = d;
+        target = c;
+      }
+    }
+
+    if (BiliMotion.reduceMotion(context)) {
+      _miniSpringX.value = target.dx;
+      _miniSpringY.value = target.dy;
+      return;
+    }
+
+    _miniSpringX.animateWith(
+      SpringSimulation(
+        BiliMotion.springFluid,
+        curX,
+        target.dx,
+        vel.dx.clamp(-3200.0, 3200.0),
+      ),
+    );
+    _miniSpringY.animateWith(
+      SpringSimulation(
+        BiliMotion.springFluid,
+        curY,
+        target.dy,
+        vel.dy.clamp(-3200.0, 3200.0),
+      ),
+    );
+  }
+
   Widget _buildFloatingMiniWindow(BoxConstraints viewport) {
     const double winW = 356;
     const double headerH = 28;
     const double videoH = 200;
     const double winH = headerH + videoH;
-    final maxX = math.max(12.0, viewport.maxWidth - winW - 12);
-    final maxY = math.max(12.0, viewport.maxHeight - winH - 12);
-    final defaultPos = Offset(
-      (viewport.maxWidth - winW - 20).clamp(12.0, maxX),
-      (viewport.maxHeight - winH - 20).clamp(12.0, maxY),
-    );
-    final pos = _miniPlayerOffset == null
-        ? defaultPos
-        : Offset(
-            _miniPlayerOffset!.dx.clamp(12.0, maxX),
-            _miniPlayerOffset!.dy.clamp(12.0, maxY),
-          );
+    const double margin = 16.0;
+    final minX = margin;
+    final minY = margin;
+    final maxX = math.max(margin, viewport.maxWidth - winW - margin);
+    final maxY = math.max(margin, viewport.maxHeight - winH - margin);
 
-    return Positioned(
-      left: pos.dx,
-      top: pos.dy,
-      width: winW,
-      height: winH,
-      child: RepaintBoundary(
+    if (!_miniSpringInitialized) {
+      _miniSpringX.value = maxX;
+      _miniSpringY.value = maxY;
+      _miniSpringInitialized = true;
+    } else if (!_miniDragging &&
+        !_miniSpringX.isAnimating &&
+        !_miniSpringY.isAnimating) {
+      final clampedX = _miniSpringX.value.clamp(minX, maxX);
+      final clampedY = _miniSpringY.value.clamp(minY, maxY);
+      if (_miniSpringX.value != clampedX) _miniSpringX.value = clampedX;
+      if (_miniSpringY.value != clampedY) _miniSpringY.value = clampedY;
+    }
+
+    final reduce = BiliMotion.reduceMotion(context);
+    double applyBounds(double raw, double lo, double hi, double dim) {
+      if (raw < lo) return lo + BiliMotion.rubberband(raw - lo, dim);
+      if (raw > hi) return hi + BiliMotion.rubberband(raw - hi, dim);
+      return raw;
+    }
+
+    final miniCard = RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _miniRevealCurved,
+        builder: (context, child) {
+          final t = _miniRevealCurved.value.clamp(0.0, 1.0);
+          return Opacity(
+            opacity: t,
+            child: reduce
+                ? child
+                : Transform.scale(
+                    scale: 0.93 + 0.07 * t,
+                    alignment: Alignment.bottomRight,
+                    child: child,
+                  ),
+          );
+        },
         child: Material(
           color: Colors.transparent,
           elevation: 14,
@@ -1650,17 +1890,54 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 children: [
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
+                    onPanStart: (_) {
+                      _miniSpringX.stop();
+                      _miniSpringY.stop();
+                      _miniRawDragPos = Offset(
+                        _miniSpringX.value,
+                        _miniSpringY.value,
+                      );
+                      setState(() => _miniDragging = true);
+                    },
                     onPanUpdate: (details) {
-                      final cur = _miniPlayerOffset ?? defaultPos;
-                      setState(() {
-                        _miniPlayerOffset = Offset(
-                          (cur.dx + details.delta.dx).clamp(12.0, maxX),
-                          (cur.dy + details.delta.dy).clamp(12.0, maxY),
-                        );
-                      });
+                      _miniRawDragPos += details.delta;
+                      _miniSpringX.value = applyBounds(
+                        _miniRawDragPos.dx,
+                        minX,
+                        maxX,
+                        winW,
+                      );
+                      _miniSpringY.value = applyBounds(
+                        _miniRawDragPos.dy,
+                        minY,
+                        maxY,
+                        winH,
+                      );
+                    },
+                    onPanEnd: (details) {
+                      setState(() => _miniDragging = false);
+                      _snapMiniPlayerToCorner(
+                        details.velocity,
+                        minX: minX,
+                        maxX: maxX,
+                        minY: minY,
+                        maxY: maxY,
+                      );
+                    },
+                    onPanCancel: () {
+                      setState(() => _miniDragging = false);
+                      _snapMiniPlayerToCorner(
+                        Velocity.zero,
+                        minX: minX,
+                        maxX: maxX,
+                        minY: minY,
+                        maxY: maxY,
+                      );
                     },
                     child: MouseRegion(
-                      cursor: SystemMouseCursors.grab,
+                      cursor: _miniDragging
+                          ? SystemMouseCursors.grabbing
+                          : SystemMouseCursors.grab,
                       child: Container(
                         height: headerH,
                         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1708,7 +1985,9 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                               child: InkWell(
                                 onTap: () => setState(() {
                                   _isPipMode = false;
-                                  _miniPlayerDismissed = true;
+                                  if (_scrolledPastPlayer) {
+                                    _miniPlayerDismissed = true;
+                                  }
                                 }),
                                 child: const Padding(
                                   padding: EdgeInsets.all(4),
@@ -1736,6 +2015,20 @@ class _VideoDetailPageState extends State<VideoDetailPage>
           ),
         ),
       ),
+    );
+
+    return AnimatedBuilder(
+      animation: _miniSpringListenable,
+      builder: (context, child) {
+        return Positioned(
+          left: _miniSpringX.value,
+          top: _miniSpringY.value,
+          width: winW,
+          height: winH,
+          child: child!,
+        );
+      },
+      child: miniCard,
     );
   }
 
@@ -1770,11 +2063,32 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final detail = _detail;
+    final floatingNow = _isFloatingMini;
+    if (floatingNow != _wasFloatingMini) {
+      _wasFloatingMini = floatingNow;
+      if (floatingNow) {
+        if (BiliMotion.reduceMotion(context)) {
+          _miniRevealCtrl.value = 1.0;
+        } else {
+          _miniRevealCtrl.forward(from: 0.0);
+        }
+      } else {
+        _miniRevealCtrl.value = 0.0;
+      }
+    }
 
+    final inCinemaMode = _isFullscreen || _isWebFullscreen || _lightsOff;
     if (_isFullscreen || _isWebFullscreen) {
-      return Scaffold(
-        backgroundColor: Colors.black,
-        body: _buildPlayer(),
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _exitCinemaModes();
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: _buildPlayer(),
+        ),
       );
     }
 
@@ -1783,73 +2097,104 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       const Duration(milliseconds: 200),
     );
 
-    return Scaffold(
-      backgroundColor: _lightsOff
-          ? const Color(0xFF0A0B0E)
-          : theme.scaffoldBackgroundColor,
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(kToolbarHeight),
-        child: Stack(
-          children: [
-            AppBar(
-              titleSpacing: 0,
-              title: Text(
-                FormatUtils.safeText(
-                  detail?.title ?? widget.initialTitle ?? _bvid,
-                  _bvid,
+    return PopScope(
+      canPop: !inCinemaMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _exitCinemaModes();
+      },
+      child: Scaffold(
+        backgroundColor: _lightsOff
+            ? const Color(0xFF0A0B0E)
+            : theme.scaffoldBackgroundColor,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(kToolbarHeight),
+          child: Stack(
+            children: [
+              AppBar(
+                titleSpacing: 0,
+                title: Text(
+                  FormatUtils.safeText(
+                    detail?.title ?? widget.initialTitle ?? _bvid,
+                    _bvid,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                actions: [
+                  IconButton(
+                    tooltip: '复制视频链接',
+                    icon: const Icon(Icons.link_rounded, size: 20),
+                    onPressed: () {
+                      Clipboard.setData(
+                        ClipboardData(
+                          text: 'https://www.bilibili.com/video/$_bvid',
+                        ),
+                      );
+                      _toast('已复制视频链接');
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
               ),
-              actions: [
-                IconButton(
-                  tooltip: '复制视频链接',
-                  icon: const Icon(Icons.link_rounded, size: 20),
-                  onPressed: () {
-                    Clipboard.setData(
-                      ClipboardData(
-                        text: 'https://www.bilibili.com/video/$_bvid',
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: !_lightsOff,
+                  child: AnimatedOpacity(
+                    opacity: _lightsOff ? 1.0 : 0.0,
+                    duration: cinemaDur,
+                    curve: BiliMotion.easeOutExpo,
+                    child: MouseRegion(
+                      cursor: _lightsOff
+                          ? SystemMouseCursors.click
+                          : MouseCursor.defer,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _lightsOff = false),
+                        child: Container(color: const Color(0xD808090B)),
                       ),
-                    );
-                    _toast('已复制视频链接');
-                  },
-                ),
-                const SizedBox(width: 8),
-              ],
-            ),
-            Positioned.fill(
-              child: IgnorePointer(
-                ignoring: !_lightsOff,
-                child: AnimatedOpacity(
-                  opacity: _lightsOff ? 1.0 : 0.0,
-                  duration: cinemaDur,
-                  curve: BiliMotion.easeOut,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => setState(() => _lightsOff = false),
-                    child: Container(color: const Color(0xD808090B)),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-      body: _loadingDetail && detail == null
-          ? const Center(
-              child: BiliTvLoadingIndicator(size: 46, label: '正在加载视频详情...'),
-            )
-          : _detailError != null && detail == null
-              ? BiliEmptyStateIllustration(
-                  type: BiliEmptyIllustrationType.networkError,
-                  message: _detailError!,
-                  actionLabel: '重试',
-                  onAction: () => _loadVideo(_bvid, fallbackAid: _fallbackAid),
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isWide = constraints.maxWidth >= 980;
-                    Widget content;
+        body: _loadingDetail && detail == null
+            ? const Center(
+                child: BiliTvLoadingIndicator(size: 46, label: '正在加载视频详情...'),
+              )
+            : _detailError != null && detail == null
+                ? BiliEmptyStateIllustration(
+                    type: BiliEmptyIllustrationType.networkError,
+                    message: _detailError!,
+                    actionLabel: '重试',
+                    onAction: () => _loadVideo(_bvid, fallbackAid: _fallbackAid),
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isWide = constraints.maxWidth >= 980;
+                      if (!isWide) {
+                        _stageHeight =
+                            (constraints.maxWidth * 9 / 16).clamp(220.0, 620.0);
+                      } else if (_isWidescreen) {
+                        final maxStageHeight =
+                            (constraints.maxHeight * 0.72).clamp(360.0, 680.0);
+                        _stageHeight = math
+                            .min(
+                              maxStageHeight,
+                              math.max(320.0, constraints.maxWidth - 40) *
+                                  9 /
+                                  16,
+                            )
+                            .clamp(280.0, 680.0);
+                      } else {
+                        final leftW =
+                            math.max(320.0, constraints.maxWidth - 412 - 36);
+                        _stageHeight = (leftW * 9 / 16).clamp(260.0, 680.0);
+                      }
+
+                      Widget content;
 
                     if (!isWide) {
                       content = Scrollbar(
@@ -2040,6 +2385,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                     );
                   },
                 ),
+      ),
     );
   }
 
@@ -2103,26 +2449,48 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       onPositionTick: _onPositionTick,
       onVideoCompleted: _onVideoCompleted,
       isWidescreen: _isWidescreen,
-      onToggleWidescreen: (w) => setState(() => _isWidescreen = w),
+      onToggleWidescreen: (w) {
+        _removeDmStyleOverlay();
+        setState(() => _isWidescreen = w);
+      },
       isWebFullscreen: _isWebFullscreen,
-      onToggleWebFullscreen: (wf) => setState(() {
-        _isWebFullscreen = wf;
-        if (wf) _lightsOff = false;
-      }),
+      onToggleWebFullscreen: (wf) {
+        _removeDmStyleOverlay();
+        setState(() {
+          _isWebFullscreen = wf;
+          _scrolledPastPlayer = false;
+          if (wf) {
+            _isFullscreen = false;
+            _lightsOff = false;
+          }
+        });
+      },
       isFullscreen: _isFullscreen,
-      onToggleFullscreen: (fs) => setState(() {
-        _isFullscreen = fs;
-        if (fs) _lightsOff = false;
-      }),
+      onToggleFullscreen: (fs) {
+        _removeDmStyleOverlay();
+        setState(() {
+          _isFullscreen = fs;
+          _scrolledPastPlayer = false;
+          if (fs) {
+            _isWebFullscreen = false;
+            _lightsOff = false;
+          } else {
+            _isWebFullscreen = false;
+          }
+        });
+      },
       isPipMode: _isFloatingMini,
       onTogglePip: _togglePipMode,
       lightsOff: _lightsOff,
-      onToggleLightsOff: () => setState(() {
-        _lightsOff = !_lightsOff;
-        if (_lightsOff) {
-          _isPipMode = false;
-        }
-      }),
+      onToggleLightsOff: () {
+        _removeDmStyleOverlay();
+        setState(() {
+          _lightsOff = !_lightsOff;
+          if (_lightsOff) {
+            _isPipMode = false;
+          }
+        });
+      },
       highEnergyCurve: _highEnergyCurve,
       episodes: epInfo.episodes,
       currentEpisodeIndex: epInfo.currentIndex,
@@ -2216,7 +2584,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                                   'A',
                                   style: TextStyle(
                                     fontSize: 13.5,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w700,
                                     height: 1.0,
                                     color: theme.colorScheme.onSurface,
                                   ),
@@ -2468,15 +2836,23 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                   added: _watchLaterAdded,
                 ),
                 onTap: () async {
+                  final targetBvid = detail.bvid;
                   if (!await _ensureLogin()) return;
+                  if (!mounted || _bvid != targetBvid) return;
                   try {
-                    await VideoApi.addWatchLater(bvid: detail.bvid);
-                    if (mounted) {
+                    await VideoApi.addWatchLater(bvid: targetBvid);
+                    if (!mounted) return;
+                    if (_bvid == targetBvid) {
                       setState(() => _watchLaterAdded = true);
                     }
                     _toast('已添加到稍后再看');
                   } catch (e) {
-                    _toast(FormatUtils.friendlyError(e, '添加稍后再看失败'));
+                    if (mounted) {
+                      _toast(
+                        FormatUtils.friendlyError(e, '添加稍后再看失败'),
+                        isError: true,
+                      );
+                    }
                   }
                 },
               );
@@ -2599,15 +2975,15 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         TabBar(
           controller: _sideTabController,
           labelPadding: const EdgeInsets.symmetric(horizontal: 6),
-          labelStyle: const TextStyle(
+          labelStyle: BiliTheme.textStyle(
             fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-            fontFamily: BiliTheme.fontFamily,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
-          unselectedLabelStyle: const TextStyle(
+          unselectedLabelStyle: BiliTheme.textStyle(
             fontSize: 13.5,
             fontWeight: FontWeight.w400,
-            fontFamily: BiliTheme.fontFamily,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
           tabs: [
             const Tab(text: '简介与推荐'),
@@ -2699,65 +3075,35 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 Row(
                   children: [
                     Flexible(
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => AppNavigator.openSpace(
+                      child: BiliHoverLink(
+                        text: FormatUtils.safeText(detail.ownerName, '未知 UP 主'),
+                        onTap: () {
+                          _removeDmStyleOverlay();
+                          AppNavigator.openSpace(
                             context,
                             detail.ownerMid,
                             uname: detail.ownerName,
-                          ),
-                          child: Text(
-                            FormatUtils.safeText(detail.ownerName, '未知 UP 主'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14.5,
-                            ),
-                          ),
+                          );
+                        },
+                        style: BiliTheme.textStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                          color: theme.colorScheme.onSurface,
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () async {
-                          if (!await _ensureLogin() || !mounted) return;
-                          AppNavigator.openDirectChat(
-                            context,
-                            mid: detail.ownerMid,
-                            name: detail.ownerName,
-                            avatar: detail.ownerFace,
-                          );
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 2,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              BiliMessageEnvelopeIcon(
-                                color: theme.colorScheme.onSurfaceVariant,
-                                size: 13,
-                              ),
-                              const SizedBox(width: 3),
-                              Text(
-                                '发消息',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                    _UpMessageButton(
+                      onTap: () async {
+                        _removeDmStyleOverlay();
+                        if (!await _ensureLogin() || !mounted) return;
+                        AppNavigator.openDirectChat(
+                          context,
+                          mid: detail.ownerMid,
+                          name: detail.ownerName,
+                          avatar: detail.ownerFace,
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -2776,116 +3122,39 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 const SizedBox(height: 9),
                 Row(
                   children: [
-                    // Official Pink-Outlined Charge Button (`⚡ 充电`)
-                    BiliPressScale(
-                      semanticLabel: '充电',
+                    // Official Pink-Outlined Charge Button (`⚡ 充电`) with crisp hover state
+                    _UpChargeButton(
+                      isDark: isDark,
                       onTap: () => _onChargeDialog(detail),
-                      child: Container(
-                        height: 30,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? BiliTheme.biliPink.withValues(alpha: 0.12)
-                              : BiliTheme.biliPinkSoft.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: BiliTheme.biliPink.withValues(alpha: 0.85),
-                          ),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            BiliChargeVectorIcon(
-                              color: BiliTheme.biliPink,
-                              size: 13,
-                            ),
-                            SizedBox(width: 4),
-                            Text(
-                              '充电',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: BiliTheme.biliPink,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
                     const SizedBox(width: 8),
-                    // Official `#00AEEC` Follow Pill / Muted Followed Dropdown
+                    // Official `#00AEEC` Follow Pill / Origin-Anchored Followed Menu
                     Expanded(
                       child: _following
-                          ? PopupMenuButton<String>(
+                          ? BiliOriginMenuButton<String>(
                               tooltip: '已关注操作',
-                              offset: const Offset(0, 34),
+                              minWidth: 132,
+                              items: const [
+                                BiliOriginMenuItem<String>(
+                                  value: 'unfollow',
+                                  label: '取消关注',
+                                  icon: Icons.person_remove_outlined,
+                                  destructive: true,
+                                ),
+                              ],
                               onSelected: (val) {
                                 if (val == 'unfollow') {
                                   _onSetFollow(false);
                                 }
                               },
-                              itemBuilder: (ctx) => const [
-                                PopupMenuItem<String>(
-                                  value: 'unfollow',
-                                  height: 36,
-                                  child: Text(
-                                    '取消关注',
-                                    style: TextStyle(fontSize: 13),
-                                  ),
-                                ),
-                              ],
-                              child: Container(
-                                height: 30,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? BiliTheme.darkFill
-                                      : const Color(0xFFE3E5E7),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  '≡ 已关注 $fansLabel',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
+                              child: _UpFollowedPill(
+                                isDark: isDark,
+                                fansLabel: fansLabel,
                               ),
                             )
-                          : BiliPressScale(
-                              semanticLabel: '关注 UP 主',
+                          : _UpFollowButton(
+                              fansLabel: fansLabel,
                               onTap: () => _onSetFollow(true),
-                              child: Container(
-                                height: 30,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                decoration: BoxDecoration(
-                                  color: BiliTheme.biliBlue,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  '+ 关注 $fansLabel',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
                             ),
                     ),
                   ],
@@ -2915,7 +3184,11 @@ class _VideoDetailPageState extends State<VideoDetailPage>
             const SizedBox(height: 16),
             Text(
               '视频选集 (${detail.pages.length})',
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
             ),
             const SizedBox(height: 8),
             Container(
@@ -3425,7 +3698,7 @@ class _RelatedVideoCardState extends State<_RelatedVideoCard> {
                           FormatUtils.formatDuration(rel.duration),
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 10.5,
+                            fontSize: 11,
                             fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
@@ -3624,7 +3897,7 @@ class _DanmakuListRowState extends State<_DanmakuListRow> {
                                 Text(
                                   FormatUtils.formatCount(item.likeCount),
                                   style: TextStyle(
-                                    fontSize: 10.5,
+                                    fontSize: 11,
                                     color: widget.liked
                                         ? BiliTheme.biliPink
                                         : muted,
@@ -3686,6 +3959,350 @@ class _DanmakuListRowState extends State<_DanmakuListRow> {
                 ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Animated origin-aware inline Danmaku Style popover (`165ms easeOutExpo` scale `0.95 -> 1.0`
+/// + opacity + `Esc` dismiss).
+class _DmStylePopoverOverlay extends StatefulWidget {
+  final LayerLink link;
+  final VoidCallback onDismiss;
+  final Widget child;
+
+  const _DmStylePopoverOverlay({
+    super.key,
+    required this.link,
+    required this.onDismiss,
+    required this.child,
+  });
+
+  @override
+  State<_DmStylePopoverOverlay> createState() => _DmStylePopoverOverlayState();
+}
+
+class _DmStylePopoverOverlayState extends State<_DmStylePopoverOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late final CurvedAnimation _curved;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 165),
+      reverseDuration: const Duration(milliseconds: 115),
+    );
+    _curved = CurvedAnimation(
+      parent: _ctrl,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_ctrl.status == AnimationStatus.dismissed && !_closing) {
+      if (BiliMotion.reduceMotion(context)) {
+        _ctrl.value = 1.0;
+      } else {
+        _ctrl.forward();
+      }
+    }
+  }
+
+  Future<void> dismissAnimated(VoidCallback onRemove) async {
+    if (_closing) return;
+    _closing = true;
+    if (!mounted || BiliMotion.reduceMotion(context)) {
+      onRemove();
+      return;
+    }
+    await _ctrl.reverse();
+    onRemove();
+  }
+
+  @override
+  void dispose() {
+    _curved.dispose();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = BiliMotion.reduceMotion(context);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): widget.onDismiss,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: widget.onDismiss,
+              ),
+            ),
+            CompositedTransformFollower(
+              link: widget.link,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.topLeft,
+              followerAnchor: Alignment.bottomLeft,
+              offset: const Offset(0, -8),
+              child: AnimatedBuilder(
+                animation: _curved,
+                builder: (context, child) {
+                  final t = _curved.value.clamp(0.0, 1.0);
+                  return Opacity(
+                    opacity: t,
+                    child: reduce
+                        ? child
+                        : Transform.translate(
+                            offset: Offset(0, (1.0 - t) * 4.0),
+                            child: Transform.scale(
+                              scale: 0.95 + 0.05 * t,
+                              alignment: Alignment.bottomLeft,
+                              child: child,
+                            ),
+                          ),
+                  );
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  child: widget.child,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _UpMessageButton extends StatefulWidget {
+  final VoidCallback onTap;
+  const _UpMessageButton({required this.onTap});
+
+  @override
+  State<_UpMessageButton> createState() => _UpMessageButtonState();
+}
+
+class _UpMessageButtonState extends State<_UpMessageButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final linkColor = BiliTheme.linkColorFor(theme.brightness);
+    final fg = _hovered ? linkColor : theme.colorScheme.onSurfaceVariant;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? linkColor.withValues(alpha: 0.10)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(BiliTheme.rXs),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              BiliMessageEnvelopeIcon(color: fg, size: 13),
+              const SizedBox(width: 3),
+              Text(
+                '发消息',
+                style: BiliTheme.textStyle(fontSize: 11.5, color: fg),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UpChargeButton extends StatefulWidget {
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _UpChargeButton({required this.isDark, required this.onTap});
+
+  @override
+  State<_UpChargeButton> createState() => _UpChargeButtonState();
+}
+
+class _UpChargeButtonState extends State<_UpChargeButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = widget.isDark
+        ? BiliTheme.biliPink.withValues(alpha: _hovered ? 0.22 : 0.12)
+        : BiliTheme.biliPinkSoft.withValues(alpha: _hovered ? 0.95 : 0.55);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: BiliPressScale(
+        semanticLabel: '充电',
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: BiliTheme.biliPink.withValues(alpha: _hovered ? 1.0 : 0.85),
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              BiliChargeVectorIcon(color: BiliTheme.biliPink, size: 13),
+              SizedBox(width: 4),
+              Text(
+                '充电',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: BiliTheme.biliPink,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UpFollowButton extends StatefulWidget {
+  final String fansLabel;
+  final VoidCallback onTap;
+
+  const _UpFollowButton({required this.fansLabel, required this.onTap});
+
+  @override
+  State<_UpFollowButton> createState() => _UpFollowButtonState();
+}
+
+class _UpFollowButtonState extends State<_UpFollowButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: BiliPressScale(
+        semanticLabel: '关注 UP 主',
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: _hovered ? BiliTheme.biliBlueHover : BiliTheme.biliBlue,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            '+ 关注 ${widget.fansLabel}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UpFollowedPill extends StatefulWidget {
+  final bool isDark;
+  final String fansLabel;
+
+  const _UpFollowedPill({required this.isDark, required this.fansLabel});
+
+  @override
+  State<_UpFollowedPill> createState() => _UpFollowedPillState();
+}
+
+class _UpFollowedPillState extends State<_UpFollowedPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final baseColor =
+        widget.isDark ? BiliTheme.darkFill : const Color(0xFFE3E5E7);
+    final hoverColor =
+        widget.isDark ? const Color(0xFF353840) : const Color(0xFFD6D9DE);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+        curve: BiliMotion.easeOutExpo,
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: _hovered ? hoverColor : baseColor,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        alignment: Alignment.center,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Flexible(
+              child: Text(
+                '已关注 ${widget.fansLabel}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: BiliTheme.textStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ],
         ),
       ),
     );

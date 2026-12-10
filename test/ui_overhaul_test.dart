@@ -1,3 +1,4 @@
+import 'package:bili_windows/core/api/bili_http_client.dart';
 import 'package:bili_windows/core/state/app_state.dart';
 import 'package:bili_windows/core/theme/bili_motion.dart';
 import 'package:bili_windows/core/theme/bili_skins.dart';
@@ -706,6 +707,158 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
         expect(tester.takeException(), isNull);
       }
+    });
+
+    test('BiliHttpClient dio & cookieJar never throw LateInitializationError on cold start',
+        () async {
+      final client = BiliHttpClient.instance;
+      // Direct synchronous access prior to initLocal() must never throw LateInitializationError
+      expect(client.dio, isNotNull);
+      expect(client.cookieJar, isNotNull);
+
+      // Concurrent initLocal calls deduplicate cleanly
+      await Future.wait([
+        client.initLocal(useMemoryCookieJar: true),
+        client.initLocal(useMemoryCookieJar: true),
+      ]);
+      expect(client.isLocalInitialized, isTrue);
+      expect(client.dio, isNotNull);
+      expect(await client.hasLoginCookie(), isFalse);
+      expect(await client.getCookieHeader(), isEmpty);
+    });
+
+    test('Fast-out-slow-in curves, PNG alpha URL optimization & FormatUtils guards',
+        () {
+      // Flagship fast-out-slow-in enter reaches >70% within first 25% of duration
+      expect(BiliMotion.easeOutExpo.transform(0.25), greaterThan(0.70));
+      // Properly flipped exit curve drops >70% within first 25% of reverse (t=0.75)
+      expect(BiliMotion.easeOutExit.transform(0.75), lessThan(0.30));
+
+      // PNG assets preserve alpha via .webp and never force cropped .jpg
+      final pendantUrl = BiliImageLoader.optimizeUrl(
+        'https://i0.hdslb.com/bfs/garb/pendant.png',
+        BiliThumbType.avatar,
+      );
+      expect(pendantUrl.endsWith('.webp'), isTrue);
+      expect(pendantUrl.endsWith('.jpg'), isFalse);
+
+      final emoteUrl = BiliImageLoader.optimizeUrl(
+        'https://i0.hdslb.com/bfs/emote/doge.png',
+        BiliThumbType.micro,
+      );
+      expect(emoteUrl, endsWith('@160w.webp'));
+
+      // Friendly error strips BiliApiException(code): cleanly
+      expect(
+        FormatUtils.friendlyError(const BiliApiException(-101, '请先登录哔哩哔哩账号')),
+        '请先登录哔哩哔哩账号',
+      );
+      expect(FormatUtils.asInt('--'), 0);
+      expect(FormatUtils.asInt('42'), 42);
+      expect(FormatUtils.firstNonEmpty(['', null, '  ', 'fallback']), 'fallback');
+    });
+
+    testWidgets(
+        'BiliPressScale unstucks when disabled mid-press, BiliOriginPopover instant mode & BiliSafeScroll reduced-motion',
+        (tester) async {
+      bool enabled = true;
+      bool popoverVisible = false;
+      int springIdx = 0;
+      final scrollCtrl = ScrollController();
+      addTearDown(scrollCtrl.dispose);
+      late BuildContext capturedCtx;
+
+      await tester.pumpWidget(
+        _wrapApp(
+          StatefulBuilder(
+            builder: (ctx, setModal) {
+              capturedCtx = ctx;
+              return Column(
+                children: [
+                  BiliPressScale(
+                    key: const Key('press_test'),
+                    enabled: enabled,
+                    onTap: () => setModal(() => enabled = false),
+                    child: const SizedBox(width: 80, height: 32, child: Text('提交')),
+                  ),
+                  BiliOriginPopover(
+                    visible: popoverVisible,
+                    origin: Alignment.topCenter,
+                    instant: true,
+                    child: const Text('InstantPop'),
+                  ),
+                  SizedBox(
+                    height: 120,
+                    width: 24,
+                    child: Stack(
+                      children: [
+                        BiliSpringPillIndicator(
+                          index: springIdx,
+                          slotHeight: 40,
+                          color: BiliTheme.biliPink,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      controller: scrollCtrl,
+                      itemCount: 30,
+                      itemBuilder: (_, i) => SizedBox(height: 50, child: Text('Row $i')),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          disableAnimations: true,
+        ),
+      );
+
+      // Tap button that disables itself mid-press -> never sticks scaled down
+      await tester.tap(find.byKey(const Key('press_test')));
+      await tester.pumpAndSettle();
+      final scaleWidget = tester.widget<AnimatedScale>(find.byType(AnimatedScale));
+      expect(scaleWidget.scale, 1.0);
+
+      // Reduced-motion BiliSafeScroll must jump without AssertionError
+      await BiliSafeScroll.animateTo(capturedCtx, scrollCtrl, 200);
+      await tester.pump();
+      expect(scrollCtrl.offset, greaterThan(0));
+
+      // Instant popover mounts/unmounts in 0ms without animation lag
+      popoverVisible = true;
+      springIdx = 2;
+      await tester.pumpWidget(
+        _wrapApp(
+          Column(
+            children: [
+              BiliOriginPopover(
+                visible: popoverVisible,
+                origin: Alignment.topCenter,
+                instant: true,
+                child: const Text('InstantPop'),
+              ),
+              SizedBox(
+                height: 120,
+                width: 24,
+                child: Stack(
+                  children: [
+                    BiliSpringPillIndicator(
+                      index: springIdx,
+                      slotHeight: 40,
+                      color: BiliTheme.biliPink,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('InstantPop'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }
