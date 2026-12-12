@@ -147,10 +147,10 @@ class VideoApi {
   }
 
   /// Fetches Bangumi / PGC season details and episode list.
-  static Future<BangumiDetail> fetchBangumiDetail(int seasonId) async {
+  static Future<BangumiDetail> fetchBangumiDetail(int seasonId, {int? episodeId}) async {
     final json = await _client.getJson(
       '${BiliConstants.apiBase}/pgc/view/web/season',
-      params: {'season_id': seasonId},
+      params: {if (episodeId != null) 'ep_id': episodeId else 'season_id': seasonId},
     );
     final result = Map<String, dynamic>.from(json['result'] as Map);
     final rating = result['rating'] is Map
@@ -168,7 +168,7 @@ class VideoApi {
         .toList();
 
     return BangumiDetail(
-      seasonId: seasonId,
+      seasonId: (result['season_id'] as num?)?.toInt() ?? seasonId,
       title: result['title']?.toString() ?? '',
       cover: FormatUtils.normalizeUrl(result['cover']?.toString()),
       evaluate: result['evaluate']?.toString() ?? '',
@@ -522,18 +522,15 @@ class VideoApi {
     );
   }
 
-  /// Fetches official Protobuf segmented danmaku (`/x/v2/dm/web/seg.so`) with REAL
-  /// 1..10 Smart Cloud Shield weights, `dmid`, `ctime`, `midHash`, and high-density coverage!
-  /// Falls back transparently to XML `list.so` when protobuf segments are unavailable.
+  /// Fetch a bounded window of six-minute segments, starting at a one-based index.
   static Future<List<DanmakuItem>> fetchDanmakuSegments({
     required int aid,
     required int cid,
-    int durationSec = 0,
+    int firstSegment = 1,
+    int segmentCount = 2,
+    bool allowXmlFallback = true,
   }) async {
-    if (cid <= 0) return const [];
-    final segmentCount = durationSec > 0
-        ? ((durationSec / 360.0).ceil()).clamp(1, 8)
-        : 2;
+    if (cid <= 0 || firstSegment < 1 || segmentCount <= 0) return const [];
 
     try {
       final rawSegments = await Future.wait(
@@ -545,7 +542,7 @@ class VideoApi {
                 'type': 1,
                 'oid': cid,
                 if (aid > 0) 'pid': aid,
-                'segment_index': i + 1,
+                'segment_index': firstSegment + i,
               },
               options: Options(
                 responseType: ResponseType.bytes,
@@ -569,7 +566,7 @@ class VideoApi {
       }
     } catch (_) {}
 
-    return fetchDanmakuXml(cid);
+    return allowXmlFallback ? fetchDanmakuXml(cid) : const [];
   }
 
   /// Likes or unlikes an individual on-screen danmaku (`/x/v2/dm/thumbup/add`).

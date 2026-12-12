@@ -1263,6 +1263,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                             children: [
                               BiliCommentSection(
                                 key: ValueKey('short-comments-$currentAid'),
+                                currentPosition: () => _position.value,
                                 oid: currentAid,
                                 ownerMid: current.ownerMid,
                                 ownerName: current.ownerName,

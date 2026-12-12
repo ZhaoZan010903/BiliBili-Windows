@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
-    <img src="https://img.shields.io/badge/下载安装包-v1.1.0%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.1.0" />
+    <img src="https://img.shields.io/badge/下载安装包-v1.2.0%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.2.0" />
   </a>
   <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
     <img src="https://img.shields.io/badge/单文件安装器-SHA256-00AEEC?style=for-the-badge" alt="校验安装包" />
@@ -32,6 +32,16 @@
 </div>
 
 ---
+
+## v1.2.0 更新
+
+- **手机分享到电脑**。按 `Ctrl+K` 粘贴视频、番剧或 `b23.tv` 短链接。分享多 P 视频时保留当前分 P，右键「复制空降链接」还会带上当前播放时间。
+- **给评论加时间戳**。视频、番剧和短视频的评论框与楼中楼都支持按时钟按钮插入播放位置。只想要时间文本时，可以在播放器右键选择「复制当前时间点」。
+- **定时暂停**。在「播放设置」里选择 15、30、60、90 分钟，也可以让视频或番剧播完这一集就停。直播支持倒计时暂停。
+- **长视频弹幕**。根据播放进度加载后续弹幕，修复长视频播放到后半段没有新弹幕的问题。普通视频弹幕列表新增定位当前时间和更新当前时段的按钮。
+- **弹幕字体**。推荐字体、微软雅黑和黑体均可即时预览，选择会保存在本机。
+
+[手机版 REA 分析与操作说明](docs/v1.2.md)
 
 ## v1.1.0 更新
 
@@ -116,7 +126,7 @@
 
 ## 安装程序
 
-前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.1.0-x64.exe`** 双击即可安装，自带图形安装与卸载向导。
+前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.2.0-x64.exe`** 双击即可安装，自带图形安装与卸载向导。
 
 <div align="center">
   <img src="docs/images/installer_welcome.png" alt="欢迎安装" width="275" />
@@ -127,7 +137,7 @@
 静默安装 / 卸载参数（可选）：
 
 ```powershell
-.\BiliBili-Desktop-Setup-1.1.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
+.\BiliBili-Desktop-Setup-1.2.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
 .\Uninstall.exe /uninstall /S
 ```
 

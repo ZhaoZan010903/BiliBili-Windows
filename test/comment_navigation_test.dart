@@ -33,6 +33,7 @@ Widget panel({
   int? target = 102,
   int? root = 100,
   int type = 1,
+  Duration Function()? position,
   VoidCallback? onDismiss,
 }) {
   return MaterialApp(
@@ -43,6 +44,7 @@ Widget panel({
         child: BiliCommentSection(
           oid: oid,
           type: type,
+          currentPosition: position,
           targetRpid: target,
           targetRootRpid: root,
           onTargetDismissed: onDismiss,
@@ -247,6 +249,39 @@ void main() {
           .queryParameters;
       expect(query, containsPair('type', 17));
       expect(query, containsPair('root', 100));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'video and nested composers sample the current position independently',
+    (tester) async {
+      var clock = const Duration(seconds: 85);
+      final thread = reply(100, replies: [reply(102, root: 100)]);
+      respond = (request) => {
+        'data': {
+          'root': thread,
+          'replies': request.uri.path.endsWith('/reply/reply')
+              ? [reply(102, root: 100)]
+              : [thread],
+        },
+      };
+      await tester.pumpWidget(panel(position: () => clock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('插入当前播放时间'));
+      await tester.pumpAndSettle();
+      expect(find.text('01:25 '), findsOneWidget);
+      await tester.tap(find.textContaining('点击查看'));
+      await tester.pumpAndSettle();
+      clock = const Duration(seconds: 3710);
+      final button = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byTooltip('插入当前播放时间'),
+      );
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('1:01:50 '), findsOneWidget);
+      expect(calls.any((c) => c.method == 'POST'), isFalse);
       expect(tester.takeException(), isNull);
     },
   );

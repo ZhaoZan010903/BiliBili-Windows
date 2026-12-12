@@ -12,6 +12,7 @@ import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
+import '../../core/utils/video_link.dart';
 import '../../models/user_models.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_comment_section.dart';
@@ -20,6 +21,7 @@ import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import 'bili_video_player.dart';
 import 'danmaku_overlay.dart';
+import 'danmaku_timeline.dart';
 
 enum _DmSortField { time, text, ctime }
 
@@ -27,6 +29,7 @@ class VideoDetailPage extends StatefulWidget {
   final String bvid;
   final int? initialAid;
   final int? initialCid;
+  final VideoCue initialCue;
   final String? initialTitle;
   final String? initialCover;
   final int? targetRpid;
@@ -37,6 +40,7 @@ class VideoDetailPage extends StatefulWidget {
     required this.bvid,
     this.initialAid,
     this.initialCid,
+    this.initialCue = const VideoCue(),
     this.initialTitle,
     this.initialCover,
     this.targetRpid,
@@ -64,6 +68,9 @@ class _VideoDetailPageState extends State<VideoDetailPage>
 
   final GlobalKey<BiliVideoPlayerState> _playerKey = GlobalKey();
   final DanmakuController _danmakuController = DanmakuController();
+  DanmakuTimeline? _timeline;
+  DanmakuItem? _locatedDanmaku;
+  bool _refreshingDanmaku = false;
   final TextEditingController _danmakuInput = TextEditingController();
   final FocusNode _danmakuFocus = FocusNode();
   final TextEditingController _dmSearchCtrl = TextEditingController();
@@ -104,6 +111,15 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   late String _bvid;
   int? _fallbackAid;
   int _activeCid = 0;
+  VideoCue _cue = const VideoCue();
+  Duration? _initialPosition;
+  String get _shareUrl {
+    final part = _detail?.pages.where((p) => p.cid == _activeCid).firstOrNull?.page;
+    return VideoCue.share(
+      _bvid.isNotEmpty ? _bvid : 'av$_fallbackAid',
+      part: part ?? _cue.part,
+    );
+  }
   VideoDetail? _detail;
   bool _loadingDetail = true;
   String? _detailError;
@@ -213,6 +229,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     _mainScrollCtrl.addListener(_onMainScroll);
     _dmSearchCtrl.addListener(_onDmSearchChanged);
 
+    _cue = widget.initialCue;
     _loadVideo(_bvid, preferredCid: _activeCid, fallbackAid: _fallbackAid);
   }
 
@@ -237,6 +254,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   @override
   void dispose() {
     _disposed = true;
+    _timeline?.dispose();
     _detailSeq++;
     _mediaSeq++;
     _streamSeq++;
@@ -377,6 +395,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
 
   void _switchVideo(String bvid, {int? aid, int? cid}) {
     _targetRpid = null;
+    _cue = const VideoCue();
     _loadVideo(bvid, preferredCid: cid, fallbackAid: aid);
     if (_mainScrollCtrl.hasClients && _mainScrollCtrl.offset > 0) {
       unawaited(
@@ -399,12 +418,17 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     final dSeq = ++_detailSeq;
     final mSeq = ++_mediaSeq;
     final sSeq = ++_streamSeq;
+    _timeline?.dispose();
+    _timeline = null;
+    _locatedDanmaku = null;
+    _refreshingDanmaku = false;
     _removeDmStyleOverlay();
 
     // Immediately clear stream URLs & PBP curve so BiliVideoPlayer never treats
     // a new video/episode as `sameMedia` or seeks to the old playback position.
     setState(() {
       _bvid = bvid;
+      _initialPosition = null;
       _fallbackAid = fallbackAid;
       _detail = null;
       _loadingDetail = true;
@@ -444,18 +468,25 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         aid: bvid.isEmpty ? (fallbackAid ?? widget.initialAid) : null,
       );
       if (!mounted || dSeq != _detailSeq) return;
-      final cid = (preferredCid != null && preferredCid > 0)
-          ? preferredCid
-          : detail.cid;
+      final selection = _cue.resolve(
+        pages: detail.pages, defaultCid: detail.cid, duration: detail.duration,
+      );
+      final explicitCid = preferredCid != null && preferredCid > 0;
+      final cid = explicitCid ? preferredCid : selection.cid;
+      final part = detail.pages.where((p) => p.cid == cid).firstOrNull;
 
       setState(() {
         _bvid = detail.bvid;
         _detail = detail;
         _activeCid = cid;
+        _initialPosition = explicitCid ? null : selection.start;
         _commentTotal = detail.replyCount;
         _loadingDetail = false;
       });
 
+      if (selection.missingPart && !explicitCid) {
+        _toast('未找到链接中的分 P，已打开默认分 P');
+      }
       if (_targetRpid != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || dSeq != _detailSeq || _targetRpid == null) return;
@@ -469,14 +500,14 @@ class _VideoDetailPageState extends State<VideoDetailPage>
               curve: BiliMotion.easeOutExpo);
         });
       }
+      _loadDanmaku(
+        aid: detail.aid,
+        cid: cid,
+        durationSec: part?.duration ?? selection.duration,
+        mediaSeq: mSeq,
+      );
       await Future.wait([
         _loadStream(detail.bvid, cid, _currentQn, streamSeq: sSeq),
-        _loadDanmaku(
-          aid: detail.aid,
-          cid: cid,
-          durationSec: detail.duration,
-          mediaSeq: mSeq,
-        ),
         _loadPlayerExtras(detail.bvid, cid, mediaSeq: mSeq),
         _loadRelationStatus(detail, seq: dSeq),
       ]);
@@ -605,23 +636,65 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     ]);
   }
 
-  Future<void> _loadDanmaku({
+  void _loadDanmaku({
     required int aid,
     required int cid,
     required int durationSec,
     required int mediaSeq,
-  }) async {
-    final list = await VideoApi.fetchDanmakuSegments(
+  }) {
+    _timeline?.dispose();
+    _locatedDanmaku = null;
+    _refreshingDanmaku = false;
+    _timeline = DanmakuTimeline.forVideo(
       aid: aid,
       cid: cid,
-      durationSec: durationSec,
+      onBatch: (items) {
+        if (!mounted || mediaSeq != _mediaSeq) return;
+        setState(() {
+          _danmakus = DanmakuTimeline.merge(_danmakus, items);
+          _rebuildFilteredDanmakus();
+        });
+      },
     );
-    if (mounted && mediaSeq == _mediaSeq) {
-      setState(() {
-        _danmakus = list;
-        _rebuildFilteredDanmakus();
-      });
+    _timeline!.follow(_initialPosition ?? Duration.zero, duration: durationSec);
+  }
+
+  Future<void> _refreshCurrentDanmaku() async {
+    final timeline = _timeline;
+    if (timeline == null || _refreshingDanmaku) return;
+    setState(() => _refreshingDanmaku = true);
+    final count = await timeline.refresh(_playerKey.currentState?.currentPosition ?? Duration.zero);
+    if (!mounted || timeline != _timeline) return;
+    setState(() => _refreshingDanmaku = false);
+    _toast(count == 0 ? '未获取到弹幕，已保留列表' : '已更新当前时段弹幕');
+  }
+
+  void _locateDanmaku() {
+    final position = _playerKey.currentState?.currentPosition ?? Duration.zero;
+    if (_dmSortField != _DmSortField.time || !_dmSortAsc) {
+      _dmSortField = _DmSortField.time;
+      _dmSortAsc = true;
+      _rebuildFilteredDanmakus();
     }
+    final index = DanmakuTimeline.nearest(_filteredDanmakus, position);
+    final item = index < 0 ? null : _filteredDanmakus[index];
+    if (item == null || (item.timeSec - position.inSeconds).abs() > 15) {
+      setState(() => _locatedDanmaku = null);
+      _toast(_dmSearchQuery.isEmpty ? '当前时间点暂无弹幕' : '当前时间点没有匹配的弹幕');
+      return;
+    }
+    setState(() => _locatedDanmaku = item);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_danmakuListScrollCtrl.hasClients || item != _locatedDanmaku) return;
+      final scroll = _danmakuListScrollCtrl.position;
+      final offset = (index * 34.0 + 17 - scroll.viewportDimension / 2)
+          .clamp(0.0, scroll.maxScrollExtent);
+      if (BiliMotion.reduceMotion(context)) {
+        _danmakuListScrollCtrl.jumpTo(offset);
+      } else {
+        _danmakuListScrollCtrl.animateTo(offset, duration: BiliMotion.panel, curve: BiliMotion.easeOutExpo);
+      }
+    });
   }
 
   Future<void> _loadRelationStatus(
@@ -1252,6 +1325,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   void _onPositionTick(Duration pos) {
     final detail = _detail;
     if (detail == null) return;
+    _timeline?.follow(pos);
     final sec = pos.inSeconds;
     if ((sec - _lastHeartbeatSec).abs() >= 15) {
       _lastHeartbeatSec = sec;
@@ -1411,6 +1485,8 @@ class _VideoDetailPageState extends State<VideoDetailPage>
 
   void _switchPart(VideoPage page) {
     if (page.cid == _activeCid) return;
+    _cue = const VideoCue();
+    _initialPosition = null;
     final mSeq = ++_mediaSeq;
     final sSeq = ++_streamSeq;
     _removeDmStyleOverlay();
@@ -2158,7 +2234,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                     onPressed: () {
                       Clipboard.setData(
                         ClipboardData(
-                          text: 'https://www.bilibili.com/video/$_bvid',
+                          text: _shareUrl,
                         ),
                       );
                       _toast('已复制视频链接');
@@ -2422,7 +2498,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   }
 
   Widget _buildPlayer() {
-    final resumeMs = _playerV2.lastPlayCid == _activeCid
+    final resumeMs = _initialPosition == null && _playerV2.lastPlayCid == _activeCid
         ? _playerV2.lastPlayTimeMs
         : 0;
     final epInfo = _resolvePlayerEpisodes();
@@ -2430,6 +2506,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     return BiliVideoPlayer(
       key: _playerKey,
       mediaKey: '$_bvid-$_activeCid',
+      initialPosition: _initialPosition ?? Duration.zero,
       title: _detail?.title ?? widget.initialTitle ?? _bvid,
       videoUrl: _videoUrl,
       videoBackupUrls: _activeVideoStream?.backupUrls ?? const [],
@@ -2470,7 +2547,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       subtitleTracks: _playerV2.subtitles,
       onlineTotal: _onlineTotal,
       resumeTimeMs: resumeMs,
-      shareUrl: 'https://www.bilibili.com/video/$_bvid',
+      shareUrl: _shareUrl,
       hasPrevEpisode: _hasPrevEpisode,
       hasNextEpisode: _hasNextEpisode,
       onPrevEpisode: _goPrevEpisode,
@@ -2850,7 +2927,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                   onTap: () {
                     Clipboard.setData(
                       ClipboardData(
-                        text: 'https://www.bilibili.com/video/${detail.bvid}',
+                        text: _shareUrl,
                       ),
                     );
                     _toast('视频链接已复制到剪贴板');
@@ -3044,6 +3121,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
               detail != null
                   ? BiliCommentSection(
                       key: ValueKey('video-comments-${detail.aid}'),
+                      currentPosition: () => _playerKey.currentState?.currentPosition ?? Duration.zero,
                       oid: detail.aid,
                       targetRpid: _targetRpid,
                       targetRootRpid: _targetRpid == null ? null : widget.targetRootRpid,
@@ -3426,6 +3504,20 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 ),
               ),
               const SizedBox(width: 8),
+              IconButton(
+                tooltip: '定位当前时间点的弹幕',
+                icon: const Icon(Icons.my_location_rounded, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed: _locateDanmaku,
+              ),
+              IconButton(
+                tooltip: '更新当前时段弹幕',
+                icon: _refreshingDanmaku
+                    ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh_rounded, size: 19),
+                visualDensity: VisualDensity.compact,
+                onPressed: _refreshingDanmaku ? null : _refreshCurrentDanmaku,
+              ),
               Text(
                 '${_filteredDanmakus.length} 条',
                 style: TextStyle(
@@ -3465,7 +3557,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                   size: 58,
                   message: _dmSearchQuery.isNotEmpty
                       ? '没有匹配的弹幕内容'
-                      : '当前视频暂无装填弹幕',
+                      : '当前时段暂无弹幕',
                 )
               : Scrollbar(
                   controller: _danmakuListScrollCtrl,
@@ -3482,6 +3574,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                           item.dmid > 0 && _likedDmIds.contains(item.dmid);
                       return _DanmakuListRow(
                         item: item,
+                        located: identical(original, _locatedDanmaku),
                         liked: isLiked,
                         onSeek: () {
                           final target = Duration(
@@ -3808,6 +3901,7 @@ class _RelatedVideoCardState extends State<_RelatedVideoCard> {
 
 class _DanmakuListRow extends StatefulWidget {
   final DanmakuItem item;
+  final bool located;
   final bool liked;
   final VoidCallback onSeek;
   final VoidCallback onLike;
@@ -3816,6 +3910,7 @@ class _DanmakuListRow extends StatefulWidget {
 
   const _DanmakuListRow({
     required this.item,
+    required this.located,
     required this.liked,
     required this.onSeek,
     required this.onLike,
@@ -3858,7 +3953,9 @@ class _DanmakuListRowState extends State<_DanmakuListRow> {
         onTap: widget.onSeek,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          color: _hovered
+          color: widget.located
+              ? BiliTheme.biliBlue.withValues(alpha: isDark ? 0.22 : 0.10)
+              : _hovered
               ? (isDark
                   ? Colors.white.withValues(alpha: 0.06)
                   : BiliTheme.lightBg)

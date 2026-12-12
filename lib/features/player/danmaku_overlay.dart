@@ -70,10 +70,15 @@ abstract final class DanmakuTypography {
           text: TextSpan(
             text: item.text,
             style: TextStyle(
-              fontFamily: family,
-              fontFamilyFallback: fallback,
+              fontFamily: cfg.font.family,
+              fontFamilyFallback: cfg.font == DanmakuFont.recommended
+                  ? fallback
+                  : const [family, 'Segoe UI Emoji', 'Segoe UI Symbol'],
               fontSize: fontSize,
-              fontVariations: cfg.boldFont
+              fontWeight: cfg.font == DanmakuFont.recommended
+                  ? null : cfg.boldFont ? FontWeight.w700 : FontWeight.w400,
+              fontVariations: cfg.font != DanmakuFont.recommended
+                  ? null : cfg.boldFont
                   ? const [FontVariation.weight(600)]
                   : const [FontVariation.weight(400)],
               height: 1.16,
@@ -174,6 +179,7 @@ class _PreviewPainter extends CustomPainter {
   bool shouldRepaint(_PreviewPainter old) =>
       old.fontSize != fontSize ||
       old.settings.boldFont != settings.boldFont ||
+      old.settings.font != settings.font ||
       old.settings.opacity != settings.opacity ||
       old.settings.strokeStyle != settings.strokeStyle;
 }
@@ -555,6 +561,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
           oldS.fontSizeScale != newS.fontSizeScale ||
           oldS.followScreenScale != newS.followScreenScale ||
           oldS.strokeStyle != newS.strokeStyle ||
+          oldS.font != newS.font ||
           oldS.boldFont != newS.boldFont;
 
       if (styleChanged && _active.isNotEmpty) {
@@ -564,6 +571,8 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
       // 4. Clamp active Y positions inside updated area/subtitle bounds.
       final boundsChanged = oldS.displayArea != newS.displayArea ||
+          oldS.font != newS.font ||
+          oldS.boldFont != newS.boldFont ||
           oldS.preventSubtitleOverlap != newS.preventSubtitleOverlap ||
           oldWidget.hasActiveSubtitles != widget.hasActiveSubtitles ||
           oldS.fontSizeScale != newS.fontSizeScale ||

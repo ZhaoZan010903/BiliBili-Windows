@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../core/utils/format_utils.dart';
+import '../core/utils/video_link.dart';
 
 enum NotificationKind { reply, at, like }
 
@@ -13,6 +14,7 @@ class NotificationTarget {
   final int? rootRpid;
   final int? type;
   final Uri? webUrl;
+  final VideoCue cue;
 
   const NotificationTarget({
     this.bvid = '',
@@ -21,6 +23,7 @@ class NotificationTarget {
     this.rootRpid,
     this.type,
     this.webUrl,
+    this.cue = const VideoCue(),
   });
 
   bool get isVideo => bvid.isNotEmpty || (type == 1 && oid > 0);
@@ -28,7 +31,11 @@ class NotificationTarget {
 
   /// The desktop search box doubles as a local video / comment address bar.
   static NotificationTarget? parseVideoAddress(String input) {
-    final value = input.trim();
+    final trimmed = input.trim();
+    // Mobile share text may contain a title before the full video URL.
+    final value = RegExp(
+      r'(?:^|[\s】）(])(https?://(?:www\.|m\.)?bilibili\.com/video/[^\s，。！】）]+)',
+    ).firstMatch(trimmed)?.group(1) ?? trimmed;
     if (RegExp(r'^BV[A-Za-z0-9]{10}$').hasMatch(value)) {
       return NotificationTarget(type: 1, bvid: value);
     }
@@ -163,6 +170,12 @@ class NotificationTarget {
     ]);
     return NotificationTarget(
       bvid: bvid,
+      cue: VideoCue(
+        part: query(['p']),
+        cid: query(['cid']),
+        position: links.map((link) => VideoCue.parseTime(link.queryParameters['t']))
+            .whereType<Duration>().firstOrNull,
+      ),
       oid: oid ?? 0,
       rpid: rpid,
       rootRpid: root,

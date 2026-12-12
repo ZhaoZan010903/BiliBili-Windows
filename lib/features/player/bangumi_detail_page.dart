@@ -16,15 +16,20 @@ import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import 'bili_video_player.dart';
 import 'danmaku_overlay.dart';
+import 'danmaku_timeline.dart';
 
 class BangumiDetailPage extends StatefulWidget {
   final int seasonId;
+  final int? initialEpisodeId;
+  final Duration? initialPosition;
   final String? initialTitle;
   final String? initialCover;
 
   const BangumiDetailPage({
     super.key,
     required this.seasonId,
+    this.initialEpisodeId,
+    this.initialPosition,
     this.initialTitle,
     this.initialCover,
   });
@@ -49,6 +54,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
 
   final GlobalKey<BiliVideoPlayerState> _playerKey = GlobalKey();
   final DanmakuController _danmakuController = DanmakuController();
+  DanmakuTimeline? _timeline;
+  Duration? _linkPosition;
   final ScrollController _mainScrollCtrl = ScrollController();
   final ScrollController _epScrollCtrl = ScrollController();
   final TextEditingController _danmakuInput = TextEditingController();
@@ -114,6 +121,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   @override
   void dispose() {
     _seasonSeq++;
+    _timeline?.dispose();
     _mediaSeq++;
     _streamSeq++;
     _edSkipTimer?.cancel();
@@ -169,7 +177,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       _error = null;
     });
     try {
-      final detail = await VideoApi.fetchBangumiDetail(widget.seasonId);
+      final detail = await VideoApi.fetchBangumiDetail(widget.seasonId, episodeId: widget.initialEpisodeId);
       if (!mounted || seq != _seasonSeq) return;
       setState(() {
         _detail = detail;
@@ -177,7 +185,18 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       });
       unawaited(_loadFollowStatus(seq));
       if (detail.episodes.isNotEmpty) {
-        _loadEpisode(detail.episodes.first);
+        final requested = widget.initialEpisodeId;
+        final episode = requested == null
+            ? detail.episodes.first
+            : detail.episodes.where((e) => e.epId == requested).firstOrNull;
+        if (episode != null) {
+          _loadEpisode(episode, linkPosition: widget.initialPosition);
+        } else {
+          setState(() {
+            _loadingStream = false;
+            _streamError = '未找到分享的剧集，请在选集中选择可观看的内容';
+          });
+        }
       } else {
         setState(() {
           _loadingStream = false;
@@ -194,12 +213,14 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   }
 
   Future<void> _loadFollowStatus(int seq) async {
+    final season = _detail?.seasonId ?? 0;
+    if (season <= 0) return;
     if (!await BiliHttpClient.instance.hasLoginCookie()) return;
     if (!mounted || seq != _seasonSeq) return;
     try {
       final json = await BiliHttpClient.instance.getJson(
         '${BiliConstants.apiBase}/pgc/view/web/season/user/status',
-        params: {'season_id': widget.seasonId},
+        params: {'season_id': season},
       );
       if (!mounted || seq != _seasonSeq) return;
       final body = json['result'] ?? json['data'];
@@ -210,6 +231,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   }
 
   Future<void> _onToggleFollowSeason() async {
+    final season = _detail?.seasonId ?? 0;
+    if (season <= 0) return;
     if (_followBusy) return;
     if (!await _ensureLogin() || !mounted) return;
     final prev = _followed;
@@ -221,7 +244,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     try {
       await BiliHttpClient.instance.postForm(
         '${BiliConstants.apiBase}/pgc/web/follow/${next ? 'add' : 'del'}',
-        data: {'season_id': widget.seasonId},
+        data: {'season_id': season},
       );
       if (mounted) {
         _toast(next ? '已加入追番列表' : '已取消追番');
@@ -239,7 +262,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     }
   }
 
-  Future<void> _loadEpisode(BangumiEpisode ep) async {
+  Future<void> _loadEpisode(BangumiEpisode ep, {Duration? linkPosition}) async {
+    _linkPosition = linkPosition;
     final mSeq = ++_mediaSeq;
     final sSeq = ++_streamSeq;
     _edSkipTimer?.cancel();
@@ -262,7 +286,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       _playerV2 = const PlayerV2Info();
       _lastHeartbeatSec = 0;
       _activeEpDurationSec = 0;
-      _opSkippedEpId = -1;
+      _opSkippedEpId = linkPosition == null ? -1 : ep.epId;
       _edPromptedEpId = -1;
       _edPendingNextEp = null;
     });
@@ -274,13 +298,16 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       qn: _currentQn,
     );
 
-    unawaited(
-      VideoApi.fetchDanmakuSegments(aid: ep.aid, cid: ep.cid).then((dms) {
+    _timeline?.dispose();
+    _timeline = DanmakuTimeline.forVideo(
+      aid: ep.aid,
+      cid: ep.cid,
+      onBatch: (dms) {
         if (mounted && mSeq == _mediaSeq) {
-          setState(() => _danmakus = dms);
+          setState(() => _danmakus = DanmakuTimeline.merge(_danmakus, dms));
         }
-      }),
-    );
+      },
+    )..follow(linkPosition ?? Duration.zero);
 
     unawaited(
       VideoApi.fetchHighEnergyCurve(bvid: ep.bvid, cid: ep.cid).then((curve) {
@@ -549,6 +576,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     if (!mounted) return;
     final ep = _activeEp;
     if (ep == null) return;
+    _timeline?.follow(pos, duration: _activeEpDurationSec);
     final sec = pos.inSeconds;
 
     // 1. Progress Heartbeat (supports both forward play & backward seeks)
@@ -575,6 +603,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       final idx = _activeEpIndex;
       final hasNext = idx >= 0 && idx + 1 < eps.length;
       if (hasNext &&
+          !(_playerKey.currentState?.preventsAutoNext ?? false) &&
           sec >= _activeEpDurationSec - 85 &&
           sec < _activeEpDurationSec - 4 &&
           _edPromptedEpId != ep.epId &&
@@ -592,7 +621,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
           if (_edPendingNextEp != null) {
             setState(() => _edPendingNextEp = null);
           }
-          if (_activeEp?.epId == ep.epId && _skipOpEdEnabled && stillPlaying) {
+          if (_activeEp?.epId == ep.epId && _skipOpEdEnabled && stillPlaying &&
+              !(_playerKey.currentState?.preventsAutoNext ?? false)) {
             _loadEpisode(nextEp);
           }
         });
@@ -823,7 +853,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   Widget _buildPlayer(String epTitle) {
     final eps = _detail?.episodes ?? const [];
     final idx = _activeEpIndex;
-    final resumeMs = _playerV2.lastPlayCid == (_activeEp?.cid ?? -1)
+    final resumeMs = _linkPosition == null && _playerV2.lastPlayCid == (_activeEp?.cid ?? -1)
         ? _playerV2.lastPlayTimeMs
         : 0;
     final epEntries = eps
@@ -840,6 +870,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     return BiliVideoPlayer(
       key: _playerKey,
       mediaKey: 'ep-${_activeEp?.epId ?? 0}-${_activeEp?.cid ?? 0}',
+      initialPosition: _linkPosition ?? Duration.zero,
       title: epTitle,
       videoUrl: _videoUrl,
       videoBackupUrls: _activeVideoStream?.backupUrls ?? const [],
@@ -869,7 +900,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
         if (_playInfo != null) _applyStreams(_playInfo!, _currentQn);
       },
       onRetry: () {
-        if (_activeEp != null) _loadEpisode(_activeEp!);
+        if (_activeEp != null) _loadEpisode(_activeEp!, linkPosition: _linkPosition);
       },
       danmakus: _danmakus,
       danmakuController: _danmakuController,
@@ -880,6 +911,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       subtitleTracks: _playerV2.subtitles,
       resumeTimeMs: resumeMs,
       onPositionTick: _onPositionTick,
+      onPreventAutoNext: _cancelPendingEdSkip,
       shareUrl: _activeEp != null
           ? 'https://www.bilibili.com/bangumi/play/ep${_activeEp!.epId}'
           : null,
@@ -1327,6 +1359,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                             SizedBox(
                               height: 520,
                               child: BiliCommentSection(
+                                currentPosition: () => _playerKey.currentState?.currentPosition ?? Duration.zero,
                                 key: ValueKey('bangumi-comments-${ep.aid}'),
                                 oid: ep.aid,
                                 onSeekTimestamp: (target) {

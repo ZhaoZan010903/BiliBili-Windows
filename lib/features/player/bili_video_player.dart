@@ -16,10 +16,12 @@ import '../../core/theme/bili_motion.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
+import '../../core/utils/video_link.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_icons.dart';
 import 'bili_progress_bar.dart';
 import 'danmaku_overlay.dart';
+import 'playback_timer.dart';
 
 enum _PlayerPopover {
   none,
@@ -84,6 +86,7 @@ class BiliVideoPlayer extends StatefulWidget {
   final VoidCallback? onTripleShortcutEnd;
   final ValueChanged<Duration>? onPositionTick;
   final VoidCallback? onVideoCompleted;
+  final VoidCallback? onPreventAutoNext;
   final bool isWidescreen;
   final ValueChanged<bool>? onToggleWidescreen;
   final bool isWebFullscreen;
@@ -164,6 +167,7 @@ class BiliVideoPlayer extends StatefulWidget {
     this.onTripleShortcutEnd,
     this.onPositionTick,
     this.onVideoCompleted,
+    this.onPreventAutoNext,
     this.isWidescreen = false,
     this.onToggleWidescreen,
     this.isWebFullscreen = false,
@@ -412,6 +416,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   bool _showPostRoll = false;
   int _autoNextCountdown = 0;
   Timer? _autoNextTimer;
+  late final PlaybackTimer _sleepTimer;
+  bool _pausedByTimer = false;
+  bool get preventsAutoNext => _sleepTimer.atEnd || _pausedByTimer;
   double _lastTripleHudProgress = 0.0;
 
   // Native WindowManager listener for OS fullscreen resync & blur cleanup
@@ -511,6 +518,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _dmSendMode = widget.danmakuSendMode ?? 1;
     _dmSendFontSize = widget.danmakuSendFontSize ?? 25;
     _pendingSeekPosition = widget.initialPosition;
+    _sleepTimer = PlaybackTimer(_pauseForTimer);
 
     _bufferPosListenable = Listenable.merge([_buffered, _position]);
     _miniProgressListenable =
@@ -582,6 +590,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _subs.add(_player.stream.duration.listen((d) => _duration.value = d));
     _subs.add(_player.stream.buffer.listen((d) => _buffered.value = d));
     _subs.add(_player.stream.playing.listen((p) {
+      if (p && _pausedByTimer) {
+        _player.pause();
+        return;
+      }
       _playing.value = p;
       if (p && _showPostRoll && mounted) {
         _dismissPostRoll();
@@ -714,6 +726,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         widget.mediaKey != _loadedMediaKey;
 
     if (mediaKeyChanged || differentFromLoadedMedia) {
+      if (_sleepTimer.atEnd) _sleepTimer.cancel();
+      _pausedByTimer = false;
       _dismissPostRoll(silent: true);
       _scrubbing = false;
       _danmakuOverlayKey.currentState?.dismissInspection();
@@ -803,6 +817,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   @override
   void dispose() {
     appRouteObserver.unsubscribe(this);
+    _sleepTimer.dispose();
     _openSeq++;
     _rightArrowDownAt = null;
     widget.onTripleShortcutEnd?.call();
@@ -898,8 +913,31 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     return '下一集';
   }
 
+  void _pauseForTimer(bool atEnd) {
+    if (!mounted) return;
+    _pausedByTimer = true;
+    _wasPlayingBeforeCover = false;
+    _cancelPostRollCountdown();
+    widget.onPreventAutoNext?.call();
+    _player.pause();
+    _revealControls();
+    _showHud(atEnd ? '本集播放结束，已暂停' : '定时时间已到，已暂停');
+  }
+
+  void _armEndPause() {
+    widget.onPreventAutoNext?.call();
+    if (_singleLoop) _player.setPlaylistMode(PlaylistMode.none);
+    setState(() {
+      _singleLoop = false;
+      _abPointA = null;
+      _abPointB = null;
+    });
+    if (_showPostRoll) _sleepTimer.consumeCompletion();
+  }
+
   void _handlePlaybackCompleted() {
     if (!mounted) return;
+    if (_pausedByTimer || _sleepTimer.consumeCompletion()) return;
     _danmakuOverlayKey.currentState?.dismissInspection();
     final canAdvanceNext = widget.hasNextEpisode ||
         (widget.onSelectRelatedVideo != null &&
@@ -966,6 +1004,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   void _replayCurrentVideo() {
+    _pausedByTimer = false;
     _dismissPostRoll();
     _player.seek(Duration.zero);
     _player.play();
@@ -1190,12 +1229,12 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       }
       if (!mounted || seq != _openSeq) return;
 
-      final shouldPlayNow = playAfterOpen && !_isRouteCovered;
+      final shouldPlayNow = playAfterOpen && !_isRouteCovered && !_pausedByTimer;
       await _player.open(
         Media(
           vUrl,
           httpHeaders: _effectiveMediaHeaders,
-          start: resumePos > const Duration(seconds: 2) ? resumePos : null,
+          start: resumePos > Duration.zero ? resumePos : null,
         ),
         play: shouldPlayNow,
       );
@@ -1314,6 +1353,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   Future<void> _toggleSingleLoop() async {
     if (widget.isLive) return;
     final next = !_singleLoop;
+    if (next && _sleepTimer.atEnd) _sleepTimer.cancel();
     setState(() => _singleLoop = next);
     await _player.setPlaylistMode(
       next ? PlaylistMode.single : PlaylistMode.none,
@@ -1609,6 +1649,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
   void _startHoldFastForward(double targetRate) {
     if (widget.isLive || _fastForwardActive) return;
+    _pausedByTimer = false;
     if (!_playing.value) _player.play();
     setState(() {
       _fastForwardActive = true;
@@ -1731,6 +1772,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   void _togglePlayPause({bool showHudText = false, bool triggerRipple = true}) {
+    _pausedByTimer = false;
     if (_showPostRoll) {
       _replayCurrentVideo();
       return;
@@ -1967,9 +2009,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   void _copyAirborneTimestampLink() {
     final base = widget.shareUrl;
     if (base == null || base.isEmpty) return;
-    final sec = _position.value.inSeconds;
-    final sep = base.contains('?') ? '&' : '?';
-    final url = '$base${sep}t=$sec';
+    final url = VideoCue.atTime(base, _position.value);
     Clipboard.setData(ClipboardData(text: url));
     _showHud('已复制空降坐标 (${FormatUtils.formatDurationObj(_position.value)})');
   }
@@ -2058,6 +2098,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
           icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
           label: playing ? '暂停播放 (Space)' : '继续播放 (Space)',
         ),
+        if (_lastPlayerWidth >= 460 && !widget.isPipMode)
+          BiliOriginMenuItem(
+            value: 'sleep',
+            icon: Icons.bedtime_outlined,
+            label: _sleepTimer.active ? '调整定时暂停' : '定时暂停',
+            selected: _sleepTimer.active,
+          ),
         BiliOriginMenuItem(
           value: 'mirror',
           icon: Icons.flip_rounded,
@@ -2101,10 +2148,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         ),
         if (hasShare && !widget.isLive)
           const BiliOriginMenuItem(
+            value: 'copy_position',
+            icon: Icons.content_copy_rounded,
+            label: '复制当前时间点',
+            dividerBefore: true,
+          ),
+        if (hasShare && !widget.isLive)
+          const BiliOriginMenuItem(
             value: 'copy_t',
             icon: Icons.schedule_rounded,
-            label: '复制空降坐标',
-            dividerBefore: true,
+            label: '复制空降链接',
           ),
         if (hasShare)
           BiliOriginMenuItem(
@@ -2127,6 +2180,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       case 'play':
         _togglePlayPause(showHudText: true);
         break;
+      case 'sleep':
+        _activePopover = _PlayerPopover.none;
+        _togglePopover(_PlayerPopover.settings);
+        break;
       case 'mirror':
         _toggleMirror();
         break;
@@ -2144,6 +2201,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         break;
       case 'stats':
         _toggleStatsOverlay();
+        break;
+      case 'copy_position':
+        final stamp = FormatUtils.formatDurationObj(_position.value);
+        await Clipboard.setData(ClipboardData(text: stamp));
+        if (mounted) _showHud('已复制当前时间点 $stamp');
         break;
       case 'copy_t':
         _copyAirborneTimestampLink();
@@ -5647,6 +5709,16 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              PlaybackTimerPanel(
+                timer: _sleepTimer,
+                live: widget.isLive,
+                onEndSelected: _armEndPause,
+                onFeedback: (text) => _showHud(text),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Divider(color: Colors.white12, height: 1),
+              ),
               // Video Codec selector
               if (widget.availableCodecs.isNotEmpty &&
                   widget.onCodecChanged != null) ...[
@@ -5771,6 +5843,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           _showHud('B 点时间需晚于 A 点');
                           return;
                         }
+                        if (_sleepTimer.atEnd) _sleepTimer.cancel();
                         setState(() => _abPointB = cur);
                         _showHud(
                           'A-B 循环已开启 (${FormatUtils.formatDurationObj(_abPointA!)} - ${FormatUtils.formatDurationObj(cur)})',
@@ -6226,6 +6299,27 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 playerWidth: _lastPlayerWidth,
               ),
               const SizedBox(height: 10),
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 66,
+                    child: Text('弹幕字体', style: TextStyle(color: Colors.white70, fontSize: 12.5)),
+                  ),
+                  Expanded(
+                    child: Wrap(spacing: 6, runSpacing: 6, children: [
+                      for (final font in DanmakuFont.values)
+                        _darkChip(
+                          label: font.label,
+                          selected: cfg.font == font,
+                          onTap: () => AppState.instance.updateDanmakuSettings(
+                            cfg.copyWith(font: font),
+                          ),
+                        ),
+                    ]),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
               // Core Appearance Sliders
               _sliderRow(
                 '不透明度',

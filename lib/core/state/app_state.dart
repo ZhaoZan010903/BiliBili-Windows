@@ -26,6 +26,19 @@ class ThemePreference {
   int get hashCode => Object.hash(isDark, fontScale);
 }
 
+enum DanmakuFont {
+  recommended('推荐', 'Noto Sans SC'),
+  system('微软雅黑', 'Microsoft YaHei'),
+  hei('黑体', 'SimHei');
+
+  const DanmakuFont(this.label, this.family);
+  final String label;
+  final String family;
+
+  static DanmakuFont fromName(String? name) =>
+      values.where((font) => font.name == name).firstOrNull ?? recommended;
+}
+
 class DanmakuSettings {
   final bool enabled;
   final double opacity;
@@ -49,6 +62,7 @@ class DanmakuSettings {
   final bool blockAdvanced;
   final int strokeStyle;
   final bool boldFont;
+  final DanmakuFont font;
   final bool mergeDuplicate;
   final bool showHighEnergyBar;
   final bool showMiniProgressBar;
@@ -73,6 +87,7 @@ class DanmakuSettings {
     this.blockAdvanced = true,
     this.strokeStyle = 0,
     this.boldFont = true,
+    this.font = DanmakuFont.recommended,
     this.mergeDuplicate = true,
     this.showHighEnergyBar = true,
     this.showMiniProgressBar = true,
@@ -100,6 +115,7 @@ class DanmakuSettings {
     bool? blockAdvanced,
     int? strokeStyle,
     bool? boldFont,
+    DanmakuFont? font,
     bool? mergeDuplicate,
     bool? showHighEnergyBar,
     bool? showMiniProgressBar,
@@ -125,6 +141,7 @@ class DanmakuSettings {
       blockAdvanced: blockAdvanced ?? this.blockAdvanced,
       strokeStyle: strokeStyle ?? this.strokeStyle,
       boldFont: boldFont ?? this.boldFont,
+      font: font ?? this.font,
       mergeDuplicate: mergeDuplicate ?? this.mergeDuplicate,
       showHighEnergyBar: showHighEnergyBar ?? this.showHighEnergyBar,
       showMiniProgressBar: showMiniProgressBar ?? this.showMiniProgressBar,
@@ -153,6 +170,7 @@ class DanmakuSettings {
           blockAdvanced == other.blockAdvanced &&
           strokeStyle == other.strokeStyle &&
           boldFont == other.boldFont &&
+          font == other.font &&
           mergeDuplicate == other.mergeDuplicate &&
           showHighEnergyBar == other.showHighEnergyBar &&
           showMiniProgressBar == other.showMiniProgressBar &&
@@ -178,6 +196,7 @@ class DanmakuSettings {
         blockAdvanced,
         strokeStyle,
         boldFont,
+        font,
         mergeDuplicate,
         showHighEnergyBar,
         showMiniProgressBar,
@@ -328,6 +347,7 @@ class AppState extends ChangeNotifier {
       blockAdvanced: _prefs?.getBool('dm_block_adv') ?? true,
       strokeStyle: (_prefs?.getInt('dm_stroke') ?? 0).clamp(0, 2),
       boldFont: _prefs?.getBool('dm_bold') ?? true,
+      font: DanmakuFont.fromName(_prefs?.getString('dm_font_family')),
       mergeDuplicate: _prefs?.getBool('dm_merge_dup') ?? true,
       showHighEnergyBar: _prefs?.getBool('player_show_pbp') ?? true,
       showMiniProgressBar: _prefs?.getBool('player_show_mini_bar') ?? true,
@@ -571,6 +591,7 @@ class AppState extends ChangeNotifier {
       p.setBool('dm_block_adv', s.blockAdvanced),
       p.setInt('dm_stroke', s.strokeStyle),
       p.setBool('dm_bold', s.boldFont),
+      p.setString('dm_font_family', s.font.name),
       p.setBool('dm_merge_dup', s.mergeDuplicate),
       p.setBool('player_show_pbp', s.showHighEnergyBar),
       p.setBool('player_show_mini_bar', s.showMiniProgressBar),

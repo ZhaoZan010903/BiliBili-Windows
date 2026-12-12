@@ -52,6 +52,51 @@ const List<BiliEmoteItem> _kKaomojiEmotes = [
 const Color _kVipPink = Color(0xFFFB7299);
 const Color _kPublishDisabledBlue = Color(0xFF7FD6F5);
 
+/// Sample the player only on click. No playback tick should rebuild the editor.
+class CommentTimeButton extends StatelessWidget {
+  final TextEditingController controller;
+  final FocusNode focus;
+  final Duration Function() currentPosition;
+  final VoidCallback? onInsert;
+
+  const CommentTimeButton({
+    super.key,
+    required this.controller,
+    required this.focus,
+    required this.currentPosition,
+    this.onInsert,
+  });
+
+  void _insert() {
+    final value = controller.value;
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    final prefix = value.text.substring(0, start);
+    final suffix = value.text.substring(end);
+    final before = prefix.isEmpty || prefix.trimRight() != prefix ? '' : ' ';
+    final after = suffix.trimLeft() != suffix ? '' : ' ';
+    final time = FormatUtils.formatDurationObj(currentPosition());
+    final insertion = '$before$time$after';
+    controller.value = TextEditingValue(
+      text: '$prefix$insertion$suffix',
+      selection: TextSelection.collapsed(offset: start + insertion.length),
+    );
+    onInsert?.call();
+    focus.requestFocus();
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: '插入当前播放时间',
+    icon: const Icon(Icons.schedule_rounded, size: 18),
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+    onPressed: _insert,
+  );
+}
+
 /// Reusable 1:1 Bilibili Desktop Comment System supporting both full desktop
 /// sidebars ([VideoDetailPage]) and compact slide-out drawers ([ShortVideoPage]).
 class BiliCommentSection extends StatefulWidget {
@@ -65,6 +110,7 @@ class BiliCommentSection extends StatefulWidget {
   final String ownerFace;
   final int totalHint;
   final bool compact;
+  final Duration Function()? currentPosition;
   final ValueChanged<Duration>? onSeekTimestamp;
   final Future<bool> Function()? onRequireLogin;
   final ValueChanged<int>? onTotalChanged;
@@ -84,6 +130,7 @@ class BiliCommentSection extends StatefulWidget {
     this.ownerFace = '',
     this.totalHint = 0,
     this.compact = false,
+    this.currentPosition,
     this.onSeekTimestamp,
     this.onRequireLogin,
     this.onTotalChanged,
@@ -984,6 +1031,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection>
       context: context,
       builder: (_) => _SubRepliesDialog(
         root: root,
+        currentPosition: widget.currentPosition,
         focusedRpid: focused,
         type: widget.type,
         oid: root.oid > 0 ? root.oid : widget.oid,
@@ -1467,6 +1515,13 @@ class _BiliCommentSectionState extends State<BiliCommentSection>
                               ),
                               onTap: _triggerToolbarAt,
                             ),
+                            if (widget.currentPosition != null)
+                              CommentTimeButton(
+                                controller: _inputCtrl,
+                                focus: _inputFocus,
+                                currentPosition: widget.currentPosition!,
+                                onInsert: _dismissPopovers,
+                              ),
                             const Spacer(),
                             ValueListenableBuilder<TextEditingValue>(
                               valueListenable: _inputCtrl,
@@ -3014,6 +3069,7 @@ class _BiliPhotoLightboxState extends State<BiliPhotoLightbox> {
 /// Reply Composer, real `_hasMore` pagination, and dedicated ScrollController.
 class _SubRepliesDialog extends StatefulWidget {
   final CommentItem root;
+  final Duration Function()? currentPosition;
   final int type;
   final int? focusedRpid;
   final int oid;
@@ -3025,6 +3081,7 @@ class _SubRepliesDialog extends StatefulWidget {
 
   const _SubRepliesDialog({
     required this.root,
+    this.currentPosition,
     required this.type,
     this.focusedRpid,
     required this.oid,
@@ -3660,7 +3717,14 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        if (widget.currentPosition != null)
+                          CommentTimeButton(
+                            controller: _replyCtrl,
+                            focus: _replyFocus,
+                            currentPosition: widget.currentPosition!,
+                          )
+                        else
+                          const SizedBox(width: 8),
                         ValueListenableBuilder<TextEditingValue>(
                           valueListenable: _replyCtrl,
                           builder: (context, val, _) {

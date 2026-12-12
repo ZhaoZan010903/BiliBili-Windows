@@ -9,6 +9,8 @@ import '../../features/search/search_page.dart';
 import '../../models/message_models.dart';
 import '../../models/video_models.dart';
 import '../theme/bili_motion.dart';
+import 'video_link.dart';
+import 'share_address.dart';
 import '../../widgets/bili_comment_section.dart';
 
 class AppNavigator {
@@ -23,6 +25,7 @@ class AppNavigator {
     required String bvid,
     int? aid,
     int? cid,
+    VideoCue cue = const VideoCue(),
     int? targetRpid,
     int? targetRootRpid,
     String? title,
@@ -37,6 +40,7 @@ class AppNavigator {
           bvid: trimmed,
           initialAid: aid,
           initialCid: cid,
+          initialCue: cue,
           targetRpid: targetRpid,
           targetRootRpid: targetRootRpid,
           initialTitle: title,
@@ -118,12 +122,56 @@ class AppNavigator {
     );
   }
 
+  static int _addressSeq = 0;
+
+  static Future<void> _resolveShare(
+    BuildContext context,
+    String input,
+    int seq,
+  ) async {
+    final url = await ShareAddress.resolve(input);
+    if (!context.mounted ||
+        seq != _addressSeq ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    if (url == null || !openVideoAddress(context, url)) {
+      BiliToast.show(context, '无法打开这条短链接，请粘贴完整的视频或番剧链接');
+    }
+  }
+
   static bool openVideoAddress(BuildContext context, String input) {
+    final seq = ++_addressSeq;
+    if (ShareAddress.shortUrl(input) != null) {
+      _clearFocus();
+      BiliToast.show(
+        context,
+        '正在解析视频短链接…',
+        duration: const Duration(milliseconds: 1000),
+      );
+      _resolveShare(context, input, seq);
+      return true;
+    }
+    final bangumi = ShareAddress.bangumi(input);
+    if (bangumi != null) {
+      _clearFocus();
+      Navigator.of(context).push(
+        BiliPageRoute(
+          builder: (_) => BangumiDetailPage(
+            seasonId: bangumi.season,
+            initialEpisodeId: bangumi.episode,
+            initialPosition: bangumi.time,
+          ),
+        ),
+      );
+      return true;
+    }
     final target = NotificationTarget.parseVideoAddress(input);
     if (target == null) return false;
     openVideo(
       context,
       bvid: target.bvid,
+      cue: target.cue,
       aid: target.oid > 0 ? target.oid : null,
       targetRpid: target.rpid,
       targetRootRpid: target.rootRpid,

@@ -358,6 +358,7 @@ class _MessagesPageState extends State<MessagesPage> {
       AppNavigator.openVideo(
         context,
         bvid: target.bvid,
+        cue: target.cue,
         aid: target.oid > 0 ? target.oid : null,
         title: title,
         targetRpid: target.rpid,
