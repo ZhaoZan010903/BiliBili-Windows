@@ -13,9 +13,20 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Smoke test setup engine on a minimal file tree
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'setup-fixture'
+          $release = Join-Path $root 'build\windows\x64\runner\Release'
+          New-Item -ItemType Directory -Path "$release\data" -Force | Out-Null
+          Copy-Item -LiteralPath installer, pubspec.yaml -Destination $root -Recurse
+          foreach ($file in 'bili_windows.exe', 'flutter_windows.dll', 'data\app.so') {
+            Set-Content -LiteralPath "$release\$file" -Value 'test fixture'
+          }
+          & "$root\installer\build_installer.ps1"
+          & .\installer\verify_ci.ps1 -Root $root
       - name: Install Flutter 3.50.2
         run: |
           $sdk = Join-Path $env:RUNNER_TEMP 'flutter.zip'
@@ -33,35 +44,10 @@ jobs:
         run: flutter test --no-pub --reporter expanded test_live/api_test.dart
       - run: flutter build windows --release --no-pub
       - name: Package and verify installer
-        shell: powershell
         run: |
           .\installer\build_installer.ps1
-          $setup = Get-Item .\dist\*-x64.exe
-          $dir = Join-Path $env:RUNNER_TEMP "Bili Desktop Smoke"
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S /launch=0 /D=`"$dir`"" -Wait -PassThru -WindowStyle Hidden
-          if ($p.ExitCode -ne 0) { throw "Installation failed" }
-          foreach ($item in Get-ChildItem .\build\windows\x64\runner\Release -File -Recurse) {
-            $rel = $item.FullName.Substring((Resolve-Path .\build\windows\x64\runner\Release).Path.Length + 1)
-            if ((Get-FileHash -LiteralPath "$dir\$rel").Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
-              throw "Installed file mismatch: $rel"
-            }
-          }
-          $markers = @("$dir\personal.txt", "$dir\data\personal.txt")
-          foreach ($marker in $markers) { Set-Content -LiteralPath $marker -Value 'keep' }
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S /launch=0" -Wait -PassThru -WindowStyle Hidden
-          if ($p.ExitCode -ne 0) { throw "Upgrade failed" }
-          $p = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList "/S" -Wait -PassThru -WindowStyle Hidden
-          if ($p.ExitCode -ne 0) { throw "Uninstall failed" }
-          for ($i=0; $i -lt 20 -and (Test-Path "$dir\Uninstall.exe"); $i++) {
-            Start-Sleep -Milliseconds 250
-          }
-          foreach ($marker in $markers) {
-            if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw "Unrelated file changed: $marker" }
-          }
-          if (@(Get-ChildItem -LiteralPath $dir -File -Recurse).Count -ne 2) {
-            throw 'Unexpected installed files remaining'
-          }
-      - uses: actions/upload-artifact@v4
+          .\installer\verify_ci.ps1 -Root $env:GITHUB_WORKSPACE
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-x64
           path: dist/*
