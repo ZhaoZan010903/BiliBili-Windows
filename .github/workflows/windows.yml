@@ -16,11 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.2'
-          channel: stable
-          cache: true
+      - name: Install Flutter 3.50.2
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter.zip'
+          curl.exe --fail --location --silent --show-error --retry 3 -o $sdk https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.2-stable.zip
+          if ((Get-FileHash $sdk).Hash -ne '66e36808bef44e7eea605e13cb18e809ff6529d4fbda8bb330a0a1e6603775e8') {
+            throw 'Unexpected Flutter SDK checksum'
+          }
+          7z x -bd -bso0 $sdk "-o$env:RUNNER_TEMP"
+          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub --reporter expanded
