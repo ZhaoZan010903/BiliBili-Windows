@@ -37,7 +37,7 @@ class BiliWindowsApp extends StatelessWidget {
       builder: (context, pref, _) {
         final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
         return MaterialApp(
-          title: '哔哩哔哩 - Flutter Windows',
+          title: '哔哩哔哩桌面端',
           debugShowCheckedModeBanner: false,
           locale: const Locale('zh', 'CN'),
           supportedLocales: const [

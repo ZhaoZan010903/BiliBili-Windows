@@ -711,6 +711,7 @@ class LiveDanmakuEvent {
 
 class CommentItem {
   final int rpid;
+  final int type;
   final int oid;
   final int root;
   final int parent;
@@ -739,6 +740,7 @@ class CommentItem {
 
   const CommentItem({
     required this.rpid,
+    this.type = 0,
     required this.oid,
     this.root = 0,
     this.parent = 0,
@@ -766,6 +768,11 @@ class CommentItem {
     this.previewReplies = const [],
   });
 
+  String? get videoCommentUrl {
+    if (type != 1 || oid <= 0 || rpid <= 0) return null;
+    return 'https://www.bilibili.com/video/av$oid/#reply$rpid';
+  }
+
   CommentItem copyWith({
     int? likeCount,
     bool? liked,
@@ -776,6 +783,7 @@ class CommentItem {
   }) {
     return CommentItem(
       rpid: rpid,
+      type: type,
       oid: oid,
       root: root,
       parent: parent,
@@ -801,6 +809,27 @@ class CommentItem {
       emotes: emotes,
       pictures: pictures,
       previewReplies: previewReplies ?? this.previewReplies,
+    );
+  }
+
+  /// Keep a located reply visible even if it is outside the first three
+  /// previews. New replies can arrive via a page request before the POST ends.
+  CommentItem withVisibleReply(
+    CommentItem target, {
+    CommentItem? directParent,
+    bool posted = false,
+  }) {
+    final seen = <int>{};
+    final previews = [
+      if (directParent != null && directParent.rpid != rpid) directParent,
+      target,
+      ...previewReplies,
+    ].where((item) => item.rpid > 0 && seen.add(item.rpid)).take(3).toList();
+    final added = posted && !previewReplies.any((r) => r.rpid == target.rpid);
+    final count = replyCount + (added ? 1 : 0);
+    return copyWith(
+      replyCount: count < previews.length ? previews.length : count,
+      previewReplies: previews,
     );
   }
 
@@ -885,14 +914,20 @@ class CommentItem {
       }
     }
 
-    final actionVal = (json['action'] as num?)?.toInt() ?? 0;
+    int id(String key) {
+      final raw = json[key] ?? json['${key}_str'];
+      return raw is num ? raw.toInt() : int.tryParse('$raw') ?? 0;
+    }
+
+    final actionVal = id('action');
 
     return CommentItem(
-      rpid: (json['rpid'] as num?)?.toInt() ?? 0,
-      oid: (json['oid'] as num?)?.toInt() ?? 0,
-      root: (json['root'] as num?)?.toInt() ?? 0,
-      parent: (json['parent'] as num?)?.toInt() ?? 0,
-      mid: int.tryParse(member['mid']?.toString() ?? '0') ?? 0,
+      rpid: id('rpid'),
+      type: id('type'),
+      oid: id('oid'),
+      root: id('root'),
+      parent: id('parent'),
+      mid: int.tryParse(member['mid']?.toString() ?? '') ?? id('mid'),
       uname: member['uname']?.toString() ?? '匿名用户',
       avatar: FormatUtils.normalizeUrl(member['avatar']?.toString()),
       pendantUrl: FormatUtils.normalizeUrl(pendant['image']?.toString()),
@@ -901,12 +936,12 @@ class CommentItem {
       isVip: ((vip['vipStatus'] as num?)?.toInt() ?? 0) == 1,
       fansMedalName: fansDetail['medal_name']?.toString() ?? '',
       fansMedalLevel: (fansDetail['level'] as num?)?.toInt() ?? 0,
-      message: content['message']?.toString() ?? '',
-      likeCount: (json['like'] as num?)?.toInt() ?? 0,
+      message: FormatUtils.decodeEntities(content['message']?.toString() ?? ''),
+      likeCount: id('like'),
       liked: actionVal == 1,
       disliked: actionVal == 2,
-      replyCount: (json['rcount'] as num?)?.toInt() ?? 0,
-      ctime: (json['ctime'] as num?)?.toInt() ?? 0,
+      replyCount: id('rcount'),
+      ctime: id('ctime'),
       upLiked: upAction['like'] == true,
       isPinned: isPinned || replyControl['is_up_top'] == true,
       location: replyControl['location']?.toString() ?? '',
@@ -916,6 +951,7 @@ class CommentItem {
       previewReplies: rawReplies
           .whereType<Map>()
           .map((e) => CommentItem.fromJson(Map<String, dynamic>.from(e)))
+          .where((reply) => reply.rpid > 0)
           .toList(),
     );
   }

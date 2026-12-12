@@ -1,10 +1,15 @@
 import 'dart:convert';
+
 import 'package:uuid/uuid.dart';
+
 import '../constants/bili_constants.dart';
 import '../state/app_state.dart';
 import '../utils/format_utils.dart';
 import '../../models/message_models.dart';
 import 'bili_http_client.dart';
+
+typedef MessageCursor = ({int id, int time});
+typedef MessagePage<T> = ({List<T> items, MessageCursor? next});
 
 class MessageApi {
   MessageApi._();
@@ -50,7 +55,8 @@ class MessageApi {
           );
           final d = r['data'];
           if (d is Map) {
-            whisper = ((d['unfollow_unread'] as num?)?.toInt() ?? 0) +
+            whisper =
+                ((d['unfollow_unread'] as num?)?.toInt() ?? 0) +
                 ((d['follow_unread'] as num?)?.toInt() ?? 0);
           }
         } catch (_) {}
@@ -60,45 +66,59 @@ class MessageApi {
     return UnreadSummary(at: at, reply: reply, like: like, whisper: whisper);
   }
 
-  static Future<List<AtMessageItem>> fetchAtMessages() async {
+  static Future<MessagePage<T>> _feed<T>(
+    NotificationKind kind,
+    T Function(Map<String, dynamic>) parse,
+    MessageCursor? cursor,
+  ) async {
     final json = await _client.getJson(
-      '${BiliConstants.apiBase}/x/msgfeed/at',
+      '${BiliConstants.apiBase}/x/msgfeed/${kind.name}',
       headers: _msgHeaders,
-      params: {'build': 0, 'mobi_app': 'web'},
+      params: {
+        'build': 0,
+        'mobi_app': 'web',
+        if (cursor != null) ...{
+          'id': cursor.id,
+          '${kind.name}_time': cursor.time,
+        },
+      },
     );
-    final items = json['data']?['items'] as List? ?? const [];
-    return items
-        .whereType<Map>()
-        .map((e) => AtMessageItem.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
+    final data = json['data'];
+    final feed =
+        kind == NotificationKind.like && data is Map && data['total'] is Map
+        ? data['total']
+        : data;
+    final raw = feed is Map ? feed['items'] : null;
+    final items = [
+      if (raw is List)
+        for (final item in raw.whereType<Map>())
+          parse(Map<String, dynamic>.from(item)),
+    ];
+    final next = feed is Map ? feed['cursor'] : null;
+    if (items.isNotEmpty &&
+        next is Map &&
+        next['is_end'] != true &&
+        FormatUtils.asInt(next['is_end']) != 1) {
+      final id = FormatUtils.asInt(next['id']);
+      final time = FormatUtils.asInt(next['time'] ?? next['${kind.name}_time']);
+      if (id > 0 && time > 0 && cursor != (id: id, time: time)) {
+        return (items: items, next: (id: id, time: time));
+      }
+    }
+    return (items: items, next: null);
   }
 
-  static Future<List<ReplyMessageItem>> fetchReplyMessages() async {
-    final json = await _client.getJson(
-      '${BiliConstants.apiBase}/x/msgfeed/reply',
-      headers: _msgHeaders,
-      params: {'build': 0, 'mobi_app': 'web'},
-    );
-    final items = json['data']?['items'] as List? ?? const [];
-    return items
-        .whereType<Map>()
-        .map((e) => ReplyMessageItem.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
-  }
+  static Future<MessagePage<AtMessageItem>> fetchAtMessages({
+    MessageCursor? cursor,
+  }) => _feed(NotificationKind.at, AtMessageItem.fromJson, cursor);
 
-  static Future<List<LikeMessageItem>> fetchLikeMessages() async {
-    final json = await _client.getJson(
-      '${BiliConstants.apiBase}/x/msgfeed/like',
-      headers: _msgHeaders,
-      params: {'build': 0, 'mobi_app': 'web'},
-    );
-    final total = json['data']?['total'];
-    final items = (total is Map ? total['items'] : null) as List? ?? const [];
-    return items
-        .whereType<Map>()
-        .map((e) => LikeMessageItem.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
-  }
+  static Future<MessagePage<ReplyMessageItem>> fetchReplyMessages({
+    MessageCursor? cursor,
+  }) => _feed(NotificationKind.reply, ReplyMessageItem.fromJson, cursor);
+
+  static Future<MessagePage<LikeMessageItem>> fetchLikeMessages({
+    MessageCursor? cursor,
+  }) => _feed(NotificationKind.like, LikeMessageItem.fromJson, cursor);
 
   /// Fetches private message sessions & hydrates talker avatars/nicknames in batch.
   static Future<List<WhisperSession>> fetchWhisperSessions() async {
@@ -145,7 +165,9 @@ class MessageApi {
       String avatar = '';
       if (m['account_info'] is Map) {
         name = m['account_info']['name']?.toString() ?? name;
-        avatar = FormatUtils.normalizeUrl(m['account_info']['pic_url']?.toString());
+        avatar = FormatUtils.normalizeUrl(
+          m['account_info']['pic_url']?.toString(),
+        );
       }
 
       sessions.add(
@@ -205,23 +227,28 @@ class MessageApi {
     } catch (_) {}
 
     // Fallback for any missing user via public /x/web-interface/card
-    final missing = unique.where((id) => !map.containsKey(id)).take(12).toList();
+    final missing = unique
+        .where((id) => !map.containsKey(id))
+        .take(12)
+        .toList();
     if (missing.isNotEmpty) {
-      await Future.wait(missing.map((mid) async {
-        try {
-          final r = await _client.getJson(
-            '${BiliConstants.apiBase}/x/web-interface/card',
-            params: {'mid': mid, 'photo': false},
-          );
-          final card = r['data']?['card'];
-          if (card is Map) {
-            map[mid] = (
-              name: card['name']?.toString() ?? '',
-              face: FormatUtils.normalizeUrl(card['face']?.toString()),
+      await Future.wait(
+        missing.map((mid) async {
+          try {
+            final r = await _client.getJson(
+              '${BiliConstants.apiBase}/x/web-interface/card',
+              params: {'mid': mid, 'photo': false},
             );
-          }
-        } catch (_) {}
-      }));
+            final card = r['data']?['card'];
+            if (card is Map) {
+              map[mid] = (
+                name: card['name']?.toString() ?? '',
+                face: FormatUtils.normalizeUrl(card['face']?.toString()),
+              );
+            }
+          } catch (_) {}
+        }),
+      );
     }
     return map;
   }

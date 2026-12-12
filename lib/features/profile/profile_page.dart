@@ -450,8 +450,7 @@ class _HistoryTabState extends State<_HistoryTab>
       );
     }
 
-    final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return Stack(
       children: [
@@ -623,8 +622,7 @@ class _WatchLaterTabState extends State<_WatchLaterTab>
       );
     }
 
-    final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return Stack(
       children: [
@@ -812,8 +810,7 @@ class _FavoritesTabState extends State<_FavoritesTab>
       return const _LoginRequiredHint(label: '我的收藏');
     }
 
-    final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return Column(
       children: [
@@ -1085,7 +1082,7 @@ class _SettingsTabState extends State<_SettingsTab> {
     (['长按 →'], '按住 2x 倍速播放'),
     (['↑', '↓'], '调节音量 ±5%'),
     (['F', 'W', 'T'], '全屏 / 网页全屏 / 宽屏'),
-    (['D', 'C', 'M'], '弹幕开关 / 弹幕设置 / 静音'),
+    (['D', 'C', 'M'], '弹幕 / 字幕 / 静音'),
     (['Q'], '长按一键三连'),
     (['[', ']'], '上一P / 下一P'),
     ([',', '.'], '逐帧后退 / 前进'),
@@ -1284,7 +1281,7 @@ class _SettingsTabState extends State<_SettingsTab> {
                           const SizedBox(height: 12),
                           LayoutBuilder(
                             builder: (context, constraints) {
-                              final twoCol = constraints.maxWidth >= 500;
+                              final twoCol = constraints.maxWidth >= 500 * MediaQuery.textScalerOf(context).scale(1);
                               final itemWidth = twoCol
                                   ? (constraints.maxWidth - 16) / 2
                                   : constraints.maxWidth;
@@ -1311,7 +1308,7 @@ class _SettingsTabState extends State<_SettingsTab> {
                                                       ? '+'
                                                       : '/',
                                                   style: TextStyle(
-                                                    fontSize: 11,
+                                                    fontSize: 12,
                                                     color: theme.colorScheme
                                                         .onSurfaceVariant,
                                                   ),
@@ -1383,7 +1380,7 @@ class _KeycapBadge extends StatelessWidget {
       child: Text(
         label,
         style: BiliTheme.textStyle(
-          fontSize: 11.5,
+          fontSize: 12.5,
           fontWeight: FontWeight.w700,
           color: theme.colorScheme.onSurface,
           fontFeatures: const [FontFeature.tabularFigures()],

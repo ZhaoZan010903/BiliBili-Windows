@@ -33,7 +33,10 @@ $versionSource = Join-Path $buildDir "Version.cs"
 [assembly: System.Reflection.AssemblyFileVersion("$fileVersion")]
 [assembly: System.Reflection.AssemblyInformationalVersion("$appVersion")]
 namespace BiliBiliSetup {
-    public static partial class Program { public const string AppVersion = "$appVersion"; }
+    public static partial class Program {
+        public const string AppVersion = "$appVersion";
+        public const long EstimatedInstallKB = 0L;
+    }
 }
 "@ | Set-Content -LiteralPath $versionSource -Encoding UTF8
 $manifest = Join-Path $buildDir "app.manifest"
@@ -43,8 +46,23 @@ $icoFile = Join-Path $assetDir "bili_setup.ico"
 $heroWelcome = Join-Path $assetDir "hero_welcome.jpg"
 $heroInstalling = Join-Path $assetDir "hero_installing.jpg"
 
+# Embed the allowlist in both executables. An editable file in the destination
+# must never control which paths the uninstaller can remove.
+$fileList = Join-Path $buildDir "InstalledFiles.txt"
+$releaseFiles = Get-ChildItem -LiteralPath $releaseDir -Recurse -Force -File
+foreach ($file in @("bili_windows.exe", "flutter_windows.dll")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $releaseDir $file) -PathType Leaf)) {
+        throw "Missing release file: $file"
+    }
+}
+$names = @($releaseFiles | ForEach-Object { $_.FullName.Substring($releaseDir.Length + 1) })
+$names += @("Uninstall.exe", "bili_setup.ico")
+$names | Sort-Object -Unique | Set-Content -LiteralPath $fileList -Encoding UTF8
+
 $refs = @(
+    "/codepage:65001",
     $versionSource,
+    "/resource:$fileList,InstalledFiles.txt",
     "/r:$wpfDir\PresentationCore.dll",
     "/r:$wpfDir\PresentationFramework.dll",
     "/r:$wpfDir\WindowsBase.dll",
@@ -83,6 +101,10 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 Copy-Item -Path "$releaseDir\*" -Destination $stageDir -Recurse -Force
 Copy-Item -Path $uninstExe -Destination (Join-Path $stageDir "Uninstall.exe") -Force
 Copy-Item -Path $icoFile -Destination (Join-Path $stageDir "bili_setup.ico") -Force
+$bytes = (Get-ChildItem -LiteralPath $stageDir -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum
+$sizeKB = [Math]::Ceiling($bytes / 1KB)
+(Get-Content -Raw -LiteralPath $versionSource).Replace('EstimatedInstallKB = 0L', "EstimatedInstallKB = ${sizeKB}L") |
+    Set-Content -LiteralPath $versionSource -Encoding UTF8
 
 $payloadZip = Join-Path $buildDir "payload.zip"
 if (Test-Path $payloadZip) { Remove-Item -Force $payloadZip }

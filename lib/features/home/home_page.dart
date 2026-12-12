@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+
 import '../../core/api/feed_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
@@ -22,6 +23,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  final _recommendKey = GlobalKey<_RecommendTabState>();
   int _activeTabIndex = 0;
 
   @override
@@ -53,7 +55,7 @@ class _HomePageState extends State<HomePage>
     return Column(
       children: [
         Container(
-          height: 48,
+          height: 52,
           // 10px container padding + 14px tab labelPadding = 24px optical left edge
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
@@ -65,17 +67,34 @@ class _HomePageState extends State<HomePage>
             ),
           ),
           alignment: Alignment.centerLeft,
-          child: TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            labelPadding: const EdgeInsets.symmetric(horizontal: 14),
-            tabs: const [
-              Tab(text: '推荐'),
-              Tab(text: '热门'),
-              Tab(text: '排行榜'),
-              Tab(text: '番剧影视'),
-              Tab(text: '直播'),
+          child: Row(
+            children: [
+              Expanded(
+                child: TabBar(
+                  controller: _tabController,
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 14),
+                  tabs: const [
+                    Tab(text: '推荐'),
+                    Tab(text: '热门'),
+                    Tab(text: '排行榜'),
+                    Tab(text: '番剧影视'),
+                    Tab(text: '直播'),
+                  ],
+                ),
+              ),
+              if (_activeTabIndex == 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, right: 14),
+                  child: _RefreshFeedButton(
+                    onRefresh: () async {
+                      await _recommendKey.currentState?._loadRecommend(
+                        isRefresh: true,
+                      );
+                    },
+                  ),
+                ),
             ],
           ),
         ),
@@ -85,7 +104,7 @@ class _HomePageState extends State<HomePage>
             children: [
               TickerMode(
                 enabled: _activeTabIndex == 0,
-                child: const _RecommendTab(),
+                child: _RecommendTab(key: _recommendKey),
               ),
               TickerMode(
                 enabled: _activeTabIndex == 1,
@@ -112,7 +131,7 @@ class _HomePageState extends State<HomePage>
 }
 
 class _RecommendTab extends StatefulWidget {
-  const _RecommendTab();
+  const _RecommendTab({super.key});
 
   @override
   State<_RecommendTab> createState() => _RecommendTabState();
@@ -129,7 +148,9 @@ class _RecommendTabState extends State<_RecommendTab>
   int _loadSeq = 0;
   int _freshIdx = 1;
   int? _lastAuthMid;
-  double _refreshTurns = 0;
+  bool _autoLoad = true;
+  int _feedRevision = 0;
+  final Set<String> _seenBvids = {};
   String? _error;
 
   @override
@@ -162,7 +183,8 @@ class _RecommendTabState extends State<_RecommendTab>
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
-    if (_scrollController.position.pixels >=
+    if (_autoLoad &&
+        _scrollController.position.pixels >=
             _scrollController.position.maxScrollExtent - 320 &&
         !_loadingMore &&
         !_loading &&
@@ -179,34 +201,48 @@ class _RecommendTabState extends State<_RecommendTab>
     final seq = ++_loadSeq;
     final targetIdx = isRefresh ? _freshIdx : 1;
     setState(() {
-      _loading = true;
+      if (force) {
+        _items.clear();
+        _seenBvids.clear();
+      }
+      _loading = _items.isEmpty;
       _loadingMore = false;
       _requestInFlight = true;
-      _didInitialAnimate = false;
       _error = null;
     });
     try {
-      final list =
-          await FeedApi.fetchRecommend(freshIdx: targetIdx, pageSize: 24);
+      final list = await FeedApi.fetchRecommend(
+        freshIdx: targetIdx,
+        pageSize: 24,
+      );
       if (!mounted || seq != _loadSeq) return;
+      if (list.isEmpty) {
+        setState(() {
+          _requestInFlight = false;
+          _loading = false;
+          _error = '暂时没有新推荐';
+        });
+        if (_items.isNotEmpty) BiliToast.show(context, _error!);
+        return;
+      }
       setState(() {
+        _feedRevision++;
+        _didInitialAnimate = false;
+        _autoLoad = true;
+        _seenBvids.clear();
         _items
           ..clear()
-          ..addAll(list);
+          ..addAll(list.where((item) => _seenBvids.add(item.bvid)));
         _loading = false;
         _requestInFlight = false;
         _freshIdx = targetIdx + 1;
       });
-      if (_scrollController.hasClients) {
+      if (_scrollController.hasClients && _scrollController.offset != 0) {
         _scrollController.jumpTo(0);
       }
-      if (list.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && seq == _loadSeq) {
-            _didInitialAnimate = true;
-          }
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && seq == _loadSeq) _didInitialAnimate = true;
+      });
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
       setState(() {
@@ -214,6 +250,7 @@ class _RecommendTabState extends State<_RecommendTab>
         _requestInFlight = false;
         _error = FormatUtils.friendlyError(e);
       });
+      if (_items.isNotEmpty) BiliToast.show(context, _error!, isError: true);
     }
   }
 
@@ -223,26 +260,31 @@ class _RecommendTabState extends State<_RecommendTab>
     final targetIdx = _freshIdx;
     setState(() => _loadingMore = true);
     try {
-      final list =
-          await FeedApi.fetchRecommend(freshIdx: targetIdx, pageSize: 20);
+      final list = await FeedApi.fetchRecommend(
+        freshIdx: targetIdx,
+        pageSize: 20,
+      );
       if (!mounted || seq != _loadSeq) return;
-      final existing = _items.map((e) => e.bvid).toSet();
-      final dedup = list.where((e) => existing.add(e.bvid)).toList();
+      final dedup = list.where((e) => _seenBvids.add(e.bvid)).toList();
       setState(() {
         _items.addAll(dedup);
+        _autoLoad = dedup.isNotEmpty;
         _freshIdx = targetIdx + 1;
         _loadingMore = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted || seq != _loadSeq) return;
-      setState(() => _loadingMore = false);
+      setState(() {
+        _loadingMore = false;
+        _autoLoad = false;
+      });
+      BiliToast.show(context, FormatUtils.friendlyError(error), isError: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final reduce = BiliMotion.reduceMotion(context);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final swapIn = BiliMotion.resolveDuration(
       context,
@@ -268,7 +310,7 @@ class _RecommendTabState extends State<_RecommendTab>
       );
     } else {
       body = LayoutBuilder(
-        key: ValueKey('rec_grid_$_loadSeq'),
+        key: const ValueKey('rec_grid'),
         builder: (context, constraints) {
           final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
           return Scrollbar(
@@ -277,7 +319,7 @@ class _RecommendTabState extends State<_RecommendTab>
               onRefresh: () => _loadRecommend(isRefresh: true),
               child: CustomScrollView(
                 controller: _scrollController,
-                scrollCacheExtent: const ScrollCacheExtent.pixels(700),
+                scrollCacheExtent: const ScrollCacheExtent.pixels(360),
                 slivers: [
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
@@ -286,6 +328,7 @@ class _RecommendTabState extends State<_RecommendTab>
                         (context, index) {
                           final video = _items[index];
                           return BiliStaggerItem(
+                            key: ValueKey((_feedRevision, video.bvid)),
                             index: index,
                             enabled: !_didInitialAnimate,
                             child: VideoCard(
@@ -341,7 +384,7 @@ class _RecommendTabState extends State<_RecommendTab>
                                   key: const ValueKey('rec_more'),
                                   onPressed: _loadMore,
                                   icon: const Icon(Icons.expand_more),
-                                  label: const Text('加载更多推荐'),
+                                  label: Text(_autoLoad ? '加载更多推荐' : '点击继续加载'),
                                 ),
                         ),
                       ),
@@ -360,134 +403,93 @@ class _RecommendTabState extends State<_RecommendTab>
         AnimatedSwitcher(
           duration: swapIn,
           reverseDuration: swapOut,
+          layoutBuilder: _feedLayout,
           switchInCurve: BiliMotion.easeOutExpo,
           switchOutCurve: BiliMotion.easeOutExit,
           child: body,
         ),
-        // Official Bilibili right-edge floating tool stack (回到顶部 + 40px vertical 换一换)
+        if (!_loading && _requestInFlight)
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: LinearProgressIndicator(minHeight: 2),
+          ),
         Positioned(
           right: 20,
           bottom: 20,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              BiliBackToTopButton(controller: _scrollController),
-              const SizedBox(height: 8),
-              _FloatingRefreshButton(
-                enabled: !_loading,
-                turns: reduce ? 0 : _refreshTurns,
-                onTap: () {
-                  if (!reduce) {
-                    setState(() => _refreshTurns += 1.0);
-                  }
-                  _loadRecommend(isRefresh: true);
-                },
-              ),
-            ],
-          ),
+          child: BiliBackToTopButton(controller: _scrollController),
         ),
       ],
     );
   }
 }
 
-class _FloatingRefreshButton extends StatefulWidget {
-  final bool enabled;
-  final double turns;
-  final VoidCallback onTap;
+class _RefreshFeedButton extends StatefulWidget {
+  final Future<void> Function() onRefresh;
 
-  const _FloatingRefreshButton({
-    required this.enabled,
-    required this.turns,
-    required this.onTap,
-  });
+  const _RefreshFeedButton({required this.onRefresh});
 
   @override
-  State<_FloatingRefreshButton> createState() => _FloatingRefreshButtonState();
+  State<_RefreshFeedButton> createState() => _RefreshFeedButtonState();
 }
 
-class _FloatingRefreshButtonState extends State<_FloatingRefreshButton> {
-  bool _hovered = false;
+class _RefreshFeedButtonState extends State<_RefreshFeedButton> {
+  double _turns = 0;
+  bool _busy = false;
+
+  Future<void> _refresh() async {
+    if (_busy) return;
+    setState(() {
+      _turns++;
+      _busy = true;
+    });
+    try {
+      await widget.onRefresh();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final primary = theme.colorScheme.primary;
-    final activeHover = _hovered && widget.enabled;
-    final fg = activeHover ? primary : theme.colorScheme.onSurface;
-
-    return BiliTooltip(
-      message: '换一换',
-      preferBelow: false,
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: BiliPressScale(
-          semanticLabel: '换一换',
-          enabled: widget.enabled,
-          onTap: widget.enabled ? widget.onTap : null,
-          child: AnimatedContainer(
-            duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
-            curve: BiliMotion.easeOutExpo,
-            width: 40,
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            decoration: BoxDecoration(
-              color: activeHover
-                  ? (isDark ? BiliTheme.darkFill : BiliTheme.lightBg)
-                  : (isDark ? BiliTheme.darkCard : BiliTheme.lightCanvas),
-              borderRadius: BorderRadius.circular(BiliTheme.rMd),
-              border: Border.all(
-                color: activeHover
-                    ? primary.withValues(alpha: 0.48)
-                    : (isDark ? BiliTheme.darkDivider : BiliTheme.lightDivider),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(
-                    alpha: activeHover
-                        ? (isDark ? 0.42 : 0.13)
-                        : (isDark ? 0.30 : 0.08),
-                  ),
-                  blurRadius: activeHover ? 14 : 10,
-                  offset: Offset(0, activeHover ? 4 : 3),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedRotation(
-                  turns: widget.turns,
-                  duration: BiliMotion.resolveDuration(
-                    context,
-                    const Duration(milliseconds: 250),
-                  ),
-                  curve: BiliMotion.easeOutExpo,
-                  child: BiliRefreshVectorIcon(
-                    color: fg,
-                    size: 15,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  '换\n一\n换',
-                  textAlign: TextAlign.center,
-                  style: BiliTheme.textStyle(
-                    fontSize: 11,
-                    height: 1.2,
-                    fontWeight: FontWeight.w400,
-                    color: fg,
-                  ),
-                ),
-              ],
-            ),
+    return BiliPressScale(
+      child: TextButton.icon(
+        style: TextButton.styleFrom(
+          foregroundColor: theme.colorScheme.onSurfaceVariant,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          backgroundColor: theme.colorScheme.surfaceContainerHighest,
+          minimumSize: const Size(0, 32),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(BiliTheme.rMd),
           ),
         ),
+        onPressed: _busy ? null : _refresh,
+        icon: AnimatedRotation(
+          turns: _turns,
+          duration: BiliMotion.resolveDuration(
+            context,
+            const Duration(milliseconds: 380),
+          ),
+          curve: BiliMotion.easeOutQuint,
+          child: BiliRefreshVectorIcon(
+            color: _busy
+                ? theme.colorScheme.primary
+                : theme.colorScheme.onSurfaceVariant,
+            size: 16,
+          ),
+        ),
+        label: const Text('换一换'),
       ),
     );
   }
 }
+
+// Keep a single ScrollPosition attached to each tab, including rapid switches
+// between a skeleton and a cached response. Only the incoming view fades in.
+Widget _feedLayout(Widget? current, List<Widget> previous) =>
+    current ?? const SizedBox.shrink();
 
 class _PopularTab extends StatefulWidget {
   const _PopularTab();
@@ -587,10 +589,11 @@ class _PopularTabState extends State<_PopularTab>
       setState(() {
         _loading = false;
         _loadingMore = false;
-        if (!append) {
-          _error = FormatUtils.friendlyError(e);
-        }
+        if (!append) _error = FormatUtils.friendlyError(e);
       });
+      if (append) {
+        BiliToast.show(context, FormatUtils.friendlyError(e), isError: true);
+      }
     }
   }
 
@@ -614,11 +617,18 @@ class _PopularTabState extends State<_PopularTab>
         itemCount: 12,
         padding: EdgeInsets.fromLTRB(24, 12, 24, 16),
       );
-    } else if (_error != null && _items.isEmpty) {
+    } else if (_error != null) {
       content = _ErrorRetryView(
         key: const ValueKey('pop_error'),
         message: _error!,
         onRetry: _loadData,
+      );
+    } else if (_items.isEmpty) {
+      content = BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '当前分类暂无内容',
+        actionLabel: '重新加载',
+        onAction: _loadData,
       );
     } else {
       content = LayoutBuilder(
@@ -783,6 +793,7 @@ class _PopularTabState extends State<_PopularTab>
               AnimatedSwitcher(
                 duration: swapIn,
                 reverseDuration: swapOut,
+                layoutBuilder: _feedLayout,
                 switchInCurve: BiliMotion.easeOutExpo,
                 switchOutCurve: BiliMotion.easeOutExit,
                 child: content,
@@ -888,11 +899,18 @@ class _RankingTabState extends State<_RankingTab>
         itemCount: 12,
         padding: EdgeInsets.fromLTRB(24, 12, 24, 24),
       );
-    } else if (_error != null && _items.isEmpty) {
+    } else if (_error != null) {
       content = _ErrorRetryView(
         key: const ValueKey('rank_error'),
         message: _error!,
         onRetry: _loadRanking,
+      );
+    } else if (_items.isEmpty) {
+      content = BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '当前分类暂无内容',
+        actionLabel: '重新加载',
+        onAction: _loadRanking,
       );
     } else {
       content = LayoutBuilder(
@@ -949,7 +967,7 @@ class _RankingTabState extends State<_RankingTab>
     return Column(
       children: [
         SizedBox(
-          height: 50,
+          height: 38 + 16 * textScale,
           child: ListView.separated(
             controller: _chipScrollController,
             scrollDirection: Axis.horizontal,
@@ -978,6 +996,7 @@ class _RankingTabState extends State<_RankingTab>
               AnimatedSwitcher(
                 duration: swapIn,
                 reverseDuration: swapOut,
+                layoutBuilder: _feedLayout,
                 switchInCurve: BiliMotion.easeOutExpo,
                 switchOutCurve: BiliMotion.easeOutExit,
                 child: content,
@@ -1082,10 +1101,11 @@ class _BangumiTabState extends State<_BangumiTab>
       setState(() {
         _loading = false;
         _loadingMore = false;
-        if (!append) {
-          _error = FormatUtils.friendlyError(e);
-        }
+        if (!append) _error = FormatUtils.friendlyError(e);
       });
+      if (append) {
+        BiliToast.show(context, FormatUtils.friendlyError(e), isError: true);
+      }
     }
   }
 
@@ -1109,11 +1129,18 @@ class _BangumiTabState extends State<_BangumiTab>
         itemCount: 12,
         padding: EdgeInsets.fromLTRB(24, 12, 24, 16),
       );
-    } else if (_error != null && _items.isEmpty) {
+    } else if (_error != null) {
       content = _ErrorRetryView(
         key: const ValueKey('bgm_error'),
         message: _error!,
         onRetry: _loadData,
+      );
+    } else if (_items.isEmpty) {
+      content = BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '当前分类暂无内容',
+        actionLabel: '重新加载',
+        onAction: _loadData,
       );
     } else {
       content = LayoutBuilder(
@@ -1195,7 +1222,7 @@ class _BangumiTabState extends State<_BangumiTab>
     return Column(
       children: [
         SizedBox(
-          height: 50,
+          height: 38 + 16 * textScale,
           child: ListView.separated(
             controller: _chipScrollController,
             scrollDirection: Axis.horizontal,
@@ -1224,6 +1251,7 @@ class _BangumiTabState extends State<_BangumiTab>
               AnimatedSwitcher(
                 duration: swapIn,
                 reverseDuration: swapOut,
+                layoutBuilder: _feedLayout,
                 switchInCurve: BiliMotion.easeOutExpo,
                 switchOutCurve: BiliMotion.easeOutExit,
                 child: content,
@@ -1328,8 +1356,9 @@ class _BangumiPosterCardState extends State<_BangumiPosterCard> {
                               ),
                               decoration: BoxDecoration(
                                 color: BiliTheme.biliPink,
-                                borderRadius:
-                                    BorderRadius.circular(BiliTheme.rXs),
+                                borderRadius: BorderRadius.circular(
+                                  BiliTheme.rXs,
+                                ),
                               ),
                               child: Text(
                                 item.badge,
@@ -1337,7 +1366,7 @@ class _BangumiPosterCardState extends State<_BangumiPosterCard> {
                                 overflow: TextOverflow.ellipsis,
                                 style: BiliTheme.textStyle(
                                   color: Colors.white,
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w700,
                                   height: 1.15,
                                 ),
@@ -1390,11 +1419,12 @@ class _BangumiPosterCardState extends State<_BangumiPosterCard> {
                 duration: hoverDuration,
                 curve: BiliMotion.easeOutExpo,
                 style: BiliTheme.textStyle(
-                  fontSize: 13.5,
+                  fontSize: 14,
                   fontWeight: FontWeight.w700,
                   height: 1.35,
-                  color:
-                      _hovered ? linkHoverColor : theme.colorScheme.onSurface,
+                  color: _hovered
+                      ? linkHoverColor
+                      : theme.colorScheme.onSurface,
                 ),
                 child: Text(
                   FormatUtils.safeText(item.title, ''),
@@ -1413,7 +1443,7 @@ class _BangumiPosterCardState extends State<_BangumiPosterCard> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: BiliTheme.textStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             height: 1.25,
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -1515,10 +1545,11 @@ class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
       setState(() {
         _loading = false;
         _loadingMore = false;
-        if (!append) {
-          _error = FormatUtils.friendlyError(e);
-        }
+        if (!append) _error = FormatUtils.friendlyError(e);
       });
+      if (append) {
+        BiliToast.show(context, FormatUtils.friendlyError(e), isError: true);
+      }
     }
   }
 
@@ -1543,11 +1574,18 @@ class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
         padding: EdgeInsets.fromLTRB(24, 12, 24, 16),
         extraInfoHeight: 8.0,
       );
-    } else if (_error != null && _rooms.isEmpty) {
+    } else if (_error != null) {
       content = _ErrorRetryView(
         key: const ValueKey('live_error'),
         message: _error!,
         onRetry: _loadRooms,
+      );
+    } else if (_rooms.isEmpty) {
+      content = BiliEmptyStateIllustration(
+        type: BiliEmptyIllustrationType.empty,
+        message: '当前分类暂无内容',
+        actionLabel: '重新加载',
+        onAction: _loadRooms,
       );
     } else {
       content = LayoutBuilder(
@@ -1629,7 +1667,7 @@ class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
     return Column(
       children: [
         SizedBox(
-          height: 50,
+          height: 38 + 16 * textScale,
           child: ListView.separated(
             controller: _chipScrollController,
             scrollDirection: Axis.horizontal,
@@ -1658,6 +1696,7 @@ class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
               AnimatedSwitcher(
                 duration: swapIn,
                 reverseDuration: swapOut,
+                layoutBuilder: _feedLayout,
                 switchInCurve: BiliMotion.easeOutExpo,
                 switchOutCurve: BiliMotion.easeOutExit,
                 child: content,
@@ -1693,7 +1732,6 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
-    final linkHoverColor = BiliTheme.linkColorFor(theme.brightness);
     final room = widget.room;
     final areaName = FormatUtils.safeText(room.areaName, '');
     final reduce = BiliMotion.reduceMotion(context);
@@ -1760,22 +1798,23 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
                             ),
                             decoration: BoxDecoration(
                               color: BiliTheme.biliPink,
-                              borderRadius:
-                                  BorderRadius.circular(BiliTheme.rXs),
+                              borderRadius: BorderRadius.circular(
+                                BiliTheme.rXs,
+                              ),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const BiliLiveEqualizerIcon(
                                   color: Colors.white,
-                                  size: 11,
+                                  size: 13,
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
                                   '直播中',
                                   style: BiliTheme.textStyle(
                                     color: Colors.white,
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     height: 1.15,
                                   ),
@@ -1811,7 +1850,7 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
                                       overflow: TextOverflow.ellipsis,
                                       style: BiliTheme.textStyle(
                                         color: Colors.white,
-                                        fontSize: 11.5,
+                                        fontSize: 12.5,
                                         height: 1.15,
                                       ),
                                     ),
@@ -1819,22 +1858,35 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
                                 else
                                   const Spacer(),
                                 const SizedBox(width: 8),
-                                const Icon(
-                                  Icons.local_fire_department_rounded,
-                                  color: Colors.white,
-                                  size: 12.5,
-                                ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  room.watchedText.isNotEmpty
-                                      ? room.watchedText
-                                      : FormatUtils.formatCount(room.online),
-                                  style: BiliTheme.textStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    height: 1.15,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
+                                Expanded(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: [
+                                      const Icon(
+                                        Icons.local_fire_department_rounded,
+                                        color: Colors.white,
+                                        size: 15,
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Flexible(
+                                        child: Text(
+                                          room.watchedText.isNotEmpty
+                                              ? room.watchedText
+                                              : FormatUtils.formatCount(
+                                                  room.online,
+                                                ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: BiliTheme.textStyle(
+                                            color: Colors.white,
+                                            fontSize: 12.5,
+                                            height: 1.15,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -1848,28 +1900,14 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
                 ),
               ),
               const SizedBox(height: 8),
-              AnimatedDefaultTextStyle(
-                duration: hoverDuration,
-                curve: BiliMotion.easeOutExpo,
-                style: (theme.textTheme.titleSmall ??
-                        BiliTheme.textStyle(fontSize: 14, height: 20 / 14))
-                    .copyWith(
-                  fontFamily: BiliTheme.fontFamily,
-                  fontFamilyFallback: BiliTheme.fontFallback,
-                  leadingDistribution: TextLeadingDistribution.even,
-                  color:
-                      _hovered ? linkHoverColor : theme.colorScheme.onSurface,
-                ),
-                child: Text(
-                  FormatUtils.safeText(room.title, ''),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              VideoCardTitle(
+                title: FormatUtils.safeText(room.title, ''),
+                hovered: _hovered,
               ),
               const SizedBox(height: 5),
               Row(
                 children: [
-                  BiliAvatar(url: room.face, radius: 9),
+                  BiliAvatar(url: room.face, radius: 10),
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
@@ -1877,8 +1915,8 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: BiliTheme.textStyle(
-                        fontSize: 12,
-                        height: 16 / 12,
+                        fontSize: 13,
+                        height: 18 / 13,
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),

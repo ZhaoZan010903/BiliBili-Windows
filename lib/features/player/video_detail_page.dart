@@ -16,6 +16,7 @@ import '../../models/user_models.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_comment_section.dart';
 import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import 'bili_video_player.dart';
 import 'danmaku_overlay.dart';
@@ -28,6 +29,8 @@ class VideoDetailPage extends StatefulWidget {
   final int? initialCid;
   final String? initialTitle;
   final String? initialCover;
+  final int? targetRpid;
+  final int? targetRootRpid;
 
   const VideoDetailPage({
     super.key,
@@ -36,6 +39,8 @@ class VideoDetailPage extends StatefulWidget {
     this.initialCid,
     this.initialTitle,
     this.initialCover,
+    this.targetRpid,
+    this.targetRootRpid,
   });
 
   @override
@@ -78,6 +83,10 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   bool _disposed = false;
 
   late final TabController _sideTabController;
+  final _sidePanelKey = GlobalKey();
+  int? _targetRpid;
+  Timer? _dmSearchDebounce;
+  final _votingDanmakus = <int>{};
   late final BiliTripleActionController _tripleCtrl;
 
   // Apple WWDC 2D Fluid PiP Spring Physics + Reveal Animation
@@ -174,7 +183,9 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     _activeCid = widget.initialCid ?? 0;
     _currentQn = AppState.instance.defaultQuality;
     _selectedCodec = AppState.instance.preferredCodec;
+    _targetRpid = widget.targetRpid;
     _sideTabController = TabController(
+      initialIndex: _targetRpid == null ? 0 : 1,
       length: 3,
       vsync: this,
       animationDuration: const Duration(milliseconds: 200),
@@ -236,6 +247,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     _removeDmStyleOverlay();
     _tripleCtrl.removeListener(_onTripleCtrlChanged);
     _mainScrollCtrl.removeListener(_onMainScroll);
+    _dmSearchDebounce?.cancel();
     _dmSearchCtrl.removeListener(_onDmSearchChanged);
     _miniSpringX.dispose();
     _miniSpringY.dispose();
@@ -307,20 +319,39 @@ class _VideoDetailPageState extends State<VideoDetailPage>
 
   void _onDmSearchChanged() {
     final q = _dmSearchCtrl.text.trim();
+    _dmSearchDebounce?.cancel();
     if (q == _dmSearchQuery) return;
-    setState(() {
-      _dmSearchQuery = q;
-      _rebuildFilteredDanmakus();
-    });
+    void update() {
+      if (!mounted) return;
+      setState(() {
+        _dmSearchQuery = q;
+        _rebuildFilteredDanmakus();
+      });
+    }
+    if (q.isEmpty || _danmakus.length < 500) {
+      update();
+    } else {
+      _dmSearchDebounce = Timer(const Duration(milliseconds: 120), update);
+    }
   }
 
   void _rebuildFilteredDanmakus() {
     final lower = _dmSearchQuery.toLowerCase();
+    // VideoApi delivers time-ordered segments. Reuse them until a different
+    // filter or order is requested, without sorting again on every refresh.
+    if (lower.isEmpty && _dmSortField == _DmSortField.time && _dmSortAsc) {
+      _filteredDanmakus = _danmakus;
+      return;
+    }
     final list = lower.isEmpty
         ? List<DanmakuItem>.from(_danmakus)
         : _danmakus
             .where((d) => d.text.toLowerCase().contains(lower))
             .toList();
+    if (_dmSortField == _DmSortField.time) {
+      _filteredDanmakus = _dmSortAsc ? list : list.reversed.toList();
+      return;
+    }
     list.sort((a, b) {
       final cmp = switch (_dmSortField) {
         _DmSortField.time => a.timeSec.compareTo(b.timeSec),
@@ -345,6 +376,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   }
 
   void _switchVideo(String bvid, {int? aid, int? cid}) {
+    _targetRpid = null;
     _loadVideo(bvid, preferredCid: cid, fallbackAid: aid);
     if (_mainScrollCtrl.hasClients && _mainScrollCtrl.offset > 0) {
       unawaited(
@@ -374,6 +406,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     setState(() {
       _bvid = bvid;
       _fallbackAid = fallbackAid;
+      _detail = null;
       _loadingDetail = true;
       _detailError = null;
       _loadingStream = true;
@@ -386,6 +419,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _danmakus = const [];
       _filteredDanmakus = const [];
       _likedDmIds.clear();
+      _votingDanmakus.clear();
       _highEnergyCurve = const [];
       _videoShot = null;
       _playerV2 = const PlayerV2Info();
@@ -422,6 +456,19 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         _loadingDetail = false;
       });
 
+      if (_targetRpid != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || dSeq != _detailSeq || _targetRpid == null) return;
+          final panel = _sidePanelKey.currentContext;
+          // In compact layouts the tabs live below the video. Keep that
+          // first jump free of the automatic floating player.
+          if (panel == null || Scrollable.maybeOf(panel, axis: Axis.vertical) == null) return;
+          _miniPlayerDismissed = true;
+          Scrollable.ensureVisible(panel,
+              duration: BiliMotion.resolveDuration(context, BiliMotion.drawer),
+              curve: BiliMotion.easeOutExpo);
+        });
+      }
       await Future.wait([
         _loadStream(detail.bvid, cid, _currentQn, streamSeq: sSeq),
         _loadDanmaku(
@@ -952,7 +999,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                           Text(
                             '${FormatUtils.formatCount((detail.ownerFans + _followDelta).clamp(0, 999999999))} 粉丝',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                               fontFeatures: const [FontFeature.tabularFigures()],
                             ),
@@ -1036,58 +1083,31 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     final targetCid = _activeCid;
     if (!await _ensureLogin()) return;
     if (!mounted || _bvid != targetBvid || _activeCid != targetCid) return;
+    if (!_votingDanmakus.add(item.dmid)) return;
+    final seq = _mediaSeq;
     final nextLiked = !_likedDmIds.contains(item.dmid);
-    setState(() {
-      if (nextLiked) {
-        _likedDmIds.add(item.dmid);
-      } else {
-        _likedDmIds.remove(item.dmid);
-      }
-      _danmakus = _danmakus
-          .map(
-            (d) => d.dmid == item.dmid
-                ? d.copyWith(
-                    likeCount: (d.likeCount + (nextLiked ? 1 : -1))
-                        .clamp(0, 999999999),
-                  )
-                : d,
-          )
-          .toList();
-      _rebuildFilteredDanmakus();
-    });
+    void setLiked(bool liked) {
+      setState(() {
+        if (liked) {
+          _likedDmIds.add(item.dmid);
+        } else {
+          _likedDmIds.remove(item.dmid);
+        }
+      });
+    }
+
+    setLiked(nextLiked);
     try {
-      await VideoApi.likeDanmaku(
-        cid: targetCid,
-        dmid: item.dmid,
-        like: nextLiked,
-      );
-      if (!mounted) return;
-      if (_bvid == targetBvid && _activeCid == targetCid) {
+      await VideoApi.likeDanmaku(cid: targetCid, dmid: item.dmid, like: nextLiked);
+      if (mounted && seq == _mediaSeq) {
         _toast(nextLiked ? '已点赞弹幕' : '已取消弹幕点赞');
       }
     } catch (e) {
-      if (!mounted) return;
-      if (_bvid == targetBvid && _activeCid == targetCid) {
-        setState(() {
-          if (nextLiked) {
-            _likedDmIds.remove(item.dmid);
-          } else {
-            _likedDmIds.add(item.dmid);
-          }
-          _danmakus = _danmakus
-              .map(
-                (d) => d.dmid == item.dmid
-                    ? d.copyWith(
-                        likeCount: (d.likeCount + (nextLiked ? -1 : 1))
-                            .clamp(0, 999999999),
-                      )
-                    : d,
-              )
-              .toList();
-          _rebuildFilteredDanmakus();
-        });
-      }
+      if (!mounted || seq != _mediaSeq) return;
+      setLiked(!nextLiked);
       _toast(FormatUtils.friendlyError(e, '弹幕点赞失败'), isError: true);
+    } finally {
+      if (seq == _mediaSeq) _votingDanmakus.remove(item.dmid);
     }
   }
 
@@ -1156,9 +1176,18 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       );
       _danmakuController.addInstantDanmaku(newItem);
       setState(() {
-        final next = List<DanmakuItem>.from(_danmakus)..add(newItem);
-        next.sort((a, b) => a.timeSec.compareTo(b.timeSec));
-        _danmakus = next;
+        // The list is already ordered. Insert after equal timestamps.
+        var low = 0;
+        var high = _danmakus.length;
+        while (low < high) {
+          final mid = (low + high) ~/ 2;
+          if (_danmakus[mid].timeSec <= newItem.timeSec) {
+            low = mid + 1;
+          } else {
+            high = mid;
+          }
+        }
+        _danmakus = List<DanmakuItem>.of(_danmakus)..insert(low, newItem);
         _rebuildFilteredDanmakus();
       });
       if (showToastOnResult) {
@@ -1187,7 +1216,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         fontSize: _dmSendFontSize,
         showToastOnResult: true,
       );
-      if (mounted) _danmakuInput.clear();
+      if (mounted && _danmakuInput.text.trim() == text) _danmakuInput.clear();
     } catch (_) {
       // Preserve user input on login cancel or API error!
     } finally {
@@ -1400,6 +1429,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
       _danmakus = const [];
       _filteredDanmakus = const [];
       _likedDmIds.clear();
+      _votingDanmakus.clear();
       _lastHeartbeatSec = 0;
     });
     _loadStream(_bvid, page.cid, _currentQn, streamSeq: sSeq);
@@ -1960,7 +1990,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color: Colors.white70,
-                                  fontSize: 11.5,
+                                  fontSize: 12.5,
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
@@ -2111,7 +2141,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
           preferredSize: const Size.fromHeight(kToolbarHeight),
           child: Stack(
             children: [
-              AppBar(
+              BiliWindowAppBar(
                 titleSpacing: 0,
                 title: Text(
                   FormatUtils.safeText(
@@ -2138,6 +2168,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 ],
               ),
               Positioned.fill(
+                right: BiliWindowControls.width,
                 child: IgnorePointer(
                   ignoring: !_lightsOff,
                   child: AnimatedOpacity(
@@ -2174,6 +2205,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 : LayoutBuilder(
                     builder: (context, constraints) {
                       final isWide = constraints.maxWidth >= 980;
+                      final panelWidth = (constraints.maxWidth * 0.315).clamp(402.0, 496.0);
                       if (!isWide) {
                         _stageHeight =
                             (constraints.maxWidth * 9 / 16).clamp(220.0, 620.0);
@@ -2190,7 +2222,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                             .clamp(280.0, 680.0);
                       } else {
                         final leftW =
-                            math.max(320.0, constraints.maxWidth - 412 - 36);
+                            math.max(320.0, constraints.maxWidth - panelWidth - 36);
                         _stageHeight = (leftW * 9 / 16).clamp(260.0, 680.0);
                       }
 
@@ -2350,7 +2382,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                             ),
                           ),
                           SizedBox(
-                            width: 412,
+                            width: panelWidth,
                             child: _wrapLightsOffScrim(
                               showLightsOnPill: true,
                               child: Container(
@@ -2509,6 +2541,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
         });
       },
       onLikeDanmaku: _onLikeDanmaku,
+      likedDanmakuIds: _likedDmIds,
       onBlockDanmakuSender: _onBlockDanmakuSender,
       tripleHoldProgressNotifier: _tripleHoldProgressNotifier,
       onTripleShortcutStart: () => _tripleCtrl.startHold(fromKeyboard: true),
@@ -2857,7 +2890,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                 },
               );
 
-              if (constraints.maxWidth >= 520) {
+              if (constraints.maxWidth >= 580 * MediaQuery.textScalerOf(context).scale(1)) {
                 return Row(
                   children: [
                     for (int i = 0; i < tripleItems.length; i++) ...[
@@ -2906,7 +2939,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                       maxLines: _descExpanded ? null : 3,
                       style: theme.textTheme.bodyMedium?.copyWith(height: 1.55),
                     ),
-                    if (detail.desc.length > 90)
+                    if (detail.desc.length > 60 || '\n'.allMatches(detail.desc).length >= 3)
                       Align(
                         alignment: Alignment.centerLeft,
                         child: TextButton(
@@ -2968,12 +3001,15 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   }
 
   Widget _buildSidePanel(ThemeData theme, VideoDetail? detail) {
-    final replyCount =
-        _commentTotal > 0 ? _commentTotal : (detail?.replyCount ?? 0);
+    final replyCount = _commentTotal;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 16;
     return Column(
       children: [
         TabBar(
+          key: _sidePanelKey,
           controller: _sideTabController,
+          isScrollable: largeText,
+          tabAlignment: largeText ? TabAlignment.center : TabAlignment.fill,
           labelPadding: const EdgeInsets.symmetric(horizontal: 6),
           labelStyle: BiliTheme.textStyle(
             fontSize: 13.5,
@@ -2994,7 +3030,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
             ),
             Tab(
               text: _danmakus.isNotEmpty
-                  ? '弹幕列表 (${FormatUtils.formatCount(_danmakus.length)})'
+                  ? '弹幕 (${FormatUtils.formatCount(_danmakus.length)})'
                   : '弹幕列表',
             ),
           ],
@@ -3009,6 +3045,9 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                   ? BiliCommentSection(
                       key: ValueKey('video-comments-${detail.aid}'),
                       oid: detail.aid,
+                      targetRpid: _targetRpid,
+                      targetRootRpid: _targetRpid == null ? null : widget.targetRootRpid,
+                      onTargetDismissed: () => setState(() => _targetRpid = null),
                       ownerMid: detail.ownerMid,
                       ownerName: detail.ownerName,
                       ownerFace: detail.ownerFace,
@@ -3019,13 +3058,8 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                       },
                       onRequireLogin: _ensureLogin,
                       onTotalChanged: (total) {
-                        if (mounted && total != _commentTotal) {
+                        if (mounted && detail.aid == _detail?.aid && total != _commentTotal) {
                           setState(() => _commentTotal = total);
-                        }
-                      },
-                      onCommentPosted: () {
-                        if (mounted) {
-                          setState(() => _commentTotal = replyCount + 1);
                         }
                       },
                     )
@@ -3114,7 +3148,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
@@ -3225,7 +3259,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                       trailing: Text(
                         FormatUtils.formatDuration(p.duration),
                         style: const TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
@@ -3272,7 +3306,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                       trailing: Text(
                         FormatUtils.formatDuration(ep.duration),
                         style: const TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
@@ -3334,7 +3368,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                 color: active ? BiliTheme.biliBlue : muted,
               ),
@@ -3395,7 +3429,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
               Text(
                 '${_filteredDanmakus.length} 条',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   color: muted,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -3440,7 +3474,10 @@ class _VideoDetailPageState extends State<VideoDetailPage>
                     itemExtent: 34,
                     itemCount: _filteredDanmakus.length,
                     itemBuilder: (context, index) {
-                      final item = _filteredDanmakus[index];
+                      final original = _filteredDanmakus[index];
+                      final item = _likedDmIds.contains(original.dmid)
+                          ? original.copyWith(likeCount: original.likeCount + 1)
+                          : original;
                       final isLiked =
                           item.dmid > 0 && _likedDmIds.contains(item.dmid);
                       return _DanmakuListRow(
@@ -3698,7 +3735,7 @@ class _RelatedVideoCardState extends State<_RelatedVideoCard> {
                           FormatUtils.formatDuration(rel.duration),
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 11,
+                            fontSize: 12,
                             fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
@@ -3731,7 +3768,7 @@ class _RelatedVideoCardState extends State<_RelatedVideoCard> {
                     FormatUtils.safeText(rel.ownerName, '未知 UP 主'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: muted),
+                    style: TextStyle(fontSize: 12.5, color: muted),
                   ),
                   const SizedBox(height: 2),
                   Row(
@@ -3741,7 +3778,7 @@ class _RelatedVideoCardState extends State<_RelatedVideoCard> {
                       Text(
                         FormatUtils.formatCount(rel.viewCount),
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: muted,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
@@ -3752,7 +3789,7 @@ class _RelatedVideoCardState extends State<_RelatedVideoCard> {
                       Text(
                         FormatUtils.formatCount(rel.danmakuCount),
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: muted,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
@@ -3897,7 +3934,7 @@ class _DanmakuListRowState extends State<_DanmakuListRow> {
                                 Text(
                                   FormatUtils.formatCount(item.likeCount),
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     color: widget.liked
                                         ? BiliTheme.biliPink
                                         : muted,
@@ -3951,7 +3988,7 @@ class _DanmakuListRowState extends State<_DanmakuListRow> {
                     _formatCtime(item.ctime),
                     textAlign: TextAlign.right,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       color: muted,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -4128,7 +4165,7 @@ class _UpMessageButtonState extends State<_UpMessageButton> {
               const SizedBox(width: 3),
               Text(
                 '发消息',
-                style: BiliTheme.textStyle(fontSize: 11.5, color: fg),
+                style: BiliTheme.textStyle(fontSize: 12.5, color: fg),
               ),
             ],
           ),

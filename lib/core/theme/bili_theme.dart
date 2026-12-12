@@ -50,11 +50,12 @@ class BiliTheme {
 
   static const String fontFamily = 'Microsoft YaHei UI';
   static const List<String> fontFallback = [
-    'Microsoft YaHei',
     'Noto Sans SC',
+    'Microsoft YaHei',
     'PingFang SC',
     'HarmonyOS Sans SC',
     'Segoe UI',
+    'Segoe UI Emoji',
     'sans-serif',
   ];
 
@@ -159,7 +160,7 @@ class BiliTheme {
         letterSpacing: -0.15,
       ),
       titleMedium: textStyle(
-        fontSize: 15.5,
+        fontSize: 16,
         fontWeight: FontWeight.w700,
         color: textColor,
         height: 1.38,
@@ -172,13 +173,13 @@ class BiliTheme {
         height: 20 / 14,
       ),
       bodyLarge: textStyle(
-        fontSize: 14,
+        fontSize: 15,
         fontWeight: FontWeight.w400,
         color: textColor,
         height: 1.5,
       ),
       bodyMedium: textStyle(
-        fontSize: 13.5,
+        fontSize: 14,
         fontWeight: FontWeight.w400,
         color: textColor,
         height: 1.5,
@@ -202,7 +203,7 @@ class BiliTheme {
         height: 1.25,
       ),
       labelSmall: textStyle(
-        fontSize: 11,
+        fontSize: 12,
         fontWeight: FontWeight.w400,
         color: subColor,
         height: 1.2,
@@ -413,7 +414,7 @@ class BiliTheme {
           color: textColor,
         ),
         contentTextStyle: textStyle(
-          fontSize: 13.5,
+          fontSize: 14,
           fontWeight: FontWeight.w400,
           color: subColor,
           height: 1.5,
@@ -434,8 +435,9 @@ class BiliTheme {
         ),
       ),
       tooltipTheme: TooltipThemeData(
-        waitDuration: const Duration(milliseconds: 420),
-        showDuration: const Duration(seconds: 4),
+        waitDuration: const Duration(milliseconds: 520),
+        exitDuration: const Duration(milliseconds: 80),
+        showDuration: const Duration(seconds: 2),
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         verticalOffset: 10,
         decoration: BoxDecoration(
@@ -453,7 +455,7 @@ class BiliTheme {
           ],
         ),
         textStyle: textStyle(
-          fontSize: 11.5,
+          fontSize: 12.5,
           fontWeight: FontWeight.w400,
           color: Colors.white,
         ),

@@ -798,14 +798,18 @@ class VideoApi {
 
   /// Fetches paginated comments (mode: 3 = hot, 2 = latest), preserving UP pinned comments
   /// on page 1 and avoiding cross-endpoint duplicate fallback on subsequent pages.
-  static Future<({
-    List<CommentItem> replies,
-    int total,
-    int nextPage,
-    String nextOffset,
-    bool isEnd,
-  })> fetchComments({
+  static Future<
+    ({
+      List<CommentItem> replies,
+      int total,
+      int nextPage,
+      String nextOffset,
+      bool isEnd,
+    })
+  >
+  fetchComments({
     required int oid,
+    int type = 1,
     int mode = 3,
     int next = 0,
     String offset = '',
@@ -819,7 +823,7 @@ class VideoApi {
           '${BiliConstants.apiBase}/x/v2/reply/wbi/main',
           signWbi: true,
           params: {
-            'type': 1,
+            'type': type,
             'oid': oid,
             'mode': mode,
             'pagination_str': paginationStr,
@@ -833,18 +837,23 @@ class VideoApi {
         final pagReply = cursor['pagination_reply'] is Map
             ? Map<String, dynamic>.from(cursor['pagination_reply'])
             : const <String, dynamic>{};
-        final pinned = isFirstPage ? _extractPinnedComments(data) : <CommentItem>[];
+        final pinned = isFirstPage
+            ? _extractPinnedComments(data)
+            : <CommentItem>[];
         final pinnedIds = pinned.map((e) => e.rpid).toSet();
         final rawReplies = data['replies'] as List? ?? const [];
         final normalReplies = rawReplies
             .whereType<Map>()
             .map((e) => CommentItem.fromJson(Map<String, dynamic>.from(e)))
-            .where((e) => !pinnedIds.contains(e.rpid))
+            .where((e) => e.rpid > 0 && pinnedIds.add(e.rpid))
             .toList();
         final merged = [...pinned, ...normalReplies];
         final total = (cursor['all_count'] as num?)?.toInt() ?? merged.length;
         final nextOffset = pagReply['next_offset']?.toString() ?? '';
-        final isEnd = cursor['is_end'] == true || nextOffset.isEmpty;
+        final isEnd =
+            cursor['is_end'] == true ||
+            nextOffset.isEmpty ||
+            nextOffset == offset;
         if (!isFirstPage || merged.length >= 5 || total <= 5 || isEnd) {
           return (
             replies: merged,
@@ -864,7 +873,7 @@ class VideoApi {
     final json = await _client.getJson(
       '${BiliConstants.apiBase}/x/v2/reply',
       params: {
-        'type': 1,
+        'type': type,
         'oid': oid,
         'sort': mode == 3 ? 2 : 0,
         'pn': page,
@@ -881,7 +890,7 @@ class VideoApi {
     final normalReplies = rawReplies
         .whereType<Map>()
         .map((e) => CommentItem.fromJson(Map<String, dynamic>.from(e)))
-        .where((e) => !pinnedIds.contains(e.rpid))
+        .where((e) => e.rpid > 0 && pinnedIds.add(e.rpid))
         .toList();
     final merged = [...pinned, ...normalReplies];
     return (
@@ -889,19 +898,105 @@ class VideoApi {
       total: (pageInfo['count'] as num?)?.toInt() ?? merged.length,
       nextPage: page + 1,
       nextOffset: '',
-      isEnd: normalReplies.length < 20,
+      // A pinned reply can be in both 'top' and a full page of replies.
+      isEnd: rawReplies.length < 20,
     );
+  }
+
+  /// The detail endpoint accepts a sub-reply as 'root' too. In that case
+  /// data.root.root identifies its actual thread, even without a message hint.
+  static Future<CommentItem> _fetchReplyDetail({
+    required int oid,
+    int type = 1,
+    required int root,
+    required int rpid,
+  }) async {
+    final json = await _client.getJson(
+      '${BiliConstants.apiBase}/x/v2/reply/detail',
+      params: {'type': type, 'oid': oid, 'root': root, 'rpid': rpid, 'ps': 3},
+    );
+    final raw = json['data']?['root'];
+    if (raw is Map) {
+      final item = CommentItem.fromJson(Map<String, dynamic>.from(raw));
+      if (item.rpid == root && item.oid == oid) return item;
+    }
+    throw const BiliApiException(12002, '评论已删除或暂不可见');
+  }
+
+  /// Resolve an exact comment using the server's reply cursor. Never scan
+  /// every page or silently substitute a different comment from the thread.
+  static Future<CommentItem> fetchCommentThread({
+    required int oid,
+    int type = 1,
+    required int targetRpid,
+    int? rootRpid,
+  }) async {
+    CommentItem? root;
+    CommentItem? target;
+    if (rootRpid != null && rootRpid > 0 && rootRpid != targetRpid) {
+      try {
+        root = await _fetchReplyDetail(
+          oid: oid,
+          type: type,
+          root: rootRpid,
+          rpid: targetRpid,
+        );
+        target = root.previewReplies
+            .where(
+              (r) => r.rpid == targetRpid && r.root == rootRpid && r.oid == oid,
+            )
+            .firstOrNull;
+      } on BiliApiException catch (e) {
+        // Some older notifications provide the direct parent as root.
+        if (!const {12002, 12057, 12089}.contains(e.code)) rethrow;
+      }
+    }
+    target ??= await _fetchReplyDetail(
+      oid: oid,
+      type: type,
+      root: targetRpid,
+      rpid: targetRpid,
+    );
+    if (target.root <= 0 || target.root == target.rpid) return target;
+    if (root == null || root.rpid != target.root) {
+      root = await _fetchReplyDetail(
+        oid: oid,
+        type: type,
+        root: target.root,
+        rpid: targetRpid,
+      );
+    }
+    CommentItem? parent;
+    final parentId = target.parent;
+    if (parentId > 0 && parentId != root.rpid && parentId != targetRpid) {
+      parent = root.previewReplies.where((r) => r.rpid == parentId).firstOrNull;
+      if (parent == null) {
+        try {
+          parent = await _fetchReplyDetail(
+            oid: oid,
+            type: type,
+            root: parentId,
+            rpid: parentId,
+          );
+        } on Exception {
+          // A missing parent must not hide the requested reply.
+        }
+      }
+      if (parent?.root != root.rpid || parent?.oid != oid) parent = null;
+    }
+    return root.withVisibleReply(target, directParent: parent);
   }
 
   static Future<List<CommentItem>> fetchSubReplies({
     required int oid,
+    int type = 1,
     required int rootRpid,
     int page = 1,
   }) async {
     final json = await _client.getJson(
       '${BiliConstants.apiBase}/x/v2/reply/reply',
       params: {
-        'type': 1,
+        'type': type,
         'oid': oid,
         'root': rootRpid,
         'pn': page,
@@ -915,66 +1010,91 @@ class VideoApi {
         .toList();
   }
 
-  static Future<void> postComment({
+  static Future<CommentItem?> postComment({
     required int oid,
+    int type = 1,
     required String message,
     int? rootRpid,
     int? parentRpid,
   }) async {
     final data = <String, dynamic>{
-      'type': 1,
+      'type': type,
       'oid': oid,
       'message': message,
       'plat': 1,
     };
     if (rootRpid != null) data['root'] = rootRpid;
     if (parentRpid != null) data['parent'] = parentRpid;
-    await _client.postForm('${BiliConstants.apiBase}/x/v2/reply/add', data: data);
+    final response = await _client.postForm(
+      '${BiliConstants.apiBase}/x/v2/reply/add',
+      data: data,
+    );
+    // Some moderation responses acknowledge submission without a public
+    // reply. A missing preview must never cause the caller to retry the POST.
+    final result = response['data'];
+    if (result is! Map) return null;
+    final raw = result['reply'];
+    if (raw is Map) {
+      try {
+        final item = CommentItem.fromJson(Map<String, dynamic>.from(raw));
+        if (item.rpid > 0 &&
+            item.oid == oid &&
+            item.root == (rootRpid ?? 0) &&
+            item.message.isNotEmpty) {
+          return item;
+        }
+      } catch (_) {
+        // Resolve by ID below when a partial response cannot be decoded.
+      }
+    }
+    final id = int.tryParse('${result['rpid'] ?? result['rpid_str']}');
+    if (id != null && id > 0) {
+      try {
+        return await _fetchReplyDetail(
+          oid: oid,
+          type: type,
+          root: id,
+          rpid: id,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
   }
 
   static Future<void> likeComment({
     required int oid,
+    int type = 1,
     required int rpid,
     required bool like,
   }) async {
     await _client.postForm(
       '${BiliConstants.apiBase}/x/v2/reply/action',
-      data: {
-        'type': 1,
-        'oid': oid,
-        'rpid': rpid,
-        'action': like ? 1 : 0,
-      },
+      data: {'type': type, 'oid': oid, 'rpid': rpid, 'action': like ? 1 : 0},
     );
   }
 
   static Future<void> dislikeComment({
     required int oid,
+    int type = 1,
     required int rpid,
     required bool dislike,
   }) async {
     await _client.postForm(
       '${BiliConstants.apiBase}/x/v2/reply/hate',
-      data: {
-        'type': 1,
-        'oid': oid,
-        'rpid': rpid,
-        'action': dislike ? 1 : 0,
-      },
+      data: {'type': type, 'oid': oid, 'rpid': rpid, 'action': dislike ? 1 : 0},
     );
   }
 
   static Future<void> deleteComment({
     required int oid,
+    int type = 1,
     required int rpid,
   }) async {
     await _client.postForm(
       '${BiliConstants.apiBase}/x/v2/reply/del',
-      data: {
-        'type': 1,
-        'oid': oid,
-        'rpid': rpid,
-      },
+      data: {'type': type, 'oid': oid, 'rpid': rpid},
     );
   }
 

@@ -13,6 +13,7 @@ import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import 'bili_video_player.dart';
 import 'danmaku_overlay.dart';
@@ -1132,7 +1133,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     return PopScope(
       canPop: true,
       child: Scaffold(
-      appBar: AppBar(
+      appBar: BiliWindowAppBar(
         title: Row(
           children: [
             _buildLiveBadge(),

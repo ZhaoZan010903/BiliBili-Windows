@@ -56,6 +56,10 @@ const Color _kPublishDisabledBlue = Color(0xFF7FD6F5);
 /// sidebars ([VideoDetailPage]) and compact slide-out drawers ([ShortVideoPage]).
 class BiliCommentSection extends StatefulWidget {
   final int oid;
+  final int type;
+  final int? targetRpid;
+  final int? targetRootRpid;
+  final VoidCallback? onTargetDismissed;
   final int ownerMid;
   final String ownerName;
   final String ownerFace;
@@ -71,6 +75,10 @@ class BiliCommentSection extends StatefulWidget {
   const BiliCommentSection({
     super.key,
     required this.oid,
+    this.type = 1,
+    this.targetRpid,
+    this.targetRootRpid,
+    this.onTargetDismissed,
     this.ownerMid = 0,
     this.ownerName = '',
     this.ownerFace = '',
@@ -88,7 +96,11 @@ class BiliCommentSection extends StatefulWidget {
   State<BiliCommentSection> createState() => _BiliCommentSectionState();
 }
 
-class _BiliCommentSectionState extends State<BiliCommentSection> {
+class _BiliCommentSectionState extends State<BiliCommentSection>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
   static final Map<int, List<BiliRelationUser>> _followingsCache = {};
   static List<BiliEmotePackage>? _emotePackagesCache;
   static final RegExp _atTriggerRegex = RegExp(r'(^|\s)@([^\s@]{0,20})$');
@@ -111,7 +123,16 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   bool _posting = false;
   String? _error;
   int _loadSeq = 0;
+  int _postSeq = 0;
   int _lastMid = 0;
+
+  final _highlightKey = GlobalKey();
+  int _focusSeq = 0;
+  int? _focusRpid;
+  int? _focusRoot;
+  bool _locating = false;
+  bool _justPosted = false;
+  String? _focusError;
 
   // Reply target: if replying to a top-level comment, root == parent == target.rpid.
   // If replying to a sub-reply, root == rootComment.rpid, parent == sub.rpid.
@@ -139,6 +160,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     _inputCtrl.addListener(_onInputChanged);
     _inputFocus.addListener(_onFocusChanged);
     _listScrollCtrl.addListener(_onListScroll);
+    _setFocusTarget(widget.targetRpid, widget.targetRootRpid);
     if (widget.oid > 0) {
       _loadComments(reset: true);
     }
@@ -148,10 +170,22 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   @override
   void didUpdateWidget(covariant BiliCommentSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.oid != widget.oid) {
+    final changedSource =
+        oldWidget.oid != widget.oid || oldWidget.type != widget.type;
+    final changedTarget =
+        oldWidget.targetRpid != widget.targetRpid ||
+        oldWidget.targetRootRpid != widget.targetRootRpid;
+    if (changedSource ||
+        (changedTarget && (widget.targetRpid != null || _focusRpid != null))) {
       _loadSeq++;
+      _setFocusTarget(widget.targetRpid, widget.targetRootRpid);
+      _atDebounce?.cancel();
+      if (changedSource) {
+        _postSeq++;
+        _posting = false;
+        _inputCtrl.clear();
+      }
       _loading = false;
-      _posting = false;
       _votingRpids.clear();
       _replyTarget = null;
       _replyRootRpid = null;
@@ -191,6 +225,8 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     final nextMid = AppState.instance.currentMid;
     if (nextMid == _lastMid) return;
     _lastMid = nextMid;
+    _postSeq++;
+    _posting = false;
     _emotePackagesCache = null;
     VideoApi.clearEmoteCache();
     _emoteFetchAttempted = false;
@@ -299,7 +335,9 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   }
 
   void _onListScroll() {
-    if (_loading || _isEnd || !_listScrollCtrl.hasClients) return;
+    if (_loading || _isEnd || _error != null || !_listScrollCtrl.hasClients) {
+      return;
+    }
     final pos = _listScrollCtrl.position;
     if (pos.pixels >= pos.maxScrollExtent - 180) {
       _loadComments();
@@ -336,6 +374,97 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
     return _followingsCache[mid] ?? const [];
   }
 
+  void _setFocusTarget(int? rpid, int? root, {bool posted = false}) {
+    _focusSeq++;
+    _focusRpid = rpid != null && rpid > 0 ? rpid : null;
+    _focusRoot = root;
+    _focusError = null;
+    _locating = false;
+    _justPosted = posted;
+  }
+
+  void _dismissTarget() {
+    if (_focusRpid == null) return;
+    _setFocusTarget(null, null);
+    widget.onTargetDismissed?.call();
+  }
+
+  void _revealTarget() {
+    final seq = _focusSeq;
+    if (_listScrollCtrl.hasClients && _listScrollCtrl.offset != 0) {
+      _listScrollCtrl.jumpTo(0);
+    }
+    if (_focusRpid == _focusRoot) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || seq != _focusSeq || !_listScrollCtrl.hasClients) return;
+      final box = _highlightKey.currentContext?.findRenderObject();
+      if (box == null || !box.attached) return;
+      // Only scroll the comment list. Do not move an outer TabBarView or
+      // the video itself when the root has a long caption or pictures.
+      final position = _listScrollCtrl.position;
+      final tall =
+          box is RenderBox && box.size.height > position.viewportDimension;
+      position.ensureVisible(
+        box,
+        alignmentPolicy: tall
+            ? ScrollPositionAlignmentPolicy.explicit
+            : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        duration: BiliMotion.resolveDuration(context, BiliMotion.panel),
+        curve: BiliMotion.easeOutExpo,
+      );
+    });
+  }
+
+  void _showThread(CommentItem thread) {
+    _comments.removeWhere((c) => c.rpid == thread.rpid);
+    _comments.insert(0, thread);
+    _focusRoot = thread.rpid;
+    _focusError = null;
+    _locating = false;
+  }
+
+  Future<void> _locateComment() async {
+    final rpid = _focusRpid;
+    if (rpid == null || widget.oid <= 0) return;
+    final seq = ++_focusSeq;
+    setState(() {
+      _locating = true;
+      _focusError = null;
+    });
+    try {
+      final thread = await VideoApi.fetchCommentThread(
+        type: widget.type,
+        oid: widget.oid,
+        targetRpid: rpid,
+        rootRpid: _focusRoot,
+      );
+      if (!mounted || seq != _focusSeq) return;
+      setState(() => _showThread(thread));
+      _revealTarget();
+    } catch (error) {
+      if (!mounted || seq != _focusSeq) return;
+      setState(() {
+        _locating = false;
+        _focusError = FormatUtils.friendlyError(error, '暂时无法定位评论');
+      });
+      _tryLocalTarget();
+    }
+  }
+
+  void _tryLocalTarget() {
+    final id = _focusRpid;
+    if (id == null || _focusError == null) return;
+    for (final root in _comments) {
+      final sub = root.previewReplies.where((s) => s.rpid == id).firstOrNull;
+      if (root.rpid != id && sub == null) continue;
+      setState(
+        () => _showThread(sub == null ? root : root.withVisibleReply(sub)),
+      );
+      _revealTarget();
+      return;
+    }
+  }
+
   Future<void> _loadComments({bool reset = false}) async {
     if (widget.oid <= 0) return;
     if (!reset && (_loading || _isEnd)) return;
@@ -352,8 +481,18 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
       }
     });
 
+    if (reset) {
+      _locateComment();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || seq != _loadSeq || !_listScrollCtrl.hasClients) return;
+        if (_listScrollCtrl.offset != 0 && _focusRpid == null) {
+          _listScrollCtrl.jumpTo(0);
+        }
+      });
+    }
     try {
       final res = await VideoApi.fetchComments(
+        type: widget.type,
         oid: widget.oid,
         mode: _mode,
         next: reset ? 0 : _nextPage,
@@ -361,16 +500,17 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
       );
       if (!mounted || seq != _loadSeq) return;
       final existing = _comments.map((e) => e.rpid).toSet();
-      final fresh =
-          res.replies.where((e) => !existing.contains(e.rpid)).toList();
+      final fresh = res.replies.where((e) => existing.add(e.rpid)).toList();
       setState(() {
         _comments.addAll(fresh);
         _total = res.total;
         _nextPage = res.nextPage;
         _nextOffset = res.nextOffset;
-        _isEnd = res.isEnd;
+        _isEnd =
+            res.isEnd || (!reset && fresh.isEmpty && res.nextOffset.isEmpty);
         _loading = false;
       });
+      _tryLocalTarget();
       widget.onTotalChanged?.call(res.total);
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
@@ -563,12 +703,19 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   Future<void> _submitComment() async {
     final raw = _inputCtrl.text.trim();
     final oidAtCall = widget.oid;
-    if (raw.isEmpty || _posting || oidAtCall <= 0) return;
-    if (!await _ensureLogin()) return;
-    if (!mounted || widget.oid != oidAtCall) return;
-
     final target = _replyTarget;
     final rootId = _replyRootRpid;
+    if (raw.isEmpty || _posting || oidAtCall <= 0) return;
+    if (!await _ensureLogin()) return;
+    if (!mounted ||
+        widget.oid != oidAtCall ||
+        _posting ||
+        _replyTarget != target ||
+        _inputCtrl.text.trim() != raw) {
+      return;
+    }
+
+    final seq = ++_postSeq;
     // Bilibili expects "回复 @用户名 :正文" when replying to a sub-reply
     final isReplyingSub =
         target != null && rootId != null && target.rpid != rootId;
@@ -576,30 +723,52 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
     setState(() => _posting = true);
     try {
-      await VideoApi.postComment(
+      final posted = await VideoApi.postComment(
+        type: widget.type,
         oid: oidAtCall,
         message: message,
         rootRpid: rootId,
         parentRpid: target?.rpid,
       );
-      if (!mounted) return;
-      if (widget.oid != oidAtCall) {
-        setState(() => _posting = false);
-        return;
-      }
-      _inputCtrl.clear();
+      if (!mounted || seq != _postSeq) return;
+      final sameDraft = _replyTarget == target && _inputCtrl.text.trim() == raw;
+      if (sameDraft) _inputCtrl.clear();
+      final root = rootId == null ? null : _findByRpid(rootId);
+      final alreadyVisible = posted != null && _findByRpid(posted.rpid) != null;
       setState(() {
         _posting = false;
-        _replyTarget = null;
-        _replyRootRpid = null;
-        _showAtPicker = false;
-        _showEmojiPicker = false;
+        if (sameDraft) {
+          _replyTarget = null;
+          _replyRootRpid = null;
+          _showAtPicker = false;
+          _showEmojiPicker = false;
+        }
+        if (posted != null) {
+          _setFocusTarget(posted.rpid, rootId, posted: true);
+          if (!alreadyVisible) _total++;
+          if (rootId == null) {
+            _showThread(posted);
+          } else if (root != null) {
+            _showThread(
+              root.withVisibleReply(posted, directParent: target, posted: true),
+            );
+          }
+        }
       });
-      _toast('评论发布成功');
+      _toast(posted == null ? '评论已提交，稍后可刷新查看' : '发布成功');
       widget.onCommentPosted?.call();
-      await _loadComments(reset: true);
+      if (posted == null) {
+        await _loadComments(reset: true);
+      } else {
+        widget.onTotalChanged?.call(_total);
+        if (rootId != null && root == null) {
+          await _locateComment();
+        } else {
+          _revealTarget();
+        }
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _postSeq) return;
       setState(() => _posting = false);
       if (widget.oid == oidAtCall) {
         _toast(FormatUtils.friendlyError(e, '评论发布失败，请稍后重试'), isError: true);
@@ -635,6 +804,11 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   }
 
   void _removeByRpid(int rpid) {
+    if (rpid == _focusRpid || rpid == _focusRoot) _dismissTarget();
+    if (rpid == _replyTarget?.rpid || rpid == _replyRootRpid) {
+      _replyTarget = null;
+      _replyRootRpid = null;
+    }
     final topIdx = _comments.indexWhere((c) => c.rpid == rpid);
     if (topIdx >= 0) {
       _comments.removeAt(topIdx);
@@ -688,6 +862,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
     try {
       await VideoApi.likeComment(
+        type: widget.type,
         oid: current.oid > 0 ? current.oid : oidAtCall,
         rpid: rpid,
         like: nextLiked,
@@ -741,6 +916,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
     try {
       await VideoApi.dislikeComment(
+        type: widget.type,
         oid: current.oid > 0 ? current.oid : oidAtCall,
         rpid: rpid,
         dislike: nextDisliked,
@@ -764,6 +940,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   }
 
   Future<void> _onDeleteComment(CommentItem item) async {
+    final oid = widget.oid;
     final confirmed = await showBiliDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -784,13 +961,14 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || widget.oid != oid) return;
     try {
       await VideoApi.deleteComment(
+        type: widget.type,
         oid: item.oid > 0 ? item.oid : widget.oid,
         rpid: item.rpid,
       );
-      if (!mounted) return;
+      if (!mounted || widget.oid != oid) return;
       setState(() => _removeByRpid(item.rpid));
       _toast('已删除评论');
     } catch (e) {
@@ -800,22 +978,36 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   }
 
   Future<void> _openSubRepliesDialog(CommentItem root) async {
+    final oid = widget.oid;
+    final focused = _focusRoot == root.rpid ? _focusRpid : null;
     await showBiliDialog<void>(
       context: context,
       builder: (_) => _SubRepliesDialog(
         root: root,
+        focusedRpid: focused,
+        type: widget.type,
         oid: root.oid > 0 ? root.oid : widget.oid,
         ownerMid: widget.ownerMid,
         onSeekTimestamp: widget.onSeekTimestamp,
         onRequireLogin: _ensureLogin,
         onRootUpdated: (updated) {
-          if (!mounted) return;
+          if (!mounted || widget.oid != oid) return;
+          final previous = _findByRpid(updated.rpid);
+          if (previous == null) return;
+          final delta = updated.replyCount - previous.replyCount;
           setState(() {
             _replaceByRpid(updated.rpid, (_) => updated);
+            if (delta != 0) _total = math.max(0, _total + delta);
+            if (_focusRoot == updated.rpid &&
+                _focusRpid != updated.rpid &&
+                !updated.previewReplies.any((r) => r.rpid == _focusRpid)) {
+              _dismissTarget();
+            }
           });
+          if (delta != 0) widget.onTotalChanged?.call(_total);
         },
         onRootDeleted: () {
-          if (!mounted) return;
+          if (!mounted || widget.oid != oid) return;
           setState(() => _removeByRpid(root.rpid));
         },
       ),
@@ -829,6 +1021,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     final header = _buildHeaderBar(theme);
     final composer = _buildComposer(theme);
@@ -838,7 +1031,12 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
           GestureDetector(
             behavior: HitTestBehavior.translucent,
             onTap: _dismissPopovers,
-            child: _buildCommentList(theme),
+            child: Column(
+              children: [
+                if (_focusRpid != null) _buildFocusBar(theme),
+                Expanded(child: SelectionArea(child: _buildCommentList(theme))),
+              ],
+            ),
           ),
           _buildPopoverLayer(theme),
         ],
@@ -886,12 +1084,16 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
           ),
           if (displayCount > 0) ...[
             const SizedBox(width: 6),
-            Text(
-              FormatUtils.formatCount(displayCount),
-              style: TextStyle(
-                fontSize: 12.5,
-                color: muted,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            Flexible(
+              child: Text(
+                FormatUtils.formatCount(displayCount),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: muted,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ],
@@ -903,6 +1105,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
             mutedColor: muted,
             onTap: () {
               if (_mode != 3) {
+                _dismissTarget();
                 setState(() => _mode = 3);
                 _loadComments(reset: true);
               }
@@ -910,11 +1113,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Container(
-              width: 1,
-              height: 11,
-              color: theme.dividerColor,
-            ),
+            child: Container(width: 1, height: 11, color: theme.dividerColor),
           ),
           _CommentSortTab(
             label: '最新',
@@ -923,6 +1122,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
             mutedColor: muted,
             onTap: () {
               if (_mode != 2) {
+                _dismissTarget();
                 setState(() => _mode = 2);
                 _loadComments(reset: true);
               }
@@ -946,6 +1146,59 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
               padding: EdgeInsets.zero,
               onPressed: widget.onClose,
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFocusBar(ThemeData theme) {
+    final error = _focusError;
+    final color = error != null
+        ? theme.colorScheme.error
+        : BiliTheme.linkColorFor(theme.brightness);
+    final text =
+        error ??
+        (_locating
+            ? '正在定位评论…'
+            : _justPosted
+            ? '刚刚发布'
+            : '已定位到消息中的评论');
+    return Container(
+      color: color.withValues(alpha: 0.07),
+      padding: const EdgeInsets.only(left: 14, right: 6),
+      child: Row(
+        children: [
+          Icon(
+            error != null ? Icons.info_outline : Icons.my_location_rounded,
+            size: 16,
+            color: color,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: BiliTheme.textStyle(fontSize: 13, color: color),
+              ),
+            ),
+          ),
+          if (!_locating)
+            TextButton(
+              onPressed: error != null ? _locateComment : _revealTarget,
+              child: Text(error != null ? '重试' : '查看'),
+            ),
+          IconButton(
+            tooltip: '返回全部评论',
+            visualDensity: VisualDensity.compact,
+            onPressed: () {
+              _dismissTarget();
+              _loadComments(reset: true);
+            },
+            icon: const Icon(Icons.close_rounded, size: 17),
+          ),
         ],
       ),
     );
@@ -1149,7 +1402,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                           keyboardType: TextInputType.multiline,
                           textInputAction: TextInputAction.newline,
                           style: TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 14,
                             height: 1.45,
                             color: theme.colorScheme.onSurface,
                           ),
@@ -1157,7 +1410,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                             filled: false,
                             isDense: true,
                             hintText: _replyTarget != null
-                                ? '回复 @${_replyTarget!.uname} :'
+                                ? '写下你的回复'
                                 : '发一条友善的评论',
                             hintStyle: TextStyle(
                               fontSize: 13,
@@ -1214,18 +1467,6 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                               ),
                               onTap: _triggerToolbarAt,
                             ),
-                            if (!widget.compact) ...[
-                              const SizedBox(width: 8),
-                              Text(
-                                'Ctrl+Enter',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: isDark
-                                      ? BiliTheme.darkTextMuted
-                                      : BiliTheme.lightTextMuted,
-                                ),
-                              ),
-                            ],
                             const Spacer(),
                             ValueListenableBuilder<TextEditingValue>(
                               valueListenable: _inputCtrl,
@@ -1233,7 +1474,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
                                 final canPost =
                                     val.text.trim().isNotEmpty && !_posting;
                                 return _BiliPublishButton(
-                                  label: _posting ? '发送中' : '发布',
+                                  label: _posting ? '发送中' : _replyTarget != null ? '回复' : '发布',
                                   enabled: canPost,
                                   isDark: isDark,
                                   onPressed: canPost ? _submitComment : null,
@@ -1544,7 +1785,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
   }
 
   Widget _buildCommentList(ThemeData theme) {
-    if (_comments.isEmpty && _loading) {
+    if (_comments.isEmpty && (_loading || _locating)) {
       return Scrollbar(
         controller: _listScrollCtrl,
         child: SingleChildScrollView(
@@ -1631,12 +1872,20 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
           }
 
           final item = _comments[index];
-          final isHotComment = _mode == 3 &&
+          final isHotComment =
+              _mode == 3 &&
               !item.isPinned &&
               item.likeCount >= 200 &&
               index < 5;
-          return _BiliCommentCard(
+          final focused =
+              !_locating && _focusError == null && _focusRoot == item.rpid
+              ? _focusRpid
+              : null;
+          final card = _BiliCommentCard(
+            key: ValueKey(item.rpid),
             item: item,
+            focusedRpid: focused,
+            highlightKey: _highlightKey,
             ownerMid: widget.ownerMid,
             currentUserMid: currentMid,
             compact: widget.compact,
@@ -1652,6 +1901,9 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
             onDeleteSub: _onDeleteComment,
             onOpenReplies: () => _openSubRepliesDialog(item),
           );
+          return focused == item.rpid
+              ? _CommentHighlight(key: _highlightKey, child: card)
+              : card;
         },
       ),
     );
@@ -1662,6 +1914,8 @@ class _BiliCommentSectionState extends State<BiliCommentSection> {
 /// action footer, and 24px-avatar inline sub-replies (楼中楼).
 class _BiliCommentCard extends StatelessWidget {
   final CommentItem item;
+  final int? focusedRpid;
+  final GlobalKey? highlightKey;
   final int ownerMid;
   final int currentUserMid;
   final bool compact;
@@ -1679,7 +1933,10 @@ class _BiliCommentCard extends StatelessWidget {
   final bool showSubReplies;
 
   const _BiliCommentCard({
+    super.key,
     required this.item,
+    this.focusedRpid,
+    this.highlightKey,
     required this.ownerMid,
     required this.currentUserMid,
     required this.compact,
@@ -1717,11 +1974,8 @@ class _BiliCommentCard extends StatelessWidget {
               radius: 21,
               pendantUrl: item.pendantUrl,
               officialType: item.officialType,
-              onTap: () => AppNavigator.openSpace(
-                context,
-                item.mid,
-                uname: item.uname,
-              ),
+              onTap: () =>
+                  AppNavigator.openSpace(context, item.mid, uname: item.uname),
             ),
           ),
         ),
@@ -1739,7 +1993,7 @@ class _BiliCommentCard extends StatelessWidget {
                 isVideoUp: isVideoUp,
                 fansMedalName: item.fansMedalName,
                 fansMedalLevel: item.fansMedalLevel,
-                fontSize: 13,
+                fontSize: 14,
               ),
               const SizedBox(height: 5),
               // Rich Comment Body (with pinned/hot badge, @mentions, emotes, clickable timestamps, expand clamp)
@@ -1747,7 +2001,7 @@ class _BiliCommentCard extends StatelessWidget {
                 item: item,
                 isSubReply: false,
                 isHotComment: isHotComment,
-                fontSize: 13.5,
+                fontSize: 14.5,
                 onSeekTimestamp: onSeekTimestamp,
               ),
               if (item.pictures.isNotEmpty) ...[
@@ -1780,22 +2034,26 @@ class _BiliCommentCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      for (int i = 0;
-                          i < item.previewReplies.take(3).length;
-                          i++) ...[
+                      for (final (i, sub)
+                          in item.previewReplies.take(3).indexed) ...[
                         if (i > 0) const SizedBox(height: 8),
                         _SubReplyRow(
-                          sub: item.previewReplies[i],
+                          key: sub.rpid == focusedRpid
+                              ? highlightKey
+                              : ValueKey(sub.rpid),
+                          sub: sub,
+                          highlighted: sub.rpid == focusedRpid,
                           ownerMid: ownerMid,
                           currentUserMid: currentUserMid,
                           onSeekTimestamp: onSeekTimestamp,
-                          onLike: () => onLikeSub(item.previewReplies[i]),
-                          onDislike: () => onDislikeSub(item.previewReplies[i]),
-                          onReply: () => onReplySub(item.previewReplies[i]),
-                          onDelete: () => onDeleteSub(item.previewReplies[i]),
+                          onLike: () => onLikeSub(sub),
+                          onDislike: () => onDislikeSub(sub),
+                          onReply: () => onReplySub(sub),
+                          onDelete: () => onDeleteSub(sub),
                         ),
                       ],
-                      if (item.replyCount > item.previewReplies.take(3).length ||
+                      if (item.replyCount >
+                              item.previewReplies.take(3).length ||
                           item.replyCount > 3) ...[
                         if (item.previewReplies.isNotEmpty)
                           const SizedBox(height: 6),
@@ -1816,9 +2074,7 @@ class _BiliCommentCard extends StatelessWidget {
                                     ],
                                   ),
                                   children: [
-                                    TextSpan(
-                                      text: '共 ${item.replyCount} 条回复，',
-                                    ),
+                                    TextSpan(text: '共 ${item.replyCount} 条回复，'),
                                     TextSpan(
                                       text: '点击查看',
                                       style: TextStyle(
@@ -1847,9 +2103,37 @@ class _BiliCommentCard extends StatelessWidget {
   }
 }
 
-/// 1:1 Bilibili Sub-Reply (楼中楼) row with 24px (radius: 12) avatar and NO double-colon bug.
+/// Ease into a stable highlight so the reply stays identifiable when scrolling.
+class _CommentHighlight extends StatelessWidget {
+  final Widget child;
+  const _CommentHighlight({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.22, end: 0.08),
+      duration: BiliMotion.resolveDuration(
+        context,
+        const Duration(milliseconds: 650),
+      ),
+      curve: BiliMotion.easeOut,
+      builder: (context, alpha, child) => Container(
+        decoration: BoxDecoration(
+          color: BiliTheme.biliBlue.withValues(alpha: alpha),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: BiliTheme.biliBlue.withValues(alpha: 0.35)),
+        ),
+        padding: const EdgeInsets.all(8),
+        child: child,
+      ),
+      child: child,
+    );
+  }
+}
+
 class _SubReplyRow extends StatelessWidget {
   final CommentItem sub;
+  final bool highlighted;
   final int ownerMid;
   final int currentUserMid;
   final ValueChanged<Duration>? onSeekTimestamp;
@@ -1859,7 +2143,9 @@ class _SubReplyRow extends StatelessWidget {
   final VoidCallback onDelete;
 
   const _SubReplyRow({
+    super.key,
     required this.sub,
+    this.highlighted = false,
     required this.ownerMid,
     required this.currentUserMid,
     this.onSeekTimestamp,
@@ -1874,7 +2160,7 @@ class _SubReplyRow extends StatelessWidget {
     final isVideoUp = ownerMid > 0 && sub.mid == ownerMid;
     final isOwn = currentUserMid > 0 && sub.mid == currentUserMid;
 
-    return Row(
+    final row = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // 1:1 Bilibili Sub-Reply Avatar: 24px (radius: 12)
@@ -1884,11 +2170,8 @@ class _SubReplyRow extends StatelessWidget {
             url: sub.avatar,
             radius: 12,
             officialType: sub.officialType,
-            onTap: () => AppNavigator.openSpace(
-              context,
-              sub.mid,
-              uname: sub.uname,
-            ),
+            onTap: () =>
+                AppNavigator.openSpace(context, sub.mid, uname: sub.uname),
           ),
         ),
         const SizedBox(width: 8),
@@ -1904,13 +2187,13 @@ class _SubReplyRow extends StatelessWidget {
                 isVideoUp: isVideoUp,
                 fansMedalName: sub.fansMedalName,
                 fansMedalLevel: sub.fansMedalLevel,
-                fontSize: 12.5,
+                fontSize: 13,
               ),
               const SizedBox(height: 3),
               _RichCommentBody(
                 item: sub,
                 isSubReply: true,
-                fontSize: 12.8,
+                fontSize: 14,
                 onSeekTimestamp: onSeekTimestamp,
               ),
               if (sub.pictures.isNotEmpty) ...[
@@ -1932,6 +2215,7 @@ class _SubReplyRow extends StatelessWidget {
         ),
       ],
     );
+    return highlighted ? _CommentHighlight(child: row) : row;
   }
 }
 
@@ -1961,29 +2245,24 @@ class _CommentAuthorHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final safeName = FormatUtils.safeText(uname, '匿名用户');
 
-    return Row(
+    return Wrap(
+      spacing: 5,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Flexible(
-          child: BiliHoverLink(
-            text: safeName,
-            onTap: () => AppNavigator.openSpace(context, mid, uname: safeName),
-            style: BiliTheme.textStyle(
-              fontSize: fontSize,
-              fontWeight: FontWeight.w700,
-              color: isVip ? _kVipPink : theme.colorScheme.onSurface,
-            ),
+        BiliHoverLink(
+          text: safeName,
+          onTap: () => AppNavigator.openSpace(context, mid, uname: safeName),
+          style: BiliTheme.textStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            color: isVip ? _kVipPink : theme.colorScheme.onSurface,
           ),
         ),
-        const SizedBox(width: 5),
         BiliLevelBadge(level: level),
-        if (isVideoUp) ...[
-          const SizedBox(width: 5),
-          const BiliUpTag(filled: true),
-        ],
-        if (fansMedalName.isNotEmpty && fansMedalLevel > 0) ...[
-          const SizedBox(width: 5),
+        if (isVideoUp) const BiliUpTag(filled: true),
+        if (fansMedalName.isNotEmpty && fansMedalLevel > 0)
           _FansMedalChip(name: fansMedalName, level: fansMedalLevel),
-        ],
       ],
     );
   }
@@ -2119,19 +2398,31 @@ class _CommentActionFooter extends StatelessWidget {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (timeStr.isNotEmpty)
-          Text(
-            timeStr,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: muted,
-              fontFeatures: const [FontFeature.tabularFigures()],
+        if (timeStr.isNotEmpty && item.videoCommentUrl != null)
+          Tooltip(
+            message: '复制评论链接',
+            child: BiliHoverLink(
+              text: timeStr,
+              style: TextStyle(
+                fontSize: 12, color: muted,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              onTap: () async {
+                try {
+                  await Clipboard.setData(ClipboardData(text: item.videoCommentUrl!));
+                  if (context.mounted) BiliToast.show(context, '已复制评论链接');
+                } on PlatformException {
+                  if (context.mounted) BiliToast.show(context, '无法写入剪贴板', isError: true);
+                }
+              },
             ),
-          ),
+          )
+        else if (timeStr.isNotEmpty)
+          Text(timeStr, style: TextStyle(fontSize: 12, color: muted)),
         if (!compact && locStr.isNotEmpty)
           Text(
             locStr,
-            style: TextStyle(fontSize: 11.5, color: muted),
+            style: TextStyle(fontSize: 12, color: muted),
           ),
         // Like button with 240ms popOut bounce + 5 pink micro-sparks & crisp blue hover
         _AnimatedCommentLikeButton(
@@ -2387,7 +2678,7 @@ class _RichCommentBodyState extends State<_RichCommentBody> {
         );
         spans.add(
           TextSpan(
-            text: ' : ',
+            text: '：',
             style: baseStyle.copyWith(color: muted),
           ),
         );
@@ -2557,7 +2848,7 @@ class _CommentPicturesGrid extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => _CommentPhotoLightbox.show(context, pictures, i),
+            onTap: () => BiliPhotoLightbox.show(context, pictures, i),
             child: BiliImage(
               url: url,
               width: size,
@@ -2573,33 +2864,31 @@ class _CommentPicturesGrid extends StatelessWidget {
   }
 }
 
-class _CommentPhotoLightbox extends StatefulWidget {
+class BiliPhotoLightbox extends StatefulWidget {
   final List<String> urls;
   final int initialIndex;
 
-  const _CommentPhotoLightbox({
-    required this.urls,
-    required this.initialIndex,
-  });
+  const BiliPhotoLightbox._({required this.urls, required this.initialIndex});
 
   static Future<void> show(
     BuildContext context,
     List<String> urls,
     int initialIndex,
   ) {
+    if (urls.isEmpty) return Future.value();
     return showBiliDialog<void>(
       context: context,
       barrierColor: Colors.black87,
       builder: (_) =>
-          _CommentPhotoLightbox(urls: urls, initialIndex: initialIndex),
+          BiliPhotoLightbox._(urls: urls, initialIndex: initialIndex),
     );
   }
 
   @override
-  State<_CommentPhotoLightbox> createState() => _CommentPhotoLightboxState();
+  State<BiliPhotoLightbox> createState() => _BiliPhotoLightboxState();
 }
 
-class _CommentPhotoLightboxState extends State<_CommentPhotoLightbox> {
+class _BiliPhotoLightboxState extends State<BiliPhotoLightbox> {
   late int _index;
 
   @override
@@ -2628,13 +2917,17 @@ class _CommentPhotoLightboxState extends State<_CommentPhotoLightbox> {
             alignment: Alignment.center,
             children: [
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 920, maxHeight: 720),
+                constraints: const BoxConstraints(
+                  maxWidth: 920,
+                  maxHeight: 720,
+                ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: Semantics(
                     image: true,
-                    label: '评论大图 ${_index + 1} / ${widget.urls.length}',
+                    label: '图片 ${_index + 1} / ${widget.urls.length}',
                     child: InteractiveViewer(
+                      key: ValueKey(_index),
                       minScale: 0.8,
                       maxScale: 4.0,
                       child: BiliImage(
@@ -2662,7 +2955,9 @@ class _CommentPhotoLightboxState extends State<_CommentPhotoLightbox> {
                     left: 8,
                     child: IconButton.filled(
                       tooltip: '上一张',
-                      style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                      ),
                       icon: const Icon(
                         Icons.chevron_left_rounded,
                         color: Colors.white,
@@ -2675,7 +2970,9 @@ class _CommentPhotoLightboxState extends State<_CommentPhotoLightbox> {
                     right: 8,
                     child: IconButton.filled(
                       tooltip: '下一张',
-                      style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                      ),
                       icon: const Icon(
                         Icons.chevron_right_rounded,
                         color: Colors.white,
@@ -2717,6 +3014,8 @@ class _CommentPhotoLightboxState extends State<_CommentPhotoLightbox> {
 /// Reply Composer, real `_hasMore` pagination, and dedicated ScrollController.
 class _SubRepliesDialog extends StatefulWidget {
   final CommentItem root;
+  final int type;
+  final int? focusedRpid;
   final int oid;
   final int ownerMid;
   final ValueChanged<Duration>? onSeekTimestamp;
@@ -2726,6 +3025,8 @@ class _SubRepliesDialog extends StatefulWidget {
 
   const _SubRepliesDialog({
     required this.root,
+    required this.type,
+    this.focusedRpid,
     required this.oid,
     required this.ownerMid,
     this.onSeekTimestamp,
@@ -2742,6 +3043,9 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   final ScrollController _scrollCtrl = ScrollController();
   final TextEditingController _replyCtrl = TextEditingController();
   final FocusNode _replyFocus = FocusNode();
+  final _highlightKey = GlobalKey();
+  int? _focusedRpid;
+  int _postSeq = 0;
 
   late CommentItem _root;
   final List<CommentItem> _items = [];
@@ -2759,10 +3063,28 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   void initState() {
     super.initState();
     _root = widget.root;
+    _focusedRpid = widget.focusedRpid;
     _lastMid = AppState.instance.currentMid;
     AppState.instance.authNotifier.addListener(_onAuthChanged);
     _scrollCtrl.addListener(_onScroll);
     _load(reset: true);
+    _revealReply();
+  }
+
+  void _revealReply() {
+    if (_focusedRpid == null || _focusedRpid == _root.rpid) return;
+    if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final box = _highlightKey.currentContext?.findRenderObject();
+      if (box == null || !box.attached) return;
+      _scrollCtrl.position.ensureVisible(
+        box,
+        duration: BiliMotion.resolveDuration(context, BiliMotion.panel),
+        curve: BiliMotion.easeOutExpo,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
   }
 
   @override
@@ -2779,6 +3101,8 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
     final nextMid = AppState.instance.currentMid;
     if (nextMid == _lastMid) return;
     _lastMid = nextMid;
+    _postSeq++;
+    _posting = false;
     _BiliCommentSectionState._emotePackagesCache = null;
     VideoApi.clearEmoteCache();
     _votingRpids.clear();
@@ -2788,7 +3112,9 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   }
 
   void _onScroll() {
-    if (_loading || !_hasMore || !_scrollCtrl.hasClients) return;
+    if (_loading || !_hasMore || _error != null || !_scrollCtrl.hasClients) {
+      return;
+    }
     final pos = _scrollCtrl.position;
     if (pos.pixels >= pos.maxScrollExtent - 160) {
       _load();
@@ -2804,23 +3130,33 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
       _error = null;
       if (reset) {
         _items.clear();
+        final focus = _root.previewReplies
+            .where((item) => item.rpid == _focusedRpid)
+            .firstOrNull;
+        if (focus != null) {
+          _items.addAll(
+            _root.previewReplies.where((r) => r.rpid == focus.parent),
+          );
+          _items.add(focus);
+        }
         _page = 1;
         _hasMore = true;
       }
     });
     try {
       final list = await VideoApi.fetchSubReplies(
+        type: widget.type,
         oid: widget.oid,
         rootRpid: _root.rpid,
         page: targetPage,
       );
       if (!mounted || seq != _loadSeq) return;
       final seen = _items.map((e) => e.rpid).toSet();
-      final fresh = list.where((e) => !seen.contains(e.rpid)).toList();
+      final fresh = list.where((e) => e.rpid > 0 && seen.add(e.rpid)).toList();
       setState(() {
         _items.addAll(fresh);
         _page = targetPage + 1;
-        _hasMore = list.length >= 20;
+        _hasMore = list.length >= 20 && fresh.isNotEmpty;
         _loading = false;
       });
     } catch (e) {
@@ -2835,7 +3171,9 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
   void _syncRoot() {
     if (!mounted) return;
     final updated = _root.copyWith(
-      previewReplies: _items.take(3).toList(),
+      previewReplies: _items.isEmpty && (_loading || _error != null)
+          ? _root.previewReplies
+          : _items.take(3).toList(),
     );
     _root = updated;
     widget.onRootUpdated(updated);
@@ -2870,6 +3208,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
 
     try {
       await VideoApi.likeComment(
+        type: widget.type,
         oid: widget.oid,
         rpid: rpid,
         like: nextLiked,
@@ -2891,7 +3230,10 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
     }
   }
 
-  Future<void> _toggleDislike(CommentItem target, {required bool isRoot}) async {
+  Future<void> _toggleDislike(
+    CommentItem target, {
+    required bool isRoot,
+  }) async {
     final rpid = target.rpid;
     if (_votingRpids.contains(rpid)) return;
     if (!await widget.onRequireLogin()) return;
@@ -2922,6 +3264,7 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
 
     try {
       await VideoApi.dislikeComment(
+        type: widget.type,
         oid: widget.oid,
         rpid: rpid,
         dislike: nextDisliked,
@@ -2966,7 +3309,11 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await VideoApi.deleteComment(oid: widget.oid, rpid: target.rpid);
+      await VideoApi.deleteComment(
+        type: widget.type,
+        oid: widget.oid,
+        rpid: target.rpid,
+      );
       if (!mounted) return;
       if (isRoot) {
         widget.onRootDeleted();
@@ -2974,6 +3321,8 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
       } else {
         setState(() {
           _items.removeWhere((e) => e.rpid == target.rpid);
+          if (target.rpid == _replyTarget?.rpid) _replyTarget = null;
+          if (target.rpid == _focusedRpid) _focusedRpid = null;
           _root = _root.copyWith(
             replyCount: (_root.replyCount - 1).clamp(0, 9999999),
           );
@@ -2989,34 +3338,57 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
 
   Future<void> _postReply() async {
     final text = _replyCtrl.text.trim();
+    final target = _replyTarget;
     if (text.isEmpty || _posting) return;
     if (!await widget.onRequireLogin()) return;
-    if (!mounted) return;
+    if (!mounted ||
+        _posting ||
+        _replyTarget != target ||
+        _replyCtrl.text.trim() != text) {
+      return;
+    }
 
-    final target = _replyTarget;
-    final message =
-        target != null ? '回复 @${target.uname} :$text' : text;
+    final seq = ++_postSeq;
+    final message = target != null ? '回复 @${target.uname} :$text' : text;
     setState(() => _posting = true);
     try {
-      await VideoApi.postComment(
+      final posted = await VideoApi.postComment(
+        type: widget.type,
         oid: widget.oid,
         message: message,
         rootRpid: _root.rpid,
         parentRpid: target?.rpid ?? _root.rpid,
       );
-      if (!mounted) return;
-      _replyCtrl.clear();
+      if (!mounted || seq != _postSeq) return;
+      final sameDraft =
+          _replyTarget == target && _replyCtrl.text.trim() == text;
+      if (sameDraft) _replyCtrl.clear();
       setState(() {
         _posting = false;
-        _replyTarget = null;
-        _root = _root.copyWith(replyCount: _root.replyCount + 1);
+        if (sameDraft) _replyTarget = null;
+        if (posted != null) {
+          _root = _root.withVisibleReply(
+            posted,
+            directParent: target,
+            posted: true,
+          );
+          _focusedRpid = posted.rpid;
+          _items.removeWhere(
+            (r) => r.rpid == posted.rpid || r.rpid == target?.rpid,
+          );
+          _items.insertAll(0, [?target, posted]);
+        }
       });
-      await _load(reset: true);
-      if (!mounted) return;
+      if (posted == null) {
+        _toast('回复已提交，稍后可刷新查看');
+        await _load(reset: true);
+        return;
+      }
       _syncRoot();
+      _revealReply();
       _toast('回复发布成功');
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _postSeq) return;
       setState(() => _posting = false);
       _toast(FormatUtils.friendlyError(e, '回复发布失败'), isError: true);
     }
@@ -3039,7 +3411,10 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: 540,
-          maxHeight: (MediaQuery.sizeOf(context).height * 0.84).clamp(380.0, 620.0),
+          maxHeight: (MediaQuery.sizeOf(context).height * 0.84).clamp(
+            380.0,
+            620.0,
+          ),
         ),
         child: SizedBox(
           width: 540,
@@ -3069,248 +3444,246 @@ class _SubRepliesDialogState extends State<_SubRepliesDialog> {
                   ],
                 ),
               ),
-            const Divider(height: 1),
-            Expanded(
-              child: Scrollbar(
-                controller: _scrollCtrl,
-                child: ListView(
+              const Divider(height: 1),
+              Expanded(
+                child: Scrollbar(
                   controller: _scrollCtrl,
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    _BiliCommentCard(
-                      item: _root,
-                      ownerMid: widget.ownerMid,
-                      currentUserMid: currentMid,
-                      compact: false,
-                      showSubReplies: false,
-                      onSeekTimestamp: widget.onSeekTimestamp,
-                      onLike: () => _toggleLike(_root, isRoot: true),
-                      onDislike: () => _toggleDislike(_root, isRoot: true),
-                      onReply: () {
-                        setState(() => _replyTarget = null);
-                        _replyFocus.requestFocus();
-                      },
-                      onDelete: () => _deleteItem(_root, isRoot: true),
-                      onLikeSub: (_) {},
-                      onDislikeSub: (_) {},
-                      onReplySub: (_) {},
-                      onDeleteSub: (_) {},
-                      onOpenReplies: () {},
-                    ),
-                    const Divider(height: 24),
-                    if (_items.isEmpty && _loading)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: BiliCommentSkeletonList(itemCount: 3),
-                      )
-                    else if (_items.isEmpty && _error != null)
-                      BiliEmptyStateIllustration(
-                        type: BiliEmptyIllustrationType.networkError,
-                        message: _error!,
-                        actionLabel: '点击重试',
-                        onAction: () => _load(reset: true),
-                        size: 54,
-                      )
-                    else if (_items.isEmpty)
-                      const BiliEmptyStateIllustration(
-                        type: BiliEmptyIllustrationType.empty,
-                        message: '暂无更多回复',
-                        size: 54,
-                      )
-                    else ...[
-                      for (int i = 0; i < _items.length; i++) ...[
-                        if (i > 0)
-                          Divider(
-                            height: 18,
-                            color: theme.dividerColor.withValues(alpha: 0.55),
-                          ),
-                        _SubReplyRow(
-                          sub: _items[i],
-                          ownerMid: widget.ownerMid,
-                          currentUserMid: currentMid,
-                          onSeekTimestamp: widget.onSeekTimestamp,
-                          onLike: () => _toggleLike(_items[i], isRoot: false),
-                          onDislike: () =>
-                              _toggleDislike(_items[i], isRoot: false),
-                          onReply: () {
-                            setState(() => _replyTarget = _items[i]);
-                            _replyFocus.requestFocus();
-                          },
-                          onDelete: () =>
-                              _deleteItem(_items[i], isRoot: false),
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      if (_loading)
-                        const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(10),
-                            child: BiliTvLoadingIndicator(size: 26),
-                          ),
-                        )
-                      else if (_hasMore)
-                        Center(
-                          child: TextButton(
-                            onPressed: _load,
-                            child: const Text('加载更多回复'),
-                          ),
-                        )
-                      else
-                        Center(
+                  child: SelectionArea(
+                    child: ListView.separated(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.all(16),
+                      itemCount: _items.length + 2,
+                      separatorBuilder: (_, index) => index == _items.length
+                          ? const SizedBox(height: 12)
+                          : Divider(
+                              height: index == 0 ? 24 : 18,
+                              color: theme.dividerColor.withValues(alpha: 0.55),
+                            ),
+                      itemBuilder: (context, index) {
+                        if (index == 0) {
+                          final root = _BiliCommentCard(
+                            item: _root,
+                            ownerMid: widget.ownerMid,
+                            currentUserMid: currentMid,
+                            compact: false,
+                            showSubReplies: false,
+                            onSeekTimestamp: widget.onSeekTimestamp,
+                            onLike: () => _toggleLike(_root, isRoot: true),
+                            onDislike: () =>
+                                _toggleDislike(_root, isRoot: true),
+                            onReply: () {
+                              setState(() => _replyTarget = null);
+                              _replyFocus.requestFocus();
+                            },
+                            onDelete: () => _deleteItem(_root, isRoot: true),
+                            onLikeSub: (_) {},
+                            onDislikeSub: (_) {},
+                            onReplySub: (_) {},
+                            onDeleteSub: (_) {},
+                            onOpenReplies: () {},
+                          );
+                          return _root.rpid == _focusedRpid
+                              ? _CommentHighlight(child: root)
+                              : root;
+                        }
+                        if (index <= _items.length) {
+                          final reply = _items[index - 1];
+                          final focused = _focusedRpid == reply.rpid;
+                          return _SubReplyRow(
+                            key: focused ? _highlightKey : ValueKey(reply.rpid),
+                            highlighted: focused,
+                            sub: reply,
+                            ownerMid: widget.ownerMid,
+                            currentUserMid: currentMid,
+                            onSeekTimestamp: widget.onSeekTimestamp,
+                            onLike: () => _toggleLike(reply, isRoot: false),
+                            onDislike: () =>
+                                _toggleDislike(reply, isRoot: false),
+                            onReply: () {
+                              setState(() => _replyTarget = reply);
+                              _replyFocus.requestFocus();
+                            },
+                            onDelete: () => _deleteItem(reply, isRoot: false),
+                          );
+                        }
+                        if (_loading) {
+                          return _items.isEmpty
+                              ? const BiliCommentSkeletonList(itemCount: 3)
+                              : const Center(
+                                  child: BiliTvLoadingIndicator(size: 26),
+                                );
+                        }
+                        if (_error != null || _hasMore) {
+                          return Center(
+                            child: TextButton(
+                              onPressed: _load,
+                              child: Text(
+                                _error != null ? '$_error · 点击重试' : '加载更多回复',
+                              ),
+                            ),
+                          );
+                        }
+                        return Center(
                           child: Text(
-                            '没有更多回复了',
+                            _items.isEmpty ? '暂无更多回复' : '没有更多回复了',
                             style: TextStyle(
                               fontSize: 12,
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
                           ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedSize(
+                      duration: BiliMotion.resolveDuration(
+                        context,
+                        const Duration(milliseconds: 160),
+                      ),
+                      curve: BiliMotion.easeOutExpo,
+                      alignment: Alignment.topLeft,
+                      child: _replyTarget == null
+                          ? const SizedBox.shrink()
+                          : Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: 6,
+                                left: 48,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: BiliTheme.biliBlue.withValues(
+                                    alpha: 0.12,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        '回复 @${_replyTarget!.uname}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: BiliTheme.textStyle(
+                                          fontSize: 11.5,
+                                          color: linkColor,
+                                          fontWeight: FontWeight.w400,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () =>
+                                            setState(() => _replyTarget = null),
+                                        child: Icon(
+                                          Icons.close_rounded,
+                                          size: 13,
+                                          color: linkColor,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                    ),
+                    Row(
+                      children: [
+                        ValueListenableBuilder<BiliUser?>(
+                          valueListenable: AppState.instance.authNotifier,
+                          builder: (context, user, _) {
+                            if (user != null && user.face.isNotEmpty) {
+                              return BiliAvatar(url: user.face, radius: 18);
+                            }
+                            return Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: isDark
+                                    ? const Color(0xFF2C2F35)
+                                    : const Color(0xFFEAECEF),
+                              ),
+                              alignment: Alignment.center,
+                              child: BiliTvMark(
+                                size: 17,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            );
+                          },
                         ),
-                    ],
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Focus(
+                            onKeyEvent: (_, event) {
+                              if (event is KeyDownEvent &&
+                                  (event.logicalKey ==
+                                          LogicalKeyboardKey.enter ||
+                                      event.logicalKey ==
+                                          LogicalKeyboardKey.numpadEnter) &&
+                                  HardwareKeyboard.instance.isControlPressed) {
+                                _postReply();
+                                return KeyEventResult.handled;
+                              }
+                              return KeyEventResult.ignored;
+                            },
+                            child: TextField(
+                              controller: _replyCtrl,
+                              focusNode: _replyFocus,
+                              minLines: 1,
+                              maxLines: 3,
+                              decoration: InputDecoration(
+                                hintText: _replyTarget != null
+                                    ? '写下你的回复'
+                                    : '回复 @${_root.uname}',
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 9,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _replyCtrl,
+                          builder: (context, val, _) {
+                            final canPost =
+                                val.text.trim().isNotEmpty && !_posting;
+                            return _BiliPublishButton(
+                              label: _posting ? '发送中' : '发布',
+                              enabled: canPost,
+                              isDark: isDark,
+                              minHeight: 36,
+                              minWidth: 60,
+                              onPressed: canPost ? _postReply : null,
+                            );
+                          },
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
-            ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AnimatedSize(
-                    duration: BiliMotion.resolveDuration(
-                      context,
-                      const Duration(milliseconds: 160),
-                    ),
-                    curve: BiliMotion.easeOutExpo,
-                    alignment: Alignment.topLeft,
-                    child: _replyTarget == null
-                        ? const SizedBox.shrink()
-                        : Padding(
-                            padding: const EdgeInsets.only(bottom: 6, left: 48),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 2.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: BiliTheme.biliBlue.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      '回复 @${_replyTarget!.uname}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: BiliTheme.textStyle(
-                                        fontSize: 11.5,
-                                        color: linkColor,
-                                        fontWeight: FontWeight.w400,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  MouseRegion(
-                                    cursor: SystemMouseCursors.click,
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () =>
-                                          setState(() => _replyTarget = null),
-                                      child: Icon(
-                                        Icons.close_rounded,
-                                        size: 13,
-                                        color: linkColor,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                  ),
-                  Row(
-                    children: [
-                      ValueListenableBuilder<BiliUser?>(
-                        valueListenable: AppState.instance.authNotifier,
-                        builder: (context, user, _) {
-                          if (user != null && user.face.isNotEmpty) {
-                            return BiliAvatar(url: user.face, radius: 18);
-                          }
-                          return Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: isDark
-                                  ? const Color(0xFF2C2F35)
-                                  : const Color(0xFFEAECEF),
-                            ),
-                            alignment: Alignment.center,
-                            child: BiliTvMark(
-                              size: 17,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Focus(
-                          onKeyEvent: (_, event) {
-                            if (event is KeyDownEvent &&
-                                (event.logicalKey == LogicalKeyboardKey.enter ||
-                                    event.logicalKey ==
-                                        LogicalKeyboardKey.numpadEnter) &&
-                                HardwareKeyboard.instance.isControlPressed) {
-                              _postReply();
-                              return KeyEventResult.handled;
-                            }
-                            return KeyEventResult.ignored;
-                          },
-                          child: TextField(
-                            controller: _replyCtrl,
-                            focusNode: _replyFocus,
-                            minLines: 1,
-                            maxLines: 3,
-                            decoration: InputDecoration(
-                              hintText: _replyTarget != null
-                                  ? '回复 @${_replyTarget!.uname} :'
-                                  : '回复 @${_root.uname} :',
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 9,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _replyCtrl,
-                        builder: (context, val, _) {
-                          final canPost =
-                              val.text.trim().isNotEmpty && !_posting;
-                          return _BiliPublishButton(
-                            label: _posting ? '发送中' : '发布',
-                            enabled: canPost,
-                            isDark: isDark,
-                            minHeight: 36,
-                            minWidth: 60,
-                            onPressed: canPost ? _postReply : null,
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -3491,7 +3864,7 @@ class _BiliPublishButton extends StatelessWidget {
             ),
           ),
         ),
-        child: Text(label),
+        child: Tooltip(message: 'Ctrl+Enter 发送', child: Text(label)),
       ),
     );
   }
@@ -3977,7 +4350,7 @@ class _HoverFooterTextButtonState extends State<_HoverFooterTextButton> {
           child: Text(
             widget.label,
             style: TextStyle(
-              fontSize: 11.5,
+              fontSize: 12.5,
               color: _hovered ? widget.hoverColor : widget.idleColor,
               fontWeight: FontWeight.w500,
             ),

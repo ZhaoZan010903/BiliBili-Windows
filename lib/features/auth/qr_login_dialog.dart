@@ -513,10 +513,10 @@ class _QrLoginDialogState extends State<QrLoginDialog>
               ),
               const SizedBox(height: 4),
               Text(
-                '直连 passport.bilibili.com 官方认证，凭据仅加密存储在本地',
+                '通过哔哩哔哩登录，登录状态保存在本机',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),

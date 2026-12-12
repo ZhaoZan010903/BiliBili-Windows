@@ -30,7 +30,7 @@ Future<void> main() async {
     try {
       final window = WindowManager.instance.getCurrent();
       if (window != null) {
-        window.title = '哔哩哔哩 - Flutter Windows';
+        window.title = '哔哩哔哩桌面端';
         window.titleBarStyle = TitleBarStyle.hidden;
         window.minimumSize = const Size(960, 620).toNative();
         window.setSize(const Size(1360, 840).toNative(), false);

@@ -12,6 +12,7 @@ import '../../core/utils/format_utils.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_comment_section.dart';
 import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import 'bili_video_player.dart';
 import 'danmaku_overlay.dart';
@@ -1610,7 +1611,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
           preferredSize: const Size.fromHeight(kToolbarHeight),
           child: Stack(
             children: [
-              AppBar(
+              BiliWindowAppBar(
                 title: Text(
                   seasonTitle,
                   maxLines: 1,
@@ -1618,6 +1619,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                 ),
               ),
               Positioned.fill(
+                right: BiliWindowControls.width,
                 child: IgnorePointer(
                   ignoring: !_lightsOff,
                   child: AnimatedOpacity(

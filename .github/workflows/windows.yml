@@ -28,6 +28,9 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub --reporter expanded
+      - name: Check live Bilibili services
+        continue-on-error: true
+        run: flutter test --no-pub --reporter expanded test_live/api_test.dart
       - run: flutter build windows --release --no-pub
       - name: Package and verify installer
         shell: powershell
@@ -42,6 +45,21 @@ jobs:
             if ((Get-FileHash -LiteralPath "$dir\$rel").Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
               throw "Installed file mismatch: $rel"
             }
+          }
+          $markers = @("$dir\personal.txt", "$dir\data\personal.txt")
+          foreach ($marker in $markers) { Set-Content -LiteralPath $marker -Value 'keep' }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S /launch=0" -Wait -PassThru -WindowStyle Hidden
+          if ($p.ExitCode -ne 0) { throw "Upgrade failed" }
+          $p = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList "/S" -Wait -PassThru -WindowStyle Hidden
+          if ($p.ExitCode -ne 0) { throw "Uninstall failed" }
+          for ($i=0; $i -lt 20 -and (Test-Path "$dir\Uninstall.exe"); $i++) {
+            Start-Sleep -Milliseconds 250
+          }
+          foreach ($marker in $markers) {
+            if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw "Unrelated file changed: $marker" }
+          }
+          if (@(Get-ChildItem -LiteralPath $dir -File -Recurse).Count -ne 2) {
+            throw 'Unexpected installed files remaining'
           }
       - uses: actions/upload-artifact@v4
         with:

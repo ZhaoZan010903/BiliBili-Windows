@@ -12,10 +12,10 @@
 
 <p>
   <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
-    <img src="https://img.shields.io/badge/下载安装包-v1.0.1%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.0.1" />
+    <img src="https://img.shields.io/badge/下载安装包-v1.1.0%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.1.0" />
   </a>
   <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
-    <img src="https://img.shields.io/badge/单文件安装器-34.2%20MB-00AEEC?style=for-the-badge" alt="34.2 MB" />
+    <img src="https://img.shields.io/badge/单文件安装器-SHA256-00AEEC?style=for-the-badge" alt="校验安装包" />
   </a>
 </p>
 
@@ -25,7 +25,6 @@
   <img src="https://img.shields.io/badge/Danmaku-Protobuf%2060fps-00AEEC?style=flat-square" alt="Danmaku" />
   <img src="https://img.shields.io/badge/Live-WebSocket-2AC864?style=flat-square" alt="Live WS" />
   <img src="https://img.shields.io/badge/Theme-浅色%20%2F%20深色模式-18191C?style=flat-square" alt="Light / Dark Mode" />
-  <img src="https://img.shields.io/badge/RAM-~280%20MB-52C41A?style=flat-square" alt="RAM" />
 </p>
 
 [下载安装包](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) · [播放与弹幕](#播放与弹幕) · [动效与交互](#动效与交互) · [短视频与直播](#短视频直播与评论区) · [浅色与深色](#浅色与深色) · [安装程序](#安装程序) · [快捷键](#快捷键)
@@ -33,6 +32,17 @@
 </div>
 
 ---
+
+## v1.1.0 更新
+
+- **从消息回到评论**。在「回复我的」「@ 我的」「收到的赞」中点击「定位评论」，可直接查看目标评论和楼中楼上下文。评论已删除、不可见或网络异常时会提示，可重试或返回列表。
+- **复制并打开评论链接**。点击视频评论的时间复制链接。按 `Ctrl+K` 粘贴链接即可直达该评论，也支持视频链接、AV 号和 BV 号。
+- **回复和动态互动**。发送后在原楼层显示服务器确认的内容，失败时保留输入。动态和转发可分别打开评论区，还支持点赞、查看大图和复制动态链接。
+- **弹幕预览**。在播放器弹幕设置中预览实际字重、大小和描边。修复固定弹幕残影、反向弹幕和滚动越界，并减少搜索及点赞时的重复排序。
+- **桌面交互**。首页支持搜索联想和方向键选词，视频卡片右键菜单支持复制链接和稍后再看。二级页补齐拖动、最大化、最小化与关闭操作。
+- **升级与卸载**。安装器优先沿用已登记的安装目录。卸载只移除内置清单中的程序文件，保留用户另外放入的文件。
+
+弹幕使用 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc)，随包附带 [SIL Open Font License 1.1](assets/fonts/OFL.txt)。关于手机版资源观察、桌面端适配和测试范围，见 [v1.1 说明](docs/v1.1.md)。
 
 ## 播放与弹幕
 
@@ -106,7 +116,7 @@
 
 ## 安装程序
 
-前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.0.1-x64.exe`** 双击即可安装，自带 2233 娘图形安装/卸载向导，免装任何额外运行库：
+前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.1.0-x64.exe`** 双击即可安装，自带图形安装与卸载向导。
 
 <div align="center">
   <img src="docs/images/installer_welcome.png" alt="欢迎安装" width="275" />
@@ -117,7 +127,7 @@
 静默安装 / 卸载参数（可选）：
 
 ```powershell
-.\BiliBili-Desktop-Setup-1.0.1-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
+.\BiliBili-Desktop-Setup-1.1.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
 .\Uninstall.exe /uninstall /S
 ```
 
@@ -137,13 +147,18 @@
 
 ## 本地编译
 
-需要 Windows 10/11 (x64) 与 Flutter Windows Desktop 环境：
+使用 Windows 10/11 x64、Flutter 3.50.2 和 Visual Studio 2022 C++ 桌面生成工具（MSVC、CMake、Windows SDK）。安装 Flutter 插件时需要可用的符号链接支持。
 
 ```powershell
-flutter pub get
+flutter pub get --enforce-lockfile
+flutter analyze
+flutter test
 flutter build windows --release
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1
 ```
+
+`flutter test` 运行离线测试。使用 `flutter test test_live/api_test.dart` 单独检查公开网络接口。后者依赖实时内容、网络和服务端访问限制，不会发送评论或点赞。
+
 
 ---
 

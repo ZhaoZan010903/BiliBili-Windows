@@ -11,6 +11,7 @@ import '../../models/user_models.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_badges.dart';
 import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_window_controls.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
 import '../auth/qr_login_dialog.dart';
@@ -184,11 +185,10 @@ class _SpacePageState extends State<SpacePage> {
       info?.name,
       FormatUtils.safeText(widget.initialName, 'UP 主空间'),
     );
-    final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
     return Scaffold(
-      appBar: AppBar(
+      appBar: BiliWindowAppBar(
         title: Text(
           safeAppBarTitle,
           maxLines: 1,

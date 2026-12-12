@@ -10,6 +10,7 @@ import '../../core/utils/format_utils.dart';
 import '../../models/user_models.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_window_controls.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
 
@@ -145,7 +146,7 @@ class _SearchPageState extends State<SearchPage>
     _debounce?.cancel();
     final seq = ++_suggestSeq;
     final trimmed = text.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty || trimmed.contains('://') || trimmed.length > 100) {
       setState(() => _suggestions = []);
       return;
     }
@@ -182,11 +183,8 @@ class _SearchPageState extends State<SearchPage>
     _controller.text = kw;
     _focusNode.unfocus();
 
-    // Direct BV jump support
-    final bvMatch = RegExp(r'^(BV[0-9A-Za-z]{10})$').firstMatch(kw);
-    if (bvMatch != null) {
+    if (AppNavigator.openVideoAddress(context, kw)) {
       setState(() => _suggestions = []);
-      AppNavigator.openVideo(context, bvid: bvMatch.group(1)!);
       return;
     }
 
@@ -301,8 +299,8 @@ class _SearchPageState extends State<SearchPage>
       clipBehavior: Clip.none,
       children: [
         Scaffold(
-          appBar: AppBar(
-            titleSpacing: 0,
+          appBar: BiliWindowAppBar(
+            interactiveTitle: true,
             title: Padding(
               padding: const EdgeInsets.only(right: 16),
               child: Row(
@@ -338,7 +336,7 @@ class _SearchPageState extends State<SearchPage>
                                 ),
                                 decoration: InputDecoration(
                                   hintText:
-                                      '搜索视频、番剧、UP主、直播间或直接输入 BV 号...',
+                                      '搜索视频、番剧、UP 主，或粘贴视频和评论链接',
                                   prefixIcon: Padding(
                                     padding: const EdgeInsets.all(10),
                                     child: BiliSearchVectorIcon(
@@ -647,8 +645,7 @@ class _SearchPageState extends State<SearchPage>
   }
 
   Widget _buildResultBody(ThemeData theme) {
-    final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
     if (_loading) {
       return switch (_activeTabIndex) {

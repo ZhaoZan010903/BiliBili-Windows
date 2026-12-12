@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
+
 import '../../core/api/search_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
@@ -12,6 +15,7 @@ import '../../models/user_models.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_badges.dart';
 import '../../widgets/bili_icons.dart';
+import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import '../dynamics/dynamics_page.dart';
 import '../home/home_page.dart';
@@ -32,13 +36,17 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
-  static const double _navSlotHeight = 58.0;
+class _MainShellState extends State<MainShell>
+    with SingleTickerProviderStateMixin {
+  static const double _navSlotHeight = 62;
+  late final AnimationController _pageEntry;
+  double _entryDirection = 1;
 
   int _selectedIndex = 0;
   final Set<int> _mountedTabs = {0};
   final TextEditingController _topSearchController = TextEditingController();
-  final FocusNode _topSearchFocus = FocusNode();
+  late final FocusNode _topSearchFocus = FocusNode(onKeyEvent: _onSearchKey);
+  final _suggestionKey = GlobalKey<_SearchSuggestionsState>();
   final LayerLink _searchLayerLink = LayerLink();
   final Object _searchTapGroup = Object();
   final ScrollController _searchDropdownScroll = ScrollController();
@@ -53,16 +61,40 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
+    _pageEntry = AnimationController(
+      vsync: this,
+      duration: BiliMotion.panel,
+      value: 1,
+    );
     _topSearchFocus.addListener(_onSearchFocusChanged);
   }
 
   @override
   void dispose() {
+    _pageEntry.dispose();
     _topSearchFocus.removeListener(_onSearchFocusChanged);
     _topSearchController.dispose();
     _topSearchFocus.dispose();
     _searchDropdownScroll.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _onSearchKey(FocusNode node, KeyEvent event) {
+    if (!_searchDropdownOpen ||
+        event is KeyUpEvent ||
+        !_topSearchController.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown => 1,
+      LogicalKeyboardKey.arrowUp => -1,
+      _ => 0,
+    };
+    if (direction == 0 ||
+        !(_suggestionKey.currentState?.move(direction) ?? false)) {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
   }
 
   void _onSearchFocusChanged() {
@@ -115,6 +147,10 @@ class _MainShellState extends State<MainShell> {
   void _openSearchByKeyboard() {
     _pendingKeyboardSearchOpen = true;
     _topSearchFocus.requestFocus();
+    _topSearchController.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _topSearchController.text.length,
+    );
     if (mounted) {
       setState(() {
         _searchOpenedByKeyboard = true;
@@ -128,25 +164,24 @@ class _MainShellState extends State<MainShell> {
   void _selectTab(int idx) {
     _closeSearchDropdown(unfocus: false);
     FocusManager.instance.primaryFocus?.unfocus();
+    if (idx == _selectedIndex) return;
+    _entryDirection = idx > _selectedIndex ? 1 : -1;
+    if (BiliMotion.reduceMotion(context)) {
+      _pageEntry.value = 1;
+    } else {
+      _pageEntry.forward(from: 0);
+    }
     setState(() {
       _selectedIndex = idx;
       _mountedTabs.add(idx);
     });
   }
 
-  void _openSearch([String keyword = '']) {
+  void _openSearch(String keyword) {
     _closeSearchDropdown();
-    AppNavigator.openSearch(context, initialKeyword: keyword);
-  }
-
-  void _selectSearchTerm(String keyword) {
     final trimmed = keyword.trim();
-    if (trimmed.isEmpty) return;
-    _topSearchController.text = trimmed;
-    _topSearchController.selection = TextSelection.collapsed(
-      offset: trimmed.length,
-    );
-    _openSearch(trimmed);
+    _topSearchController.clear();
+    AppNavigator.openSearch(context, initialKeyword: trimmed);
   }
 
   @override
@@ -171,10 +206,11 @@ class _MainShellState extends State<MainShell> {
               final state = AppState.instance;
               final darkMode = pref.isDark;
               const primary = BiliTheme.biliPink;
-              final sidebarBg =
-                  darkMode ? BiliTheme.darkSidebar : BiliTheme.lightBg;
+              final sidebarBg = darkMode
+                  ? BiliTheme.darkSidebar
+                  : BiliTheme.lightBg;
               final dropdownWidth = math.min(
-                460.0,
+                488.0,
                 math.max(300.0, MediaQuery.sizeOf(context).width - 120),
               );
 
@@ -185,12 +221,12 @@ class _MainShellState extends State<MainShell> {
                       children: [
                         // Authentic BILIBILI PC Left Dock Sidebar
                         Container(
-                          width: 68,
+                          width: 76,
                           color: sidebarBg,
                           child: Column(
                             children: [
                               SizedBox(
-                                height: 54,
+                                height: 58,
                                 width: double.infinity,
                                 child: Stack(
                                   alignment: Alignment.center,
@@ -199,7 +235,7 @@ class _MainShellState extends State<MainShell> {
                                       child: const SizedBox.expand(),
                                     ),
                                     BiliTvMark(
-                                      size: 29,
+                                      size: 31,
                                       color: primary,
                                       onTap: () => _selectTab(0),
                                     ),
@@ -208,7 +244,7 @@ class _MainShellState extends State<MainShell> {
                               ),
                               const SizedBox(height: 6),
                               SizedBox(
-                                width: 68,
+                                width: 76,
                                 height: _navSlotHeight * 6,
                                 child: Stack(
                                   children: [
@@ -379,8 +415,15 @@ class _MainShellState extends State<MainShell> {
                                 },
                                 onLogoTap: () => _selectTab(0),
                                 onSearchSubmit: (kw) {
-                                  _openSearch(kw);
-                                  _topSearchController.clear();
+                                  final suggestions =
+                                      _suggestionKey.currentState;
+                                  _openSearch(
+                                    suggestions != null &&
+                                            suggestions.widget.query ==
+                                                kw.trim()
+                                        ? suggestions.selected ?? kw
+                                        : kw,
+                                  );
                                 },
                                 onOpenMessages: () => _selectTab(4),
                                 onWindowResized: () {
@@ -390,46 +433,68 @@ class _MainShellState extends State<MainShell> {
                                 },
                               ),
                               Expanded(
-                                child: IndexedStack(
-                                  index: _selectedIndex,
-                                  children: [
-                                    TickerMode(
-                                      enabled: _selectedIndex == 0,
-                                      child: const HomePage(),
+                                child: ClipRect(
+                                  child: AnimatedBuilder(
+                                    animation: _pageEntry,
+                                    builder: (context, child) {
+                                      final t = BiliMotion.easeOutExpo
+                                          .transform(
+                                            _pageEntry.value,
+                                          );
+                                      return Transform.translate(
+                                        offset: Offset(
+                                          0,
+                                          (1 - t) * _entryDirection * 10,
+                                        ),
+                                        child: Opacity(
+                                          opacity: 0.62 + 0.38 * t,
+                                          child: child,
+                                        ),
+                                      );
+                                    },
+                                    child: IndexedStack(
+                                      index: _selectedIndex,
+                                      children: [
+                                        TickerMode(
+                                          enabled: _selectedIndex == 0,
+                                          child: const HomePage(),
+                                        ),
+                                        TickerMode(
+                                          enabled: _selectedIndex == 1,
+                                          child: _mountedTabs.contains(1)
+                                              ? ShortVideoPage(
+                                                  isTabActive:
+                                                      _selectedIndex == 1,
+                                                )
+                                              : const SizedBox.shrink(),
+                                        ),
+                                        TickerMode(
+                                          enabled: _selectedIndex == 2,
+                                          child: _mountedTabs.contains(2)
+                                              ? const DynamicsPage()
+                                              : const SizedBox.shrink(),
+                                        ),
+                                        TickerMode(
+                                          enabled: _selectedIndex == 3,
+                                          child: _mountedTabs.contains(3)
+                                              ? const PartitionsPage()
+                                              : const SizedBox.shrink(),
+                                        ),
+                                        TickerMode(
+                                          enabled: _selectedIndex == 4,
+                                          child: _mountedTabs.contains(4)
+                                              ? const MessagesPage()
+                                              : const SizedBox.shrink(),
+                                        ),
+                                        TickerMode(
+                                          enabled: _selectedIndex == 5,
+                                          child: _mountedTabs.contains(5)
+                                              ? const ProfilePage()
+                                              : const SizedBox.shrink(),
+                                        ),
+                                      ],
                                     ),
-                                    TickerMode(
-                                      enabled: _selectedIndex == 1,
-                                      child: _mountedTabs.contains(1)
-                                          ? ShortVideoPage(
-                                              isTabActive: _selectedIndex == 1,
-                                            )
-                                          : const SizedBox.shrink(),
-                                    ),
-                                    TickerMode(
-                                      enabled: _selectedIndex == 2,
-                                      child: _mountedTabs.contains(2)
-                                          ? const DynamicsPage()
-                                          : const SizedBox.shrink(),
-                                    ),
-                                    TickerMode(
-                                      enabled: _selectedIndex == 3,
-                                      child: _mountedTabs.contains(3)
-                                          ? const PartitionsPage()
-                                          : const SizedBox.shrink(),
-                                    ),
-                                    TickerMode(
-                                      enabled: _selectedIndex == 4,
-                                      child: _mountedTabs.contains(4)
-                                          ? const MessagesPage()
-                                          : const SizedBox.shrink(),
-                                    ),
-                                    TickerMode(
-                                      enabled: _selectedIndex == 5,
-                                      child: _mountedTabs.contains(5)
-                                          ? const ProfilePage()
-                                          : const SizedBox.shrink(),
-                                    ),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ],
@@ -454,14 +519,18 @@ class _MainShellState extends State<MainShell> {
                           builder: (_) => TapRegion(
                             groupId: _searchTapGroup,
                             onTapOutside: (_) => _closeSearchDropdown(),
-                            child: _TopSearchDropdownPanel(
-                              width: dropdownWidth,
-                              scrollController: _searchDropdownScroll,
-                              hotWords: _hotWords,
-                              loadingHotWords: _loadingHotWords,
-                              onSelectKeyword: _selectSearchTerm,
-                              onRefreshHotWords: () =>
-                                  _ensureHotWordsLoaded(force: true),
+                            child: TextFieldTapRegion(
+                              child: _TopSearchDropdownPanel(
+                                width: dropdownWidth,
+                                queryController: _topSearchController,
+                                suggestionKey: _suggestionKey,
+                                scrollController: _searchDropdownScroll,
+                                hotWords: _hotWords,
+                                loadingHotWords: _loadingHotWords,
+                                onSelectKeyword: _openSearch,
+                                onRefreshHotWords: () =>
+                                    _ensureHotWordsLoaded(force: true),
+                              ),
                             ),
                           ),
                         ),
@@ -480,6 +549,8 @@ class _MainShellState extends State<MainShell> {
 
 class _TopSearchDropdownPanel extends StatelessWidget {
   final double width;
+  final TextEditingController queryController;
+  final GlobalKey<_SearchSuggestionsState> suggestionKey;
   final ScrollController scrollController;
   final List<HotSearchWord> hotWords;
   final bool loadingHotWords;
@@ -488,6 +559,8 @@ class _TopSearchDropdownPanel extends StatelessWidget {
 
   const _TopSearchDropdownPanel({
     required this.width,
+    required this.queryController,
+    required this.suggestionKey,
     required this.scrollController,
     required this.hotWords,
     required this.loadingHotWords,
@@ -521,159 +594,323 @@ class _TopSearchDropdownPanel extends StatelessWidget {
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(10),
-          child: ListenableBuilder(
-            listenable: AppState.instance,
-            builder: (context, _) {
-              final history = AppState.instance.searchHistory;
-              return Scrollbar(
-                controller: scrollController,
-                child: SingleChildScrollView(
+          child: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: queryController,
+            builder: (context, value, discovery) {
+              final query = value.text.trim();
+              if (query.isEmpty) return discovery!;
+              return _SearchSuggestions(
+                key: suggestionKey,
+                query: query,
+                composing: !value.composing.isCollapsed,
+                onSelect: onSelectKeyword,
+              );
+            },
+            child: ListenableBuilder(
+              listenable: AppState.instance,
+              builder: (context, _) {
+                final history = AppState.instance.searchHistory;
+                return Scrollbar(
                   controller: scrollController,
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (history.isNotEmpty) ...[
+                  child: SingleChildScrollView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (history.isNotEmpty) ...[
+                          Row(
+                            children: [
+                              const Text(
+                                '搜索历史',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Spacer(),
+                              BiliPressScale(
+                                semanticLabel: '清空搜索历史',
+                                onTap: () =>
+                                    AppState.instance.clearSearchHistory(),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  child: Text(
+                                    '清空',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: history.take(10).map((word) {
+                              return _SearchHistoryChip(
+                                label: word,
+                                onTap: () => onSelectKeyword(word),
+                                onDelete: () =>
+                                    AppState.instance.removeSearchHistory(word),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
                         Row(
                           children: [
                             const Text(
-                              '搜索历史',
+                              'bilibili 热搜',
                               style: TextStyle(
-                                fontSize: 13.5,
+                                fontSize: 15,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             const Spacer(),
-                            BiliPressScale(
-                              semanticLabel: '清空搜索历史',
-                              onTap: () =>
-                                  AppState.instance.clearSearchHistory(),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 2,
-                                ),
-                                child: Text(
-                                  '清空',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: history.take(10).map((word) {
-                            return _SearchHistoryChip(
-                              label: word,
-                              onTap: () => onSelectKeyword(word),
-                              onDelete: () =>
-                                  AppState.instance.removeSearchHistory(word),
-                            );
-                          }).toList(),
-                        ),
-                        const SizedBox(height: 16),
-                      ],
-                      Row(
-                        children: [
-                          const Text(
-                            'bilibili 热搜',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (!loadingHotWords)
-                            BiliTooltip(
-                              message: '刷新热搜',
-                              child: BiliPressScale(
-                                semanticLabel: '刷新热搜',
-                                onTap: onRefreshHotWords,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(4),
-                                  child: BiliRefreshVectorIcon(
-                                    size: 13.5,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      if (loadingHotWords && top10.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 22),
-                          child: Center(
-                            child: BiliTvLoadingIndicator(
-                              size: 28,
-                              label: '正在获取热搜...',
-                            ),
-                          ),
-                        )
-                      else if (top10.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Center(
-                            child: Text(
-                              '暂未获取到热搜词',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        Column(
-                          children: List.generate(rowCount, (row) {
-                            final leftIdx = row * 2;
-                            final rightIdx = leftIdx + 1;
-                            return Padding(
-                              padding: EdgeInsets.only(
-                                bottom: row == rowCount - 1 ? 0 : 2,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: _HotSearchDropdownTile(
-                                      rank: leftIdx + 1,
-                                      word: top10[leftIdx],
-                                      onTap: () => onSelectKeyword(
-                                        top10[leftIdx].keyword,
-                                      ),
+                            if (!loadingHotWords)
+                              BiliTooltip(
+                                message: '刷新热搜',
+                                child: BiliPressScale(
+                                  semanticLabel: '刷新热搜',
+                                  onTap: onRefreshHotWords,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: BiliRefreshVectorIcon(
+                                      size: 13.5,
+                                      color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: rightIdx < top10.length
-                                        ? _HotSearchDropdownTile(
-                                            rank: rightIdx + 1,
-                                            word: top10[rightIdx],
-                                            onTap: () => onSelectKeyword(
-                                              top10[rightIdx].keyword,
-                                            ),
-                                          )
-                                        : const SizedBox.shrink(),
-                                  ),
-                                ],
+                                ),
                               ),
-                            );
-                          }),
+                          ],
                         ),
-                    ],
+                        const SizedBox(height: 8),
+                        if (loadingHotWords && top10.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 22),
+                            child: Center(
+                              child: BiliTvLoadingIndicator(
+                                size: 28,
+                                label: '正在获取热搜...',
+                              ),
+                            ),
+                          )
+                        else if (top10.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            child: Center(
+                              child: Text(
+                                '暂未获取到热搜词',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          Column(
+                            children: List.generate(rowCount, (row) {
+                              final leftIdx = row * 2;
+                              final rightIdx = leftIdx + 1;
+                              return Padding(
+                                padding: EdgeInsets.only(
+                                  bottom: row == rowCount - 1 ? 0 : 2,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: _HotSearchDropdownTile(
+                                        rank: leftIdx + 1,
+                                        word: top10[leftIdx],
+                                        onTap: () => onSelectKeyword(
+                                          top10[leftIdx].keyword,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: rightIdx < top10.length
+                                          ? _HotSearchDropdownTile(
+                                              rank: rightIdx + 1,
+                                              word: top10[rightIdx],
+                                              onTap: () => onSelectKeyword(
+                                                top10[rightIdx].keyword,
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The title bar stays mounted while pages change. Keep the timer and request
+/// generation inside the popup so closing it invalidates outstanding results.
+class _SearchSuggestions extends StatefulWidget {
+  final String query;
+  final bool composing;
+  final ValueChanged<String> onSelect;
+
+  const _SearchSuggestions({
+    required super.key,
+    required this.query,
+    required this.composing,
+    required this.onSelect,
+  });
+
+  @override
+  State<_SearchSuggestions> createState() => _SearchSuggestionsState();
+}
+
+class _SearchSuggestionsState extends State<_SearchSuggestions> {
+  Timer? _timer;
+  int _generation = 0;
+  int _index = -1;
+  List<String> _suggestions = const [];
+
+  String? get selected => _index < 0 ? null : _suggestions[_index];
+
+  bool move(int delta) {
+    if (_suggestions.isEmpty) return false;
+    setState(() {
+      // Include the typed query as the first choice when cycling.
+      _index = (_index + 1 + delta) % (_suggestions.length + 1) - 1;
+    });
+    return true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SearchSuggestions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.query != oldWidget.query ||
+        widget.composing != oldWidget.composing) {
+      _schedule();
+    }
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    _suggestions = const [];
+    _index = -1;
+    final gen = ++_generation;
+    final query = widget.query;
+    if (widget.composing || query.length > 100 || query.contains('://')) return;
+    _timer = Timer(const Duration(milliseconds: 220), () async {
+      final words = await SearchApi.fetchSuggestions(query);
+      if (!mounted || gen != _generation) return;
+      setState(() {
+        _suggestions = words
+            .map((word) => word.trim())
+            .where((word) => word.isNotEmpty && word != query)
+            .toSet()
+            .take(7)
+            .toList(growable: false);
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget row(int index, String word) {
+      final isQuery = index == -1;
+      final selected = _index == index;
+      return Semantics(
+        selected: selected,
+        child: Material(
+          color: selected
+              ? theme.colorScheme.primary.withValues(alpha: 0.09)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(BiliTheme.rMd),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(BiliTheme.rMd),
+            onTap: () => widget.onSelect(word),
+            child: SizedBox(
+              height: 42,
+              child: Row(
+                children: [
+                  const SizedBox(width: 12),
+                  BiliSearchVectorIcon(
+                    color: selected
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.onSurfaceVariant,
+                    size: 17,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      isQuery ? '搜索「$word」' : word,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: BiliTheme.textStyle(
+                        fontSize: 14,
+                        color: selected
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (selected)
+                    Icon(
+                      Icons.keyboard_return_rounded,
+                      size: 17,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  const SizedBox(width: 12),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return AnimatedSize(
+      duration: BiliMotion.resolveDuration(context, BiliMotion.popoverEnter),
+      alignment: Alignment.topCenter,
+      curve: BiliMotion.easeOutExpo,
+      child: Padding(
+        padding: const EdgeInsets.all(7),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            row(-1, widget.query),
+            for (final (index, word) in _suggestions.indexed) row(index, word),
+          ],
         ),
       ),
     );
@@ -737,7 +974,7 @@ class _SearchHistoryChipState extends State<_SearchHistoryChip> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: BiliTheme.textStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     color: _hovered && !_deleteHovered
                         ? linkHoverColor
                         : theme.colorScheme.onSurface,
@@ -759,8 +996,8 @@ class _SearchHistoryChipState extends State<_SearchHistoryChip> {
                     decoration: BoxDecoration(
                       color: _deleteHovered
                           ? (isDark
-                              ? Colors.white.withValues(alpha: 0.14)
-                              : Colors.black.withValues(alpha: 0.08))
+                                ? Colors.white.withValues(alpha: 0.14)
+                                : Colors.black.withValues(alpha: 0.08))
                           : Colors.transparent,
                       shape: BoxShape.circle,
                     ),
@@ -832,13 +1069,14 @@ class _HotSearchDropdownTileState extends State<_HotSearchDropdownTile> {
           child: Row(
             children: [
               SizedBox(
-                width: 19,
+                width: 26,
                 child: Text(
                   '${widget.rank}',
                   style: BiliTheme.textStyle(
-                    fontSize: 12.5,
-                    fontWeight:
-                        widget.rank <= 3 ? FontWeight.w700 : FontWeight.w400,
+                    fontSize: 13.5,
+                    fontWeight: widget.rank <= 3
+                        ? FontWeight.w700
+                        : FontWeight.w400,
                     color: rankColor,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -850,7 +1088,7 @@ class _HotSearchDropdownTileState extends State<_HotSearchDropdownTile> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: BiliTheme.textStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     color: _hovered
                         ? linkHoverColor
                         : theme.colorScheme.onSurface,
@@ -899,24 +1137,25 @@ class _BiliSideNavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final inactiveColor =
-        isDark ? BiliTheme.darkTextSecondary : BiliTheme.lightTextSecondary;
+    final inactiveColor = isDark
+        ? BiliTheme.darkTextSecondary
+        : BiliTheme.lightTextSecondary;
     final hoverBg = isDark
         ? Colors.white.withValues(alpha: 0.06)
         : Colors.black.withValues(alpha: 0.045);
     final animDuration = BiliMotion.resolveDuration(context, BiliMotion.press);
 
-    final semanticText =
-        badgeCount > 0 ? '$label，$badgeCount条未读' : label;
+    final semanticText = badgeCount > 0 ? '$label，$badgeCount条未读' : label;
 
     return SizedBox(
       height: slotHeight,
-      width: 68,
+      width: 76,
       child: Center(
         child: Semantics(
           button: true,
           selected: selected,
           label: semanticText,
+          onTap: onTap,
           child: ExcludeSemantics(
             child: BiliPressScale(
               child: Material(
@@ -929,12 +1168,11 @@ class _BiliSideNavItem extends StatelessWidget {
                   child: AnimatedContainer(
                     duration: animDuration,
                     curve: BiliMotion.easeOutExpo,
-                    width: 54,
-                    height: 52,
+                    width: 60,
+                    height: 56,
                     decoration: BoxDecoration(
                       color: selected
-                          ? activeColor
-                              .withValues(alpha: isDark ? 0.14 : 0.10)
+                          ? activeColor.withValues(alpha: isDark ? 0.14 : 0.10)
                           : Colors.transparent,
                       borderRadius: BorderRadius.circular(10),
                     ),
@@ -947,13 +1185,13 @@ class _BiliSideNavItem extends StatelessWidget {
                             BiliNavVectorIcon(
                               type: iconType,
                               active: selected,
-                              size: 22,
+                              size: 24,
                               color: selected ? activeColor : inactiveColor,
                             ),
                             if (badgeCount > 0)
                               Positioned(
-                                right: -8,
-                                top: -5,
+                                left: 14,
+                                top: -6,
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 4.5,
@@ -967,7 +1205,7 @@ class _BiliSideNavItem extends StatelessWidget {
                                     badgeCount > 99 ? '99+' : '$badgeCount',
                                     style: BiliTheme.textStyle(
                                       color: Colors.white,
-                                      fontSize: 10,
+                                      fontSize: 11,
                                       fontWeight: FontWeight.w700,
                                       height: 1.15,
                                       fontFeatures: const [
@@ -984,13 +1222,18 @@ class _BiliSideNavItem extends StatelessWidget {
                           duration: animDuration,
                           curve: BiliMotion.easeOutExpo,
                           style: BiliTheme.textStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             height: 1.2,
-                            fontWeight:
-                                selected ? FontWeight.w700 : FontWeight.w400,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w400,
                             color: selected ? activeColor : inactiveColor,
                           ),
-                          child: Text(label),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                     ),
@@ -1030,8 +1273,8 @@ class _SidebarUserAvatar extends StatelessWidget {
             child: user != null
                 ? BiliAvatar(url: user.face, radius: 18)
                 : Container(
-                    width: 36,
-                    height: 36,
+                    width: 40,
+                    height: 40,
                     decoration: BoxDecoration(
                       color: primary.withValues(alpha: 0.14),
                       shape: BoxShape.circle,
@@ -1044,7 +1287,8 @@ class _SidebarUserAvatar extends StatelessWidget {
                     child: Text(
                       '登录',
                       style: BiliTheme.textStyle(
-                        fontSize: 11,
+                        fontSize: 12,
+                        height: 1.2,
                         fontWeight: FontWeight.w700,
                         color: primary,
                       ),
@@ -1057,7 +1301,7 @@ class _SidebarUserAvatar extends StatelessWidget {
   }
 }
 
-class _DesktopTitleBar extends StatefulWidget {
+class _DesktopTitleBar extends StatelessWidget {
   final TextEditingController searchController;
   final FocusNode searchFocus;
   final LayerLink searchLayerLink;
@@ -1081,88 +1325,13 @@ class _DesktopTitleBar extends StatefulWidget {
   });
 
   @override
-  State<_DesktopTitleBar> createState() => _DesktopTitleBarState();
-}
-
-class _DesktopTitleBarState extends State<_DesktopTitleBar> {
-  ListenerId? _windowListenerId;
-  bool _isMaximized = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _initWindowListener();
-  }
-
-  void _initWindowListener() {
-    try {
-      _isMaximized = WindowManager.instance.getCurrent()?.isMaximized ?? false;
-      _windowListenerId = WindowManager.instance.addListener(_onWindowEvent);
-    } catch (_) {}
-  }
-
-  void _onWindowEvent(WindowEvent event) {
-    switch (event) {
-      case WindowMaximizedEvent():
-      case WindowRestoredEvent():
-      case WindowResizedEvent():
-        widget.onWindowResized?.call();
-        try {
-          final next =
-              WindowManager.instance.getCurrent()?.isMaximized ?? false;
-          if (next != _isMaximized && mounted) {
-            setState(() => _isMaximized = next);
-          }
-        } catch (_) {}
-      default:
-        break;
-    }
-  }
-
-  @override
-  void dispose() {
-    final id = _windowListenerId;
-    _windowListenerId = null;
-    if (id != null) {
-      try {
-        WindowManager.instance.removeListener(id);
-      } catch (_) {}
-    }
-    super.dispose();
-  }
-
-  void _toggleMaximize() {
-    try {
-      final win = WindowManager.instance.getCurrent();
-      if (win == null) return;
-      if (win.isMaximized) {
-        win.unmaximize();
-        if (mounted) setState(() => _isMaximized = false);
-      } else {
-        win.maximize();
-        if (mounted) setState(() => _isMaximized = true);
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _handleWindowClose() async {
-    try {
-      await AppState.instance.flushPendingSaves();
-    } catch (_) {}
-    try {
-      WindowManager.instance.getCurrent()?.close();
-    } catch (_) {}
-  }
-
-  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final captionBrightness = theme.brightness;
     final fgColor = theme.colorScheme.onSurface;
     const brandColor = BiliTheme.biliPink;
 
     return Container(
-      height: 54,
+      height: 58,
       decoration: BoxDecoration(
         color: theme.scaffoldBackgroundColor,
         border: Border(
@@ -1174,11 +1343,12 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
       child: Row(
         children: [
           Padding(
-            padding: const EdgeInsets.only(left: 20, right: 12),
+            padding: const EdgeInsets.only(left: 24, right: 12),
             child: BiliBrandLogo(
               color: brandColor,
+              iconSize: 32,
               showTvIcon: false,
-              onTap: widget.onLogoTap,
+              onTap: onLogoTap,
             ),
           ),
           // DragToMoveArea strictly on empty left/right spacers — NEVER wrapping TextField or buttons
@@ -1186,8 +1356,8 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final searchW = math.min(
-                  440.0,
-                  math.max(180.0, constraints.maxWidth - 16),
+                  488.0,
+                  math.max(0.0, constraints.maxWidth - 16),
                 );
                 return Row(
                   children: [
@@ -1195,22 +1365,22 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                       child: DragToMoveArea(child: const SizedBox.expand()),
                     ),
                     TapRegion(
-                      groupId: widget.searchTapGroup,
+                      groupId: searchTapGroup,
                       child: CompositedTransformTarget(
-                        link: widget.searchLayerLink,
+                        link: searchLayerLink,
                         child: SizedBox(
                           width: searchW,
-                          height: 36,
+                          height: 38,
                           child: Semantics(
                             label: '搜索你感兴趣的视频、番剧、UP主或 BV 号',
                             child: TextField(
-                              controller: widget.searchController,
-                              focusNode: widget.searchFocus,
+                              controller: searchController,
+                              focusNode: searchFocus,
                               textAlignVertical: TextAlignVertical.center,
-                              onTap: widget.onSearchTap,
-                              onSubmitted: widget.onSearchSubmit,
+                              onTap: onSearchTap,
+                              onSubmitted: onSearchSubmit,
                               style: BiliTheme.textStyle(
-                                fontSize: 13,
+                                fontSize: 14,
                                 color: theme.colorScheme.onSurface,
                               ),
                               cursorColor: BiliTheme.biliPink,
@@ -1219,44 +1389,115 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                                 isDense: true,
                                 fillColor:
                                     theme.colorScheme.surfaceContainerHighest,
-                                hintText: '搜索你感兴趣的视频、番剧、UP主或 BV 号',
+                                hintText: searchW >= 420
+                                    ? '搜索视频、番剧、UP 主或 BV 号'
+                                    : '搜索视频或 BV 号',
+                                hintMaxLines: 1,
                                 hintStyle: BiliTheme.textStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),
-                                contentPadding:
-                                    const EdgeInsets.fromLTRB(14, 0, 4, 0),
+                                contentPadding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  0,
+                                  4,
+                                  0,
+                                ),
                                 suffixIconConstraints: const BoxConstraints(
                                   minWidth: 34,
                                   minHeight: 34,
                                 ),
-                                suffixIcon: BiliTooltip(
-                                  message: '搜索',
-                                  child: IconButton(
-                                    constraints: const BoxConstraints.tightFor(
-                                      width: 34,
-                                      height: 34,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    icon: BiliSearchVectorIcon(
-                                      size: 17,
-                                      color:
-                                          theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                    onPressed: () => widget.onSearchSubmit(
-                                      widget.searchController.text,
-                                    ),
-                                  ),
+                                suffixIcon: ListenableBuilder(
+                                  listenable: Listenable.merge([
+                                    searchController,
+                                    searchFocus,
+                                  ]),
+                                  builder: (context, _) {
+                                    final showHint =
+                                        searchW >= 410 && !searchFocus.hasFocus;
+                                    final color =
+                                        theme.colorScheme.onSurfaceVariant;
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (searchController.text.isNotEmpty)
+                                          IconButton(
+                                            tooltip: '清空搜索内容',
+                                            constraints:
+                                                const BoxConstraints.tightFor(
+                                                  width: 32,
+                                                  height: 32,
+                                                ),
+                                            padding: EdgeInsets.zero,
+                                            icon: Icon(
+                                              Icons.cancel_rounded,
+                                              color: color,
+                                              size: 17,
+                                            ),
+                                            onPressed: () {
+                                              searchController.clear();
+                                              searchFocus.requestFocus();
+                                            },
+                                          )
+                                        else if (showHint)
+                                          DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                              border: Border.all(
+                                                color: theme.dividerColor,
+                                              ),
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 2,
+                                                  ),
+                                              child: Text(
+                                                'Ctrl K',
+                                                style: BiliTheme.textStyle(
+                                                  fontSize: 12,
+                                                  height: 1.2,
+                                                  color: color,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        BiliTooltip(
+                                          message: '搜索',
+                                          child: IconButton(
+                                            constraints:
+                                                const BoxConstraints.tightFor(
+                                                  width: 38,
+                                                  height: 36,
+                                                ),
+                                            padding: EdgeInsets.zero,
+                                            icon: BiliSearchVectorIcon(
+                                              size: 19,
+                                              color: searchFocus.hasFocus
+                                                  ? brandColor
+                                                  : color,
+                                            ),
+                                            onPressed: () => onSearchSubmit(
+                                              searchController.text,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
                                 border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(10),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide.none,
                                 ),
                                 focusedBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(10),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: BiliTheme.biliPink
-                                        .withValues(alpha: 0.72),
+                                    color: BiliTheme.biliPink.withValues(
+                                      alpha: 0.72,
+                                    ),
                                     width: 1.2,
                                   ),
                                 ),
@@ -1290,8 +1531,8 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                       ),
                       if (count > 0)
                         Positioned(
-                          right: -7,
-                          top: -5,
+                          left: 10,
+                          top: -6,
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 4.5,
@@ -1305,7 +1546,7 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                               count > 99 ? '99+' : '$count',
                               style: BiliTheme.textStyle(
                                 color: Colors.white,
-                                fontSize: 10,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w700,
                                 height: 1.15,
                                 fontFeatures: const [
@@ -1317,7 +1558,7 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
                         ),
                     ],
                   ),
-                  onPressed: widget.onOpenMessages,
+                  onPressed: onOpenMessages,
                 ),
               );
             },
@@ -1330,36 +1571,7 @@ class _DesktopTitleBarState extends State<_DesktopTitleBar> {
               color: theme.dividerColor.withValues(alpha: 0.85),
             ),
           ),
-          SizedBox(
-            height: 54,
-            child: Row(
-              children: [
-                WindowCaptionButton.minimize(
-                  brightness: captionBrightness,
-                  onPressed: () {
-                    try {
-                      WindowManager.instance.getCurrent()?.minimize();
-                    } catch (_) {}
-                  },
-                ),
-                MaximizeButtonArea(
-                  child: _isMaximized
-                      ? WindowCaptionButton.unmaximize(
-                          brightness: captionBrightness,
-                          onPressed: _toggleMaximize,
-                        )
-                      : WindowCaptionButton.maximize(
-                          brightness: captionBrightness,
-                          onPressed: _toggleMaximize,
-                        ),
-                ),
-                WindowCaptionButton.close(
-                  brightness: captionBrightness,
-                  onPressed: _handleWindowClose,
-                ),
-              ],
-            ),
-          ),
+          BiliWindowControls(onWindowResized: onWindowResized),
         ],
       ),
     );

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+
 import '../../features/messages/messages_page.dart';
 import '../../features/player/bangumi_detail_page.dart';
 import '../../features/player/live_player_page.dart';
@@ -8,6 +9,7 @@ import '../../features/search/search_page.dart';
 import '../../models/message_models.dart';
 import '../../models/video_models.dart';
 import '../theme/bili_motion.dart';
+import '../../widgets/bili_comment_section.dart';
 
 class AppNavigator {
   AppNavigator._();
@@ -21,6 +23,8 @@ class AppNavigator {
     required String bvid,
     int? aid,
     int? cid,
+    int? targetRpid,
+    int? targetRootRpid,
     String? title,
     String? cover,
   }) {
@@ -33,8 +37,51 @@ class AppNavigator {
           bvid: trimmed,
           initialAid: aid,
           initialCid: cid,
+          targetRpid: targetRpid,
+          targetRootRpid: targetRootRpid,
           initialTitle: title,
           initialCover: cover,
+        ),
+      ),
+    );
+  }
+
+  static Future<void> openComments(
+    BuildContext context, {
+    required int oid,
+    required int type,
+    int? targetRpid,
+    int? targetRootRpid,
+    int ownerMid = 0,
+    String ownerName = '',
+    int totalHint = 0,
+    ValueChanged<int>? onTotalChanged,
+  }) async {
+    if (oid <= 0 || type <= 0) return;
+    _clearFocus();
+    await showBiliDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          width: 640,
+          height: 720,
+          child: BiliCommentSection(
+            oid: oid,
+            type: type,
+            targetRpid: targetRpid,
+            targetRootRpid: targetRootRpid,
+            ownerMid: ownerMid,
+            ownerName: ownerName,
+            totalHint: totalHint,
+            onTotalChanged: onTotalChanged,
+            headerTitle: switch (type) {
+              12 => '专栏评论',
+              1 => '视频评论',
+              _ => '动态评论',
+            },
+            onClose: () => Navigator.pop(ctx),
+          ),
         ),
       ),
     );
@@ -53,11 +100,8 @@ class AppNavigator {
   static void openLiveRoom(BuildContext context, LiveRoomItem room) {
     if (room.roomId <= 0) return;
     _clearFocus();
-    Navigator.of(context).push(
-      BiliPageRoute(
-        builder: (_) => LivePlayerPage(room: room),
-      ),
-    );
+    Navigator.of(context)
+        .push(BiliPageRoute(builder: (_) => LivePlayerPage(room: room)));
   }
 
   static void openBangumi(BuildContext context, BangumiItem item) {
@@ -74,12 +118,24 @@ class AppNavigator {
     );
   }
 
+  static bool openVideoAddress(BuildContext context, String input) {
+    final target = NotificationTarget.parseVideoAddress(input);
+    if (target == null) return false;
+    openVideo(
+      context,
+      bvid: target.bvid,
+      aid: target.oid > 0 ? target.oid : null,
+      targetRpid: target.rpid,
+      targetRootRpid: target.rootRpid,
+    );
+    return true;
+  }
+
   static void openSearch(BuildContext context, {String initialKeyword = ''}) {
+    if (openVideoAddress(context, initialKeyword)) return;
     _clearFocus();
     Navigator.of(context).push(
-      BiliPageRoute(
-        builder: (_) => SearchPage(initialKeyword: initialKeyword),
-      ),
+      BiliPageRoute(builder: (_) => SearchPage(initialKeyword: initialKeyword)),
     );
   }
 

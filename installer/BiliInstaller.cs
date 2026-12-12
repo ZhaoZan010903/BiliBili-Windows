@@ -18,6 +18,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using Path = System.IO.Path;
 
 namespace BiliBiliSetup
 {
@@ -32,7 +33,6 @@ namespace BiliBiliSetup
         public const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\BiliBiliDesktop";
         public const string RunRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         public const string RunRegValue = "BiliBiliDesktop";
-        public const long EstimatedInstallKB = 82000;
 
         [STAThread]
         public static int Main(string[] args)
@@ -45,6 +45,8 @@ namespace BiliBiliSetup
             string capturePath = null;
 
 #if UNINSTALLER_ONLY
+            if (args.Length == 3 && args[0] == "/finish-cleanup")
+                return InstallEngine.FinishCleanup(args[1], args[2]);
             uninstallMode = true;
 #endif
 
@@ -93,13 +95,13 @@ namespace BiliBiliSetup
                         {
                             dir = InstallEngine.ResolveInstalledDir();
                         }
-                        InstallEngine.PerformUninstall(dir, true, null);
+                        InstallEngine.PerformUninstall(dir, false, null);
                         return 0;
                     }
                     else
                     {
                         string dir = string.IsNullOrEmpty(customDir)
-                            ? InstallEngine.GetDefaultInstallDir()
+                            ? InstallEngine.ResolveInstalledDir()
                             : customDir;
                         InstallEngine.PerformInstall(dir, true, true, false, null);
                         if (launchAfter)
@@ -132,7 +134,64 @@ namespace BiliBiliSetup
             return System.IO.Path.Combine(localAppData, "Programs", "BiliBili Desktop");
         }
 
-        public static string ResolveInstalledDir()
+        private static bool SamePath(string a, string b)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void RejectLinks(string path)
+        {
+            for (string part = path; !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+            {
+                try
+                {
+                    if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("安装目录不能包含符号链接或目录联接。");
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+        }
+
+        private static string CheckRoot(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length < 4 ||
+                !char.IsLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+                path.IndexOf(':', 2) >= 0)
+                throw new InvalidOperationException("请选择本地磁盘上的独立文件夹。");
+            string root = Path.GetFullPath(path).TrimEnd('\\');
+            if (root.Length <= 3 || !SamePath(root, path.TrimEnd('\\')))
+                throw new InvalidOperationException("请选择独立的安装目录，不能直接使用磁盘根目录。");
+            RejectLinks(root);
+            return root;
+        }
+
+        private static string CheckedFile(string root, string relative)
+        {
+            if (Path.IsPathRooted(relative) || relative.Contains(":"))
+                throw new InvalidDataException("非法安装文件路径。");
+            string path = Path.GetFullPath(Path.Combine(root, relative));
+            if (!SamePath(path, root + "\\" + relative))
+                throw new InvalidDataException("非法安装文件路径。");
+            RejectLinks(path);
+            return path;
+        }
+
+        private static HashSet<string> InstalledFiles()
+        {
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var reader = new StreamReader(OpenEmbeddedResource("InstalledFiles.txt")))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                    if (line.Length > 0) files.Add(line);
+            }
+            if (!files.Contains(Program.MainExeName) || !files.Contains(Program.UninstallExeName))
+                throw new InvalidDataException("安装文件清单不完整。");
+            return files;
+        }
+
+        private static string RegisteredDir()
         {
             try
             {
@@ -143,18 +202,31 @@ namespace BiliBiliSetup
                         object loc = key.GetValue("InstallLocation");
                         if (loc != null && !string.IsNullOrEmpty(loc.ToString()))
                         {
-                            return loc.ToString();
+                            return CheckRoot(loc.ToString());
                         }
                     }
                 }
             }
             catch { }
-            string exeDir = System.IO.Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            if (!string.IsNullOrEmpty(exeDir) && File.Exists(System.IO.Path.Combine(exeDir, Program.MainExeName)))
-            {
-                return exeDir;
-            }
-            return GetDefaultInstallDir();
+            return null;
+        }
+
+        private static bool ExistingInstallation(string dir)
+        {
+            return dir != null && SamePath(dir, RegisteredDir()) &&
+                File.Exists(CheckedFile(dir, Program.MainExeName)) &&
+                File.Exists(CheckedFile(dir, "flutter_windows.dll")) &&
+                File.Exists(CheckedFile(dir, Program.UninstallExeName));
+        }
+
+        public static string ResolveInstalledDir()
+        {
+#if UNINSTALLER_ONLY
+            return Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+#else
+            string dir = RegisteredDir();
+            return ExistingInstallation(dir) ? dir : GetDefaultInstallDir();
+#endif
         }
 
         public static string GetStartMenuFolder()
@@ -169,7 +241,7 @@ namespace BiliBiliSetup
             return System.IO.Path.Combine(desktop, Program.AppDisplayName + ".lnk");
         }
 
-        public static void StopRunningApp()
+        public static void StopRunningApp(string targetDir)
         {
             try
             {
@@ -178,6 +250,8 @@ namespace BiliBiliSetup
                 {
                     try
                     {
+                        if (!SamePath(procs[i].MainModule.FileName, Path.Combine(targetDir, Program.MainExeName)))
+                            continue;
                         procs[i].CloseMainWindow();
                         if (!procs[i].WaitForExit(1800))
                         {
@@ -283,7 +357,13 @@ namespace BiliBiliSetup
             Action<double, string, string> onProgress)
         {
             if (onProgress != null) onProgress(3, "\u6B63\u5728\u68C0\u67E5\u8FD0\u884C\u73AF\u5883...", "");
-            StopRunningApp();
+            targetDir = CheckRoot(targetDir);
+            if (Directory.Exists(targetDir) && !ExistingInstallation(targetDir) &&
+                Directory.GetFileSystemEntries(targetDir).Length != 0)
+                throw new InvalidOperationException("该目录已有其他文件，请选择空文件夹或原安装目录。");
+            var files = InstalledFiles();
+            foreach (string file in files) CheckedFile(targetDir, file);
+            StopRunningApp(targetDir);
             Directory.CreateDirectory(targetDir);
 
             using (Stream payloadStream = OpenEmbeddedResource("payload.zip"))
@@ -301,27 +381,22 @@ namespace BiliBiliSetup
                         ZipArchiveEntry entry = archive.Entries[i];
                         string rel = entry.FullName.Replace('/', '\\');
                         if (string.IsNullOrEmpty(rel)) continue;
-                        string destPath = System.IO.Path.Combine(targetDir, rel);
-                        string fullDest = System.IO.Path.GetFullPath(destPath);
-                        string fullRoot = System.IO.Path.GetFullPath(targetDir);
-                        if (!fullDest.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        if (rel.EndsWith("\\"))
-                        {
-                            Directory.CreateDirectory(fullDest);
-                        }
-                        else
+                        if (rel.EndsWith("\\")) continue;
+                        if (!files.Remove(rel)) throw new InvalidDataException("安装文件与清单不符。");
+                        string fullDest = CheckedFile(targetDir, rel);
                         {
                             string dirName = System.IO.Path.GetDirectoryName(fullDest);
                             if (!string.IsNullOrEmpty(dirName)) Directory.CreateDirectory(dirName);
-                            using (Stream src = entry.Open())
-                            using (FileStream dst = new FileStream(fullDest, FileMode.Create, FileAccess.Write, FileShare.None))
+                            string temp = fullDest + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                            try
                             {
-                                src.CopyTo(dst);
+                                using (Stream src = entry.Open())
+                                using (FileStream dst = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                                    src.CopyTo(dst);
+                                if (File.Exists(fullDest)) File.Replace(temp, fullDest, null);
+                                else File.Move(temp, fullDest);
                             }
+                            finally { if (File.Exists(temp)) File.Delete(temp); }
                         }
 
                         done++;
@@ -338,6 +413,7 @@ namespace BiliBiliSetup
                 }
             }
 
+            if (files.Count != 0) throw new InvalidDataException("安装文件不完整。");
             string mainExe = System.IO.Path.Combine(targetDir, Program.MainExeName);
             string uninstExe = System.IO.Path.Combine(targetDir, Program.UninstallExeName);
             string icoPath = System.IO.Path.Combine(targetDir, Program.IconFileName);
@@ -421,109 +497,159 @@ namespace BiliBiliSetup
             if (onProgress != null) onProgress(100, "\u5B89\u88C5\u5B8C\u6210\uFF01", "");
         }
 
+        private static void DeleteEmpty(string dir)
+        {
+            try
+            {
+                RejectLinks(dir);
+                Directory.Delete(dir, false);
+            }
+            catch (IOException) { } // Missing or still contains user files.
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static void DeleteShortcut(string path, string expectedTarget)
+        {
+            object shell = null, link = null;
+            try
+            {
+                if (!File.Exists(path)) return;
+                RejectLinks(path);
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                shell = Activator.CreateInstance(shellType);
+                link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
+                string target = link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null) as string;
+                if (SamePath(target, expectedTarget)) File.Delete(path);
+            }
+            catch { }
+            finally
+            {
+                if (link != null) Marshal.FinalReleaseComObject(link);
+                if (shell != null) Marshal.FinalReleaseComObject(shell);
+            }
+        }
+
         public static void PerformUninstall(
             string targetDir,
             bool removeUserCache,
             Action<double, string, string> onProgress)
         {
-            if (onProgress != null) onProgress(12, "\u6B63\u5728\u5173\u95ED\u8FD0\u884C\u4E2D\u7684\u54D4\u54E9\u54D4\u54E9...", Program.MainExeName);
-            StopRunningApp();
+            targetDir = CheckRoot(targetDir);
+            string uninstaller = CheckedFile(targetDir, Program.UninstallExeName);
+            string mainExe = CheckedFile(targetDir, Program.MainExeName);
+            string self = Assembly.GetExecutingAssembly().Location;
+            if (!SamePath(targetDir, RegisteredDir()) || !File.Exists(uninstaller) ||
+                FileVersionInfo.GetVersionInfo(uninstaller).ProductVersion != Program.AppVersion)
+                throw new InvalidOperationException("此目录没有对应版本的安装记录，请从 Windows 应用列表卸载。");
+#if UNINSTALLER_ONLY
+            if (!SamePath(self, uninstaller))
+                throw new InvalidOperationException("请从原安装目录卸载。");
+#endif
+            var files = InstalledFiles();
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Validate the entire embedded manifest before modifying anything.
+            foreach (string file in files)
+            {
+                string path = CheckedFile(targetDir, file);
+                for (string dir = Path.GetDirectoryName(path); !SamePath(dir, targetDir); dir = Path.GetDirectoryName(dir))
+                    folders.Add(dir);
+            }
+            if (onProgress != null) onProgress(12, "正在关闭客户端…", Program.MainExeName);
+            StopRunningApp(targetDir);
+            if (onProgress != null) onProgress(35, "正在移除程序文件…", targetDir);
+            foreach (string file in files)
+            {
+                string path = CheckedFile(targetDir, file);
+                if (!SamePath(path, uninstaller) && File.Exists(path)) File.Delete(path);
+            }
+            var ordered = new List<string>(folders);
+            ordered.Sort((a, b) => b.Length.CompareTo(a.Length));
+            foreach (string dir in ordered) DeleteEmpty(dir);
 
-            if (onProgress != null) onProgress(30, "\u6B63\u5728\u6E05\u7406\u684C\u9762\u4E0E\u5F00\u59CB\u83DC\u5355\u5FEB\u6377\u65B9\u5F0F...", "");
-            try
-            {
-                string desk = GetDesktopShortcutPath();
-                if (File.Exists(desk)) File.Delete(desk);
-            }
-            catch { }
-            try
-            {
-                string sm = GetStartMenuFolder();
-                if (Directory.Exists(sm)) Directory.Delete(sm, true);
-            }
-            catch { }
-
-            if (onProgress != null) onProgress(50, "\u6B63\u5728\u79FB\u9664\u6CE8\u518C\u8868\u4E0E\u5F00\u673A\u542F\u52A8\u9879...", "");
-            try { Registry.CurrentUser.DeleteSubKeyTree(Program.UninstallRegKey, false); } catch { }
-            try
-            {
-                using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(Program.RunRegKey, true))
-                {
-                    if (runKey != null) runKey.DeleteValue(Program.RunRegValue, false);
-                }
-            }
-            catch { }
+            if (onProgress != null) onProgress(80, "正在清理快捷方式…", "");
+            DeleteShortcut(GetDesktopShortcutPath(), mainExe);
+            string sm = GetStartMenuFolder();
+            DeleteShortcut(Path.Combine(sm, Program.AppDisplayName + ".lnk"), mainExe);
+            DeleteShortcut(Path.Combine(sm, "卸载 " + Program.AppDisplayName + ".lnk"), uninstaller);
+            DeleteEmpty(sm);
 
             if (removeUserCache)
             {
-                if (onProgress != null) onProgress(65, "\u6B63\u5728\u6E05\u7406\u672C\u5730\u56FE\u7247\u4E0E\u914D\u7F6E\u7F13\u5B58...", "");
                 try
                 {
-                    string imgCache = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "bili_img_cache_v2");
-                    if (Directory.Exists(imgCache)) Directory.Delete(imgCache, true);
+                    string cache = Path.Combine(Path.GetTempPath(), "bili_img_cache_v2");
+                    RejectLinks(cache);
+                    foreach (string file in Directory.EnumerateFiles(cache))
+                    {
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(file), @"^[a-f0-9]{32}\.img(?:\.\d+\.tmp)?$")) continue;
+                        RejectLinks(file);
+                        File.Delete(file);
+                    }
+                    DeleteEmpty(cache);
                 }
-                catch { }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
 
-            if (onProgress != null) onProgress(80, "\u6B63\u5728\u5220\u9664\u7A0B\u5E8F\u6587\u4EF6...", targetDir);
-            string selfExe = Assembly.GetExecutingAssembly().Location;
-            bool selfInsideTarget = false;
-            if (!string.IsNullOrEmpty(targetDir) && Directory.Exists(targetDir))
+            if (SamePath(self, uninstaller)) ScheduleSelfCleanup(targetDir);
+            else File.Delete(uninstaller);
+
+            if (SamePath(targetDir, RegisteredDir()))
             {
-                string fullTarget = System.IO.Path.GetFullPath(targetDir).TrimEnd('\\') + "\\";
-                string fullSelf = System.IO.Path.GetFullPath(selfExe);
-                selfInsideTarget = fullSelf.StartsWith(fullTarget, StringComparison.OrdinalIgnoreCase);
-
-                string[] files = Directory.GetFiles(targetDir, "*", SearchOption.AllDirectories);
-                for (int i = 0; i < files.Length; i++)
+                using (RegistryKey run = Registry.CurrentUser.OpenSubKey(Program.RunRegKey, true))
                 {
-                    if (string.Equals(System.IO.Path.GetFullPath(files[i]), fullSelf, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-                    try { File.Delete(files[i]); } catch { }
+                    if (run != null && SamePath(run.GetValue(Program.RunRegValue) as string, "\"" + mainExe + "\""))
+                        run.DeleteValue(Program.RunRegValue, false);
                 }
-
-                string[] dirs = Directory.GetDirectories(targetDir, "*", SearchOption.AllDirectories);
-                Array.Reverse(dirs);
-                for (int i = 0; i < dirs.Length; i++)
-                {
-                    try
-                    {
-                        if (Directory.GetFiles(dirs[i]).Length == 0 && Directory.GetDirectories(dirs[i]).Length == 0)
-                        {
-                            Directory.Delete(dirs[i], false);
-                        }
-                    }
-                    catch { }
-                }
-
-                if (!selfInsideTarget)
-                {
-                    try { Directory.Delete(targetDir, true); } catch { }
-                }
-                else
-                {
-                    ScheduleSelfCleanup(targetDir);
-                }
+                Registry.CurrentUser.DeleteSubKey(Program.UninstallRegKey, false);
             }
-
-            if (onProgress != null) onProgress(100, "\u5378\u8F7D\u5B8C\u6210", "");
+            if (!SamePath(self, uninstaller)) DeleteEmpty(targetDir);
+            if (onProgress != null) onProgress(100, "卸载完成", "");
         }
 
         private static void ScheduleSelfCleanup(string targetDir)
         {
+            string temp = Path.Combine(Path.GetTempPath(), "BiliCleanup-" + Guid.NewGuid().ToString("N") + ".exe");
+            File.Copy(Assembly.GetExecutingAssembly().Location, temp);
+            string encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(targetDir));
+            var info = new ProcessStartInfo(temp, "/finish-cleanup " + Process.GetCurrentProcess().Id + " " + encoded);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.WorkingDirectory = Path.GetTempPath();
+            using (Process helper = Process.Start(info))
+            {
+                if (helper == null) throw new IOException("无法启动卸载清理程序。");
+            }
+        }
+
+        private static string Checksum(string file)
+        {
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            using (var stream = File.OpenRead(file))
+                return Convert.ToBase64String(hash.ComputeHash(stream));
+        }
+
+        public static int FinishCleanup(string pid, string encoded)
+        {
             try
             {
-                var psi = new ProcessStartInfo();
-                psi.FileName = "cmd.exe";
-                psi.Arguments = string.Format("/C ping 127.0.0.1 -n 3 > nul & rmdir /S /Q \"{0}\"", targetDir);
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                psi.CreateNoWindow = true;
-                psi.UseShellExecute = false;
-                Process.Start(psi);
+                string dir = CheckRoot(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(encoded)));
+                string self = Assembly.GetExecutingAssembly().Location;
+                if (!SamePath(Path.GetDirectoryName(self), Path.GetTempPath().TrimEnd('\\')) ||
+                    !Path.GetFileName(self).StartsWith("BiliCleanup-", StringComparison.Ordinal)) return 1;
+                try
+                {
+                    using (Process parent = Process.GetProcessById(int.Parse(pid)))
+                        if (!parent.WaitForExit(3600000)) return 1;
+                }
+                catch (ArgumentException) { } // The uninstaller has already exited.
+                string path = CheckedFile(dir, Program.UninstallExeName);
+                if (SamePath(dir, RegisteredDir()) || Checksum(self) != Checksum(path)) return 1;
+                File.Delete(path);
+                DeleteEmpty(dir);
+                return 0;
             }
-            catch { }
+            catch { return 1; }
         }
 
         public static void LaunchMainApp(string targetDir)
@@ -539,6 +665,7 @@ namespace BiliBiliSetup
 
         public static string FormatDiskSpaceInfo(string path)
         {
+            string estimate = string.Format("所需空间：约 {0:0.0} MB", Program.EstimatedInstallKB / 1024.0);
             try
             {
                 string root = System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(path));
@@ -546,11 +673,11 @@ namespace BiliBiliSetup
                 {
                     var di = new DriveInfo(root);
                     double freeGB = di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
-                    return string.Format("\u6240\u9700\u7A7A\u95F4\uFF1A80 MB  \u00B7  \u5F53\u524D\u78C1\u76D8\u53EF\u7528\uFF1A{0:0.1} GB", freeGB);
+                    return estimate + string.Format("  ·  当前磁盘可用：{0:0.1} GB", freeGB);
                 }
             }
             catch { }
-            return "\u6240\u9700\u7A7A\u95F4\uFF1A\u7EA6 80 MB";
+            return estimate;
         }
     }
 
@@ -628,7 +755,7 @@ namespace BiliBiliSetup
             _capturePath = capturePath;
             _activeDir = !string.IsNullOrEmpty(customDir)
                 ? customDir
-                : (uninstallMode ? InstallEngine.ResolveInstalledDir() : InstallEngine.GetDefaultInstallDir());
+                : InstallEngine.ResolveInstalledDir();
 
             Title = uninstallMode
                 ? ("\u5378\u8F7D " + Program.AppDisplayName)
@@ -1565,7 +1692,7 @@ namespace BiliBiliSetup
         {
             if (_isBusy) return;
             string dir = _pathBox != null ? _pathBox.Text.Trim() : _activeDir;
-            if (string.IsNullOrEmpty(dir)) dir = InstallEngine.GetDefaultInstallDir();
+            if (string.IsNullOrEmpty(dir)) dir = InstallEngine.ResolveInstalledDir();
             _activeDir = dir;
 
             bool desktop = _cbDesktop == null || (_cbDesktop.IsChecked == true);

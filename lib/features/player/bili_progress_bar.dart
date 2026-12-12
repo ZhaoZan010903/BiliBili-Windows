@@ -16,6 +16,7 @@ import '../../widgets/bili_icons.dart';
 ///   High-Energy Progress Bar (`高能进度条 / PBP`) smooth Bezier density wave.
 /// - Zero-rebuild 120-240Hz hover/scrub tracking via [ValueNotifier]s and cached [CurvedAnimation].
 class BiliProgressBar extends StatefulWidget {
+  final String? mediaKey;
   final ValueNotifier<Duration> positionNotifier;
   final ValueNotifier<Duration> durationNotifier;
   final ValueNotifier<Duration> bufferedNotifier;
@@ -29,6 +30,7 @@ class BiliProgressBar extends StatefulWidget {
 
   const BiliProgressBar({
     super.key,
+    this.mediaKey,
     required this.positionNotifier,
     required this.durationNotifier,
     required this.bufferedNotifier,
@@ -54,6 +56,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   // Instance-scoped LRU sprite cache (<= 3 decoded sheets) to prevent static VRAM leaks.
   final LinkedHashMap<String, ui.Image> _spriteCache = LinkedHashMap();
   final Set<String> _spriteLoading = {};
+  int _spriteEpoch = 0;
 
   late final AnimationController _expandCtrl;
   late final CurvedAnimation _expandCurve;
@@ -111,9 +114,6 @@ class _BiliProgressBarState extends State<BiliProgressBar>
       reverseCurve: BiliMotion.easeOutExit,
     );
     _rebuildMergedListenables();
-    if (widget.videoShot != null && widget.videoShot!.images.isNotEmpty) {
-      _ensureSpriteLoaded(widget.videoShot!.images.first);
-    }
   }
 
   @override
@@ -123,19 +123,23 @@ class _BiliProgressBarState extends State<BiliProgressBar>
         oldWidget.bufferedNotifier != widget.bufferedNotifier) {
       _rebuildMergedListenables();
     }
-    if (!widget.paintingEnabled && (_hovering || _dragging)) {
+    final mediaChanged = widget.mediaKey != oldWidget.mediaKey;
+    if (mediaChanged || !widget.paintingEnabled) {
+      if (_dragging) {
+        _dragging = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_dragging) widget.onScrubStateChanged?.call(false);
+        });
+      }
       _hovering = false;
-      _dragging = false;
+      _focused = false;
       _previewVisible.value = false;
-      _expandCtrl.value = 0.0;
+      if (!_expandCtrl.isDismissed) _expandCtrl.value = 0.0;
     }
     final oldFirst = oldWidget.videoShot?.images.firstOrNull;
     final newFirst = widget.videoShot?.images.firstOrNull;
-    if (oldFirst != newFirst) {
+    if (mediaChanged || oldFirst != newFirst) {
       _clearSpriteCache();
-      if (newFirst != null && newFirst.isNotEmpty) {
-        _ensureSpriteLoaded(newFirst);
-      }
     }
   }
 
@@ -159,6 +163,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
   }
 
   void _clearSpriteCache() {
+    _spriteEpoch++;
     _spriteLoading.clear();
     if (_spriteCache.isEmpty) return;
     final toDispose = _spriteCache.values.toList();
@@ -205,12 +210,15 @@ class _BiliProgressBarState extends State<BiliProgressBar>
       return;
     }
     _spriteLoading.add(url);
+    final epoch = _spriteEpoch;
     try {
       final bytes = await BiliImageLoader.instance.load(
         url,
         type: BiliThumbType.original,
       );
-      if (!mounted || bytes == null || bytes.isEmpty) return;
+      if (!mounted || epoch != _spriteEpoch || bytes == null || bytes.isEmpty) {
+        return;
+      }
 
       final codec = await ui.instantiateImageCodec(bytes);
       final ui.FrameInfo frame;
@@ -221,8 +229,9 @@ class _BiliProgressBarState extends State<BiliProgressBar>
       }
 
       // Guard against widget unmount or video switch while decoding asynchronously.
-      final stillRelevant =
-          mounted && (widget.videoShot?.images.contains(url) ?? false);
+      final stillRelevant = mounted &&
+          epoch == _spriteEpoch &&
+          (widget.videoShot?.images.contains(url) ?? false);
       if (!stillRelevant) {
         frame.image.dispose();
         return;
@@ -247,7 +256,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
       }
     } catch (_) {
     } finally {
-      _spriteLoading.remove(url);
+      if (epoch == _spriteEpoch) _spriteLoading.remove(url);
     }
   }
 
@@ -267,8 +276,8 @@ class _BiliProgressBarState extends State<BiliProgressBar>
 
   void _seekStepMs(int deltaMs, int totalMsInt) {
     if (totalMsInt <= 0) return;
-    final curMs = widget.positionNotifier.value.inMilliseconds
-        .clamp(0, totalMsInt);
+    final curMs =
+        widget.positionNotifier.value.inMilliseconds.clamp(0, totalMsInt);
     final targetMs = (curMs + deltaMs).clamp(0, totalMsInt);
     _scrubFrac.value = (targetMs / totalMsInt).clamp(0.0, 1.0);
     widget.onSeek(Duration(milliseconds: targetMs));
@@ -296,6 +305,12 @@ class _BiliProgressBarState extends State<BiliProgressBar>
             final totalMs = duration.inMilliseconds.toDouble();
             final totalMsInt = totalMs.round();
             final totalSec = totalMs / 1000.0;
+            // Sorting chapter boundaries is independent of pointer movement,
+            // playback progress and the expansion animation.
+            final segments = _BiliProgressPainter.resolveChapterSegments(
+              widget.chapters,
+              totalSec,
+            );
 
             return Stack(
               clipBehavior: Clip.none,
@@ -342,7 +357,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                   ),
 
                 // 2. Smooth Floating Thumbnail + Chapter + Tabular Timecode Preview Card
-                if (totalSec > 0)
+                if (totalSec > 0 && _trackWidth >= 72)
                   Positioned(
                     left: 0,
                     right: 0,
@@ -363,7 +378,11 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                                   ? _chapterAt(previewSec)
                                   : null;
 
-                              ({String imageUrl, int col, int row})? spriteFrame;
+                              ({
+                                String imageUrl,
+                                int col,
+                                int row
+                              })? spriteFrame;
                               ui.Image? spriteImage;
                               if (widget.videoShot != null) {
                                 spriteFrame = widget.videoShot!
@@ -382,12 +401,11 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                               final rawCardWidth = hasThumb ? 168.0 : 104.0;
                               final cardWidth =
                                   rawCardWidth.clamp(72.0, _trackWidth);
-                              final maxLeft =
-                                  (_trackWidth - cardWidth).clamp(0.0, _trackWidth);
+                              final maxLeft = (_trackWidth - cardWidth)
+                                  .clamp(0.0, _trackWidth);
                               final pointerX = previewFrac * _trackWidth;
-                              final previewLeft =
-                                  (pointerX - cardWidth / 2)
-                                      .clamp(0.0, maxLeft);
+                              final previewLeft = (pointerX - cardWidth / 2)
+                                  .clamp(0.0, maxLeft);
                               final relX = cardWidth > 0
                                   ? ((((pointerX - previewLeft) / cardWidth) *
                                               2.0) -
@@ -443,10 +461,10 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                       if (_focused != f) {
                         setState(() => _focused = f);
                         if (f && totalMs > 0) {
-                          _scrubFrac.value = (widget.positionNotifier.value
-                                      .inMilliseconds /
-                                  totalMs)
-                              .clamp(0.0, 1.0);
+                          _scrubFrac.value =
+                              (widget.positionNotifier.value.inMilliseconds /
+                                      totalMs)
+                                  .clamp(0.0, 1.0);
                         }
                         _syncExpandAnimation();
                       }
@@ -520,18 +538,21 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                           widget.onScrubStateChanged?.call(true);
                         },
                         onHorizontalDragUpdate: (d) {
-                          if (totalMs <= 0) return;
+                          if (!_dragging || totalMs <= 0) return;
                           _scrubFrac.value = _fracFromDx(d.localPosition.dx);
                         },
                         onHorizontalDragEnd: (_) {
-                          if (totalMs <= 0) return;
+                          if (!_dragging) return;
                           final targetMs = (_scrubFrac.value * totalMs).round();
                           setState(() => _dragging = false);
                           _syncExpandAnimation();
                           widget.onScrubStateChanged?.call(false);
-                          widget.onSeek(Duration(milliseconds: targetMs));
+                          if (totalMs > 0) {
+                            widget.onSeek(Duration(milliseconds: targetMs));
+                          }
                         },
                         onHorizontalDragCancel: () {
+                          if (!_dragging) return;
                           setState(() => _dragging = false);
                           _syncExpandAnimation();
                           widget.onScrubStateChanged?.call(false);
@@ -567,8 +588,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                                     bufferedFrac: bufFrac,
                                     hoverFrac: previewOn ? scrubFrac : null,
                                     expandProgress: expandT,
-                                    totalSec: totalSec,
-                                    chapters: widget.chapters,
+                                    segments: segments,
                                     accentColor: accentColor,
                                   ),
                                 );
@@ -651,7 +671,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                     overflow: TextOverflow.ellipsis,
                     style: BiliTheme.textStyle(
                       color: Colors.white,
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -661,7 +681,7 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                   timeStr,
                   style: BiliTheme.textStyle(
                     color: Colors.white,
-                    fontSize: 11.5,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -680,26 +700,22 @@ class _BiliProgressBarState extends State<BiliProgressBar>
 class _WavePathCache {
   List<double>? _curve;
   Size? _size;
-  double? _heightScale;
   Path? strokePath;
   Path? fillPath;
   double usableH = 0.0;
 
-  void ensure(List<double> curve, Size size, double heightScale) {
+  void ensure(List<double> curve, Size size) {
     if (identical(_curve, curve) &&
         _size == size &&
-        _heightScale != null &&
-        (_heightScale! - heightScale).abs() < 0.0005 &&
         strokePath != null &&
         fillPath != null) {
       return;
     }
     _curve = curve;
     _size = size;
-    _heightScale = heightScale;
 
     final baseY = size.height;
-    usableH = (size.height - 2.0) * heightScale;
+    usableH = size.height - 2.0;
     final n = curve.length;
     final stepX = size.width / (n - 1);
 
@@ -774,19 +790,24 @@ class _HighEnergyWavePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (curve.length < 4 || size.width <= 0 || size.height <= 0) return;
+    if (curve.length < 4 || size.width < 2 || size.height < 2) return;
 
     // Softly visible at 45% opacity when controls are visible, rising smoothly to 100% on hover/drag.
     final visibilityAlpha = 0.45 + 0.55 * expandProgress;
     final heightScale = 0.65 + 0.35 * expandProgress;
     final baseY = size.height;
 
-    pathCache.ensure(curve, size, heightScale);
+    pathCache.ensure(curve, size);
     final strokePath = pathCache.strokePath!;
     final fillPath = pathCache.fillPath!;
     final usableH = pathCache.usableH;
 
     final playedX = (playedFrac * size.width).clamp(0.0, size.width);
+
+    // Animate a single cached path around its baseline.
+    canvas.save();
+    canvas.translate(0, baseY * (1 - heightScale));
+    canvas.scale(1, heightScale);
 
     // 1. Unplayed portion (subtle white 24% alpha)
     canvas.save();
@@ -841,6 +862,7 @@ class _HighEnergyWavePainter extends CustomPainter {
           ..strokeWidth = 1.0,
       );
     }
+    canvas.restore();
   }
 
   @override
@@ -857,8 +879,7 @@ class _BiliProgressPainter extends CustomPainter {
   final double bufferedFrac;
   final double? hoverFrac;
   final double expandProgress; // 0.0 -> 1.0
-  final double totalSec;
-  final List<VideoChapterPoint> chapters;
+  final List<(double, double)> segments;
   final Color accentColor;
 
   _BiliProgressPainter({
@@ -866,14 +887,16 @@ class _BiliProgressPainter extends CustomPainter {
     required this.bufferedFrac,
     required this.hoverFrac,
     required this.expandProgress,
-    required this.totalSec,
-    required this.chapters,
+    required this.segments,
     this.accentColor = BiliTheme.biliPink,
   });
 
   /// Builds contiguous normalized [startFrac, endFrac] segments covering 0.0..1.0.
-  List<(double, double)> _resolveChapterSegments() {
-    if (chapters.isEmpty || totalSec <= 0) return const [(0.0, 1.0)];
+  static List<(double, double)> resolveChapterSegments(
+    List<VideoChapterPoint> chapters,
+    double totalSec,
+  ) {
+    if (chapters.isEmpty || totalSec <= 0) return const [];
     final cutPoints = <double>{0.0, 1.0};
     for (final c in chapters) {
       if (c.fromSec > 0 && c.fromSec < totalSec) {
@@ -953,6 +976,7 @@ class _BiliProgressPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width < 2 || size.height <= 0) return;
     final trackHeight = 3.5 + 2.5 * expandProgress; // 3.5px -> 6.0px smoothly
     final cy = size.height / 2.0;
     final playedX = (playedFrac * size.width).clamp(0.0, size.width);
@@ -961,8 +985,7 @@ class _BiliProgressPainter extends CustomPainter {
         ? (hoverFrac! * size.width).clamp(0.0, size.width)
         : null;
 
-    if (chapters.isNotEmpty && totalSec > 0) {
-      final segments = _resolveChapterSegments();
+    if (segments.isNotEmpty) {
       const gap = 2.0;
       for (int i = 0; i < segments.length; i++) {
         final (startF, endF) = segments[i];
@@ -973,9 +996,8 @@ class _BiliProgressPainter extends CustomPainter {
         final isHoveredSeg = hoverFrac != null &&
             hoverFrac! >= startF &&
             (hoverFrac! < endF || i == segments.length - 1);
-        final segH = isHoveredSeg
-            ? trackHeight + 1.5 * expandProgress
-            : trackHeight;
+        final segH =
+            isHoveredSeg ? trackHeight + 1.5 * expandProgress : trackHeight;
         _paintTrackSegment(
           canvas: canvas,
           left: segL,
@@ -1064,8 +1086,7 @@ class _BiliProgressPainter extends CustomPainter {
       old.bufferedFrac != bufferedFrac ||
       old.hoverFrac != hoverFrac ||
       old.expandProgress != expandProgress ||
-      old.totalSec != totalSec ||
-      !identical(old.chapters, chapters) ||
+      !identical(old.segments, segments) ||
       old.accentColor != accentColor;
 }
 

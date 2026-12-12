@@ -101,6 +101,7 @@ class BiliVideoPlayer extends StatefulWidget {
   final VoidCallback? onToggleLightsOff;
   final ValueChanged<VideoQualityOption>? onQualityBlocked;
   final Future<void> Function(DanmakuItem item)? onLikeDanmaku;
+  final Set<int> likedDanmakuIds;
   final ValueChanged<String>? onBlockDanmakuSender;
   final ValueNotifier<double>? tripleHoldProgressNotifier;
   final int? danmakuSendColor;
@@ -178,6 +179,7 @@ class BiliVideoPlayer extends StatefulWidget {
     this.onToggleLightsOff,
     this.onQualityBlocked,
     this.onLikeDanmaku,
+    this.likedDanmakuIds = const {},
     this.onBlockDanmakuSender,
     this.tripleHoldProgressNotifier,
     this.danmakuSendColor,
@@ -194,6 +196,86 @@ class BiliVideoPlayer extends StatefulWidget {
 
   @override
   State<BiliVideoPlayer> createState() => BiliVideoPlayerState();
+}
+
+/// Reserve the actual controls first. The input and chapter title share
+/// the remainder, including on small web-fullscreen windows.
+class PlayerBarLayout {
+  final bool compact;
+  final bool narrow;
+  final bool showInput;
+  final double chapterWidth;
+  final double qualityWidth;
+  final double timeWidth;
+  final double buttonWidth;
+  final double speedWidth;
+
+  const PlayerBarLayout._({
+    required this.compact,
+    required this.narrow,
+    required this.showInput,
+    required this.chapterWidth,
+    required this.qualityWidth,
+    required this.timeWidth,
+    required this.buttonWidth,
+    required this.speedWidth,
+  });
+
+  factory PlayerBarLayout(BiliVideoPlayer player, double width) {
+    final vod = !player.isLive;
+    final full = player.isFullscreen;
+    final episodes =
+        vod && player.episodes.length > 1 && player.onSelectEpisode != null;
+    // Always present: play, volume, settings and fullscreen.
+    final icons = 4 +
+        (vod || player.danmakuController != null ? 2 : 0) +
+        (vod && player.hasNextEpisode ? 1 : 0) +
+        (!full && player.onTogglePip != null ? 1 : 0) +
+        (vod && player.hasPrevEpisode ? 1 : 0) +
+        (vod && player.subtitleTracks.isNotEmpty ? 1 : 0) +
+        (!full && player.onToggleWidescreen != null ? 1 : 0) +
+        (!full && player.onToggleWebFullscreen != null ? 1 : 0);
+    final fixed = 24 +
+        icons * 34 +
+        (vod ? 156 + 56 : 0) +
+        (episodes ? 48 : 0) +
+        (vod && player.chapters.isNotEmpty ? 48 : 0) +
+        (player.qualities.isNotEmpty ? 100 : 0) +
+        (!vod && player.liveLineLabels.length > 1 ? 100 : 0);
+    final spare = width - fixed;
+    final compact = spare < 0;
+    final narrow = compact && width < 570;
+    final input = vod &&
+        (player.onSendDanmakuEx != null || player.onSendDanmaku != null) &&
+        (full || player.isWebFullscreen || width >= 960) &&
+        spare >= 222;
+    return PlayerBarLayout._(
+      compact: compact,
+      narrow: narrow,
+      showInput: input,
+      chapterWidth: (spare - (input ? 240 : 0)).clamp(0.0, 168.0),
+      qualityWidth: narrow
+          ? 60
+          : compact
+              ? 70
+              : 100,
+      timeWidth: narrow
+          ? 64
+          : compact
+              ? 122
+              : 156,
+      buttonWidth: narrow
+          ? 42
+          : compact
+              ? 44
+              : 48,
+      speedWidth: narrow
+          ? 50
+          : compact
+              ? 54
+              : 56,
+    );
+  }
 }
 
 class BiliVideoPlayerState extends State<BiliVideoPlayer>
@@ -431,7 +513,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _pendingSeekPosition = widget.initialPosition;
 
     _bufferPosListenable = Listenable.merge([_buffered, _position]);
-    _miniProgressListenable = Listenable.merge([_position, _duration, _buffered]);
+    _miniProgressListenable =
+        Listenable.merge([_position, _duration, _buffered]);
     _playerSettingsListenable = Listenable.merge([
       AppState.instance,
       AppState.instance.danmakuNotifier,
@@ -632,6 +715,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
     if (mediaKeyChanged || differentFromLoadedMedia) {
       _dismissPostRoll(silent: true);
+      _scrubbing = false;
       _danmakuOverlayKey.currentState?.dismissInspection();
       _videoMirrorIndex = 0;
       _audioMirrorIndex = 0;
@@ -820,7 +904,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     final canAdvanceNext = widget.hasNextEpisode ||
         (widget.onSelectRelatedVideo != null &&
             widget.relatedVideos.isNotEmpty);
-    final showOverlay = widget.hasNextEpisode || widget.relatedVideos.isNotEmpty;
+    final showOverlay =
+        widget.hasNextEpisode || widget.relatedVideos.isNotEmpty;
 
     if (!showOverlay) {
       widget.onVideoCompleted?.call();
@@ -1324,8 +1409,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         );
       } else {
         final tmp = await getTemporaryDirectory();
-        targetDir =
-            Directory('${tmp.path}${Platform.pathSeparator}BiliBili_Screenshots');
+        targetDir = Directory(
+            '${tmp.path}${Platform.pathSeparator}BiliBili_Screenshots');
       }
       if (!await targetDir.exists()) {
         await targetDir.create(recursive: true);
@@ -1557,9 +1642,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   void _setControlsVisible(bool visible) {
-    if (_showControls != visible) {
-      setState(() => _showControls = visible);
-    }
+    if (_showControls == visible) return;
+    setState(() => _showControls = visible);
     _syncControlsAnim(visible);
   }
 
@@ -1676,7 +1760,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
     // 2. Interactive Danmaku hit-test: clicking a danmaku freezes it & opens its pill!
     if (_danmakuAvailable &&
-        (_danmakuOverlayKey.currentState?.handleCanvasTap(details.localPosition) ??
+        (_danmakuOverlayKey.currentState
+                ?.handleCanvasTap(details.localPosition) ??
             false)) {
       _lastCanvasTapAt = null;
       _toggledPlayOnLastTap = false;
@@ -1749,7 +1834,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     if (_player.platform is NativePlayer) {
       try {
         final native = _player.platform as NativePlayer;
-        await native.command([direction > 0 ? 'frame-step' : 'frame-back-step']);
+        await native
+            .command([direction > 0 ? 'frame-step' : 'frame-back-step']);
         if (!mounted) return;
         _showHud(direction > 0 ? '下一帧 →' : '← 上一帧', instant: fromKeyboard);
         return;
@@ -1848,6 +1934,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     if (!_canSendDanmaku || _sendingDanmaku) return;
     final text = _danmakuInput.text.trim();
     if (text.isEmpty) return;
+    final mediaKey = widget.mediaKey;
     setState(() => _sendingDanmaku = true);
     try {
       if (widget.onSendDanmakuEx != null) {
@@ -1860,13 +1947,15 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       } else if (widget.onSendDanmaku != null) {
         await widget.onSendDanmaku!(text, _dmSendColor, _dmSendMode);
       }
-      if (!mounted) return;
-      _danmakuInput.clear();
-      _danmakuInputFocusNode.unfocus();
-      _focusNode.requestFocus();
+      if (!mounted || mediaKey != widget.mediaKey) return;
+      if (_danmakuInput.text.trim() == text) {
+        _danmakuInput.clear();
+        _danmakuInputFocusNode.unfocus();
+        _focusNode.requestFocus();
+      }
       _showHud('弹幕发送成功');
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || mediaKey != widget.mediaKey) return;
       _showHud(FormatUtils.friendlyError(e, '弹幕发送失败'));
     } finally {
       if (mounted) {
@@ -2183,9 +2272,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
     if (key == LogicalKeyboardKey.space) {
       final primary = FocusManager.instance.primaryFocus;
-      if (primary != null &&
-          primary != _focusNode &&
-          primary.context != null) {
+      if (primary != null && primary != _focusNode && primary.context != null) {
         return KeyEventResult.ignored;
       }
       if (event is KeyDownEvent) {
@@ -2311,21 +2398,29 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }) {
     final safeW = math.min(popoverWidth, math.max(120.0, playerWidth - 24.0));
     final maxLeft = math.max(12.0, playerWidth - safeW - 12.0);
-    final stackBox =
-        _playerStackKey.currentContext?.findRenderObject() as RenderBox?;
-    final btnBox = triggerKey.currentContext?.findRenderObject() as RenderBox?;
+    // Only an open popover needs a global transformation. While closing,
+    // keep its last origin, even if a responsive control just disappeared.
+    final active = _activePopover == popover;
+    final stackBox = active
+        ? _playerStackKey.currentContext?.findRenderObject() as RenderBox?
+        : null;
+    final btnBox = active
+        ? triggerKey.currentContext?.findRenderObject() as RenderBox?
+        : null;
 
     if (stackBox != null &&
         btnBox != null &&
         stackBox.attached &&
+        stackBox.hasSize &&
+        btnBox.hasSize &&
         btnBox.attached) {
       final btnCenter = btnBox.localToGlobal(
         Offset(btnBox.size.width / 2.0, 0),
         ancestor: stackBox,
       );
       final left = (btnCenter.dx - safeW / 2.0).clamp(12.0, maxLeft);
-      final relX = (((btnCenter.dx - left) / safeW) * 2.0 - 1.0)
-          .clamp(-0.88, 0.88);
+      final relX =
+          (((btnCenter.dx - left) / safeW) * 2.0 - 1.0).clamp(-0.88, 0.88);
       final res = (left: left, origin: Alignment(relX, 1.0));
       _cachedPopoverAnchors[popover] = res;
       return (left: left, safeW: safeW, origin: res.origin);
@@ -2403,8 +2498,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         child: ValueListenableBuilder<bool>(
           valueListenable: _playing,
           builder: (context, playing, child) {
-            final hideCursor =
-                !_showControls && playing && !_hasPinnedControls;
+            final hideCursor = !_showControls && playing && !_hasPinnedControls;
             return MouseRegion(
               cursor: hideCursor
                   ? SystemMouseCursors.none
@@ -2517,34 +2611,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                 _fastForwardActive ? _fastForwardRate : _speed,
                             isLive: widget.isLive,
                             interactive: !_showPostRoll && !isMiniPlayer,
-                            onLikeDanmaku: (item) async {
-                              try {
-                                await widget.onLikeDanmaku?.call(item);
-                                if (mounted) _showHud('已点赞弹幕');
-                              } catch (e) {
-                                if (mounted) {
-                                  _showHud(
-                                    FormatUtils.friendlyError(e, '弹幕点赞失败'),
-                                  );
-                                }
-                                rethrow;
-                              }
-                            },
-                            onBlockSender: (hash) {
-                              widget.onBlockDanmakuSender?.call(hash);
-                              final cur = AppState.instance.danmakuSettings;
-                              if (!cur.blockedMidHashes.contains(hash)) {
-                                AppState.instance.updateDanmakuSettings(
-                                  cur.copyWith(
-                                    blockedMidHashes: [
-                                      ...cur.blockedMidHashes,
-                                      hash,
-                                    ],
-                                  ),
-                                );
-                              }
-                              if (mounted) _showHud('已屏蔽该发送者的弹幕');
-                            },
+                            onLikeDanmaku: widget.onLikeDanmaku,
+                            likedDanmakuIds: widget.likedDanmakuIds,
+                            onBlockSender: widget.onBlockDanmakuSender,
                           );
                         },
                       ),
@@ -2566,7 +2635,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                               final maxLift =
                                   math.max(0.0, targetClearance - baseBottom);
                               return Transform.translate(
-                                offset: Offset(0, -maxLift * _controlsCurve.value),
+                                offset:
+                                    Offset(0, -maxLift * _controlsCurve.value),
                                 child: child,
                               );
                             },
@@ -2755,8 +2825,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         child: AnimatedBuilder(
                           animation: _controlsCurve,
                           builder: (context, child) {
-                            final dy =
-                                (isMiniPlayer ? 0.0 : 42.0) * _controlsCurve.value;
+                            final dy = (isMiniPlayer ? 0.0 : 42.0) *
+                                _controlsCurve.value;
                             return Transform.translate(
                               offset: Offset(0, dy),
                               child: child,
@@ -2825,9 +2895,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     ValueListenableBuilder<bool>(
                       valueListenable: _showBufferingIndicator,
                       builder: (context, showBuf, _) {
-                        final showBufOverlay = (widget.loadingStream || showBuf) &&
-                            effectiveError == null &&
-                            !_showPostRoll;
+                        final showBufOverlay =
+                            (widget.loadingStream || showBuf) &&
+                                effectiveError == null &&
+                                !_showPostRoll;
                         return Center(
                           child: BiliOriginPopover(
                             visible: showBufOverlay,
@@ -2836,11 +2907,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                               child: AnimatedBuilder(
                                 animation: _bufferPosListenable,
                                 builder: (context, _) {
-                                  final bufAhead = ((_buffered.value -
-                                              _position.value)
-                                          .inMilliseconds /
-                                      1000.0)
-                                      .clamp(0.0, 999.0);
+                                  final bufAhead =
+                                      ((_buffered.value - _position.value)
+                                                  .inMilliseconds /
+                                              1000.0)
+                                          .clamp(0.0, 999.0);
                                   final msg = widget.loadingStream
                                       ? '正在解析播放流...'
                                       : (bufAhead > 0.05
@@ -3028,7 +3099,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           );
                         },
                         child: BiliOriginPopover(
-                          visible: _screenshotSavedPath != null && !isMiniPlayer,
+                          visible:
+                              _screenshotSavedPath != null && !isMiniPlayer,
                           origin: Alignment.topRight,
                           builder: (_) {
                             final savedPath =
@@ -3408,7 +3480,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         _buildAnchoredPopover(
                           popover: _PlayerPopover.danmaku,
                           triggerKey: _dmSettingsBtnKey,
-                          popoverWidth: 336,
+                          popoverWidth: 356,
                           playerWidth: playerWidth,
                           builder: (_, safeW) => _buildDanmakuSettingsPanel(
                             popoverMaxHeight,
@@ -3576,7 +3648,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
   Widget _buildPostRollOverlay(double playerWidth, double playerHeight) {
     final isTiny = playerWidth < 460 || playerHeight < 250;
-    final related = isTiny ? const <VideoItem>[] : widget.relatedVideos.take(4).toList();
+    final related =
+        isTiny ? const <VideoItem>[] : widget.relatedVideos.take(4).toList();
     final isCompact = playerWidth < 680 || playerHeight < 360;
     final showCountdownBanner = _autoNextCountdown > 0;
     final nextTitle = _resolveNextUpTitle();
@@ -3714,7 +3787,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                   onPressed: _cancelPostRollCountdown,
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: Colors.white70,
-                                    side: const BorderSide(color: Colors.white24),
+                                    side:
+                                        const BorderSide(color: Colors.white24),
                                     minimumSize: const Size(72, 32),
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
@@ -3918,6 +3992,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         child: BiliPressScale(
           enabled: onPressed != null,
           child: IconButton(
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.standard,
+            ),
             padding: EdgeInsets.zero,
             constraints: constraints,
             icon: icon,
@@ -4007,7 +4085,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             ),
             const SizedBox(width: 8),
           ],
-          if (!isCompact && widget.onlineTotal.isNotEmpty && !widget.isLive) ...[
+          if (!isCompact &&
+              widget.onlineTotal.isNotEmpty &&
+              !widget.isLive) ...[
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
@@ -4100,6 +4180,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
               child: BiliProgressBar(
+                mediaKey: widget.mediaKey,
                 positionNotifier: _position,
                 durationNotifier: _duration,
                 bufferedNotifier: _buffered,
@@ -4255,10 +4336,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     double playerWidth,
     bool progressPaintingEnabled,
   ) {
-    final isCompact = playerWidth < 680;
-    final showEmbeddedDanmaku = !widget.isLive &&
-        _canSendDanmaku &&
-        (widget.isFullscreen || widget.isWebFullscreen || playerWidth >= 960);
+    final layout = PlayerBarLayout(widget, playerWidth);
+    final isCompact = layout.compact;
+    final showEmbeddedDanmaku = layout.showInput;
 
     final qualityLabel = widget.qualities
             .where((q) => q.qn == widget.currentQuality)
@@ -4269,8 +4349,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         isCompact ? qualityLabel.split(' ').first : qualityLabel;
 
     final currentLineLabel = (widget.isLive && widget.liveLineLabels.length > 1)
-        ? widget.liveLineLabels[
-            widget.currentLiveLineIndex.clamp(0, widget.liveLineLabels.length - 1)]
+        ? widget.liveLineLabels[widget.currentLiveLineIndex
+            .clamp(0, widget.liveLineLabels.length - 1)]
         : '线路';
 
     final iconBtnConstraints = BoxConstraints.tightFor(
@@ -4279,7 +4359,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     );
 
     return Container(
-      padding: EdgeInsets.fromLTRB(isCompact ? 8 : 12, 18, isCompact ? 8 : 12, 6),
+      padding:
+          EdgeInsets.fromLTRB(isCompact ? 8 : 12, 18, isCompact ? 8 : 12, 6),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -4298,6 +4379,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: BiliProgressBar(
+                    mediaKey: widget.mediaKey,
                     positionNotifier: _position,
                     durationNotifier: _duration,
                     bufferedNotifier: _buffered,
@@ -4355,7 +4437,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               ),
 
               // Next Episode (Authentic BiliNextEpisodeIcon)
-              if (!widget.isLive && widget.hasNextEpisode)
+              if (!widget.isLive && widget.hasNextEpisode && !layout.narrow)
                 _playerIconBtn(
                   tooltip: '下一P (])',
                   constraints: iconBtnConstraints,
@@ -4371,10 +4453,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 ValueListenableBuilder<Duration>(
                   valueListenable: _position,
                   builder: (context, pos, _) {
-                    final activeChapter =
-                        (!isCompact && widget.chapters.isNotEmpty)
-                            ? _findActiveChapter(pos.inSeconds)
-                            : null;
+                    final activeChapter = (layout.chapterWidth >= 54 &&
+                            widget.chapters.isNotEmpty)
+                        ? _findActiveChapter(pos.inSeconds)
+                        : null;
                     return ValueListenableBuilder<Duration>(
                       valueListenable: _duration,
                       builder: (context, dur, _) {
@@ -4386,9 +4468,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             BiliTooltip(
-                              message: _showRemainingTime
-                                  ? '点击切换已播放时间'
-                                  : '点击切换剩余时间',
+                              message:
+                                  _showRemainingTime ? '点击切换已播放时间' : '点击切换剩余时间',
                               preferBelow: false,
                               child: MouseRegion(
                                 cursor: SystemMouseCursors.click,
@@ -4398,27 +4479,35 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                     () => _showRemainingTime =
                                         !_showRemainingTime,
                                   ),
-                                  child: Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: isCompact ? 3 : 5,
-                                      vertical: 5,
-                                    ),
-                                    child: Text(
-                                      '$leftStr / $rightStr',
-                                      style: BiliTheme.textStyle(
-                                        color: Colors.white,
-                                        fontSize: isCompact ? 11.5 : 12.5,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                        maxWidth: layout.timeWidth),
+                                    child: Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: isCompact ? 3 : 5,
+                                        vertical: 5,
+                                      ),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          layout.narrow
+                                              ? leftStr
+                                              : '$leftStr / $rightStr',
+                                          style: BiliTheme.textStyle(
+                                            color: Colors.white,
+                                            fontSize: isCompact ? 12.5 : 13,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                            if (activeChapter != null &&
-                                playerWidth >= 740) ...[
+                            if (activeChapter != null) ...[
                               MouseRegion(
                                 cursor: SystemMouseCursors.click,
                                 child: GestureDetector(
@@ -4427,8 +4516,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                       _togglePopover(_PlayerPopover.chapters),
                                   child: ConstrainedBox(
                                     constraints: BoxConstraints(
-                                      maxWidth:
-                                          showEmbeddedDanmaku ? 96.0 : 168.0,
+                                      maxWidth: layout.chapterWidth,
                                     ),
                                     child: Padding(
                                       padding: const EdgeInsets.only(left: 4),
@@ -4438,7 +4526,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                                         overflow: TextOverflow.ellipsis,
                                         style: BiliTheme.textStyle(
                                           color: Colors.white70,
-                                          fontSize: 11.5,
+                                          fontSize: 12.5,
                                         ),
                                       ),
                                     ),
@@ -4477,6 +4565,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   key: _episodesBtnKey,
                   child: _controlTextBtn(
                     label: '选集',
+                    maxWidth: layout.buttonWidth,
                     compact: isCompact,
                     active: _activePopover == _PlayerPopover.episodes,
                     onTap: () => _togglePopover(_PlayerPopover.episodes),
@@ -4489,6 +4578,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   key: _chaptersBtnKey,
                   child: _controlTextBtn(
                     label: '章节',
+                    maxWidth: layout.buttonWidth,
                     compact: isCompact,
                     active: _activePopover == _PlayerPopover.chapters,
                     onTap: () => _togglePopover(_PlayerPopover.chapters),
@@ -4571,6 +4661,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   key: _liveLineBtnKey,
                   child: _controlTextBtn(
                     label: currentLineLabel,
+                    maxWidth: layout.qualityWidth,
                     compact: isCompact,
                     active: _activePopover == _PlayerPopover.liveLine,
                     onTap: () => _togglePopover(_PlayerPopover.liveLine),
@@ -4583,6 +4674,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   key: _qualityBtnKey,
                   child: _controlTextBtn(
                     label: displayQualityLabel,
+                    maxWidth: layout.qualityWidth,
                     compact: isCompact,
                     active: _activePopover == _PlayerPopover.quality,
                     onTap: () => _togglePopover(_PlayerPopover.quality),
@@ -4595,9 +4687,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                   key: _speedBtnKey,
                   child: _controlTextBtn(
                     label: _speed == 1.0 ? '倍速' : '${_speed}x',
+                    maxWidth: layout.speedWidth,
                     compact: isCompact,
-                    active: _speed != 1.0 ||
-                        _activePopover == _PlayerPopover.speed,
+                    active:
+                        _speed != 1.0 || _activePopover == _PlayerPopover.speed,
                     onTap: () => _togglePopover(_PlayerPopover.speed),
                   ),
                 ),
@@ -4746,10 +4839,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                         Text(
                           'A',
                           style: BiliTheme.textStyle(
-                            color:
-                                _activePopover == _PlayerPopover.danmakuSendStyle
-                                    ? BiliTheme.biliPink
-                                    : Colors.white,
+                            color: _activePopover ==
+                                    _PlayerPopover.danmakuSendStyle
+                                ? BiliTheme.biliPink
+                                : Colors.white,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
                           ),
@@ -4761,7 +4854,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           decoration: BoxDecoration(
                             color: Color(0xFF000000 | _dmSendColor),
                             shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white54, width: 0.8),
+                            border:
+                                Border.all(color: Colors.white54, width: 0.8),
                           ),
                         ),
                       ],
@@ -4941,9 +5035,11 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 const Spacer(),
                 IconButton(
                   tooltip: '关闭面板',
-                  icon: const Icon(Icons.close, color: Colors.white70, size: 15),
+                  icon:
+                      const Icon(Icons.close, color: Colors.white70, size: 15),
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
                   onPressed: () =>
                       setState(() => _activePopover = _PlayerPopover.none),
                 ),
@@ -5048,7 +5144,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           color: fill,
                           shape: BoxShape.circle,
                           border: Border.all(
-                            color: selected ? BiliTheme.biliPink : Colors.white30,
+                            color:
+                                selected ? BiliTheme.biliPink : Colors.white30,
                             width: selected ? 2.4 : 1.0,
                           ),
                         ),
@@ -5335,8 +5432,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color:
-                                  active ? BiliTheme.biliPink : Colors.white,
+                              color: active ? BiliTheme.biliPink : Colors.white,
                               fontSize: 12.5,
                               fontWeight:
                                   active ? FontWeight.w700 : FontWeight.w500,
@@ -5369,6 +5465,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
 
   Widget _controlTextBtn({
     required String label,
+    required double maxWidth,
     required bool active,
     required VoidCallback onTap,
     bool compact = false,
@@ -5377,16 +5474,19 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(BiliTheme.rSm),
-        child: Padding(
+        child: Container(
+          constraints: BoxConstraints(maxWidth: maxWidth),
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 5 : 7,
+            horizontal: compact ? 4 : 6,
             vertical: 5,
           ),
           child: Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: BiliTheme.textStyle(
               color: active ? BiliTheme.biliPink : Colors.white,
-              fontSize: compact ? 11.5 : 12.5,
+              fontSize: compact ? 12.5 : 13,
               fontWeight: FontWeight.w700,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
@@ -5409,9 +5509,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     final aBitrateKbps = st.audioBitrate != null && st.audioBitrate! > 0
         ? '${(st.audioBitrate! / 1000).round()} kbps'
         : '--';
-    final cdnLabel = _videoMirrorIndex == 0
-        ? '主 CDN'
-        : '备用 CDN #${_videoMirrorIndex + 1}';
+    final cdnLabel =
+        _videoMirrorIndex == 0 ? '主 CDN' : '备用 CDN #${_videoMirrorIndex + 1}';
 
     final diagnosticText = [
       '分辨率: ${w > 0 ? '${w}x$h' : '--'}',
@@ -5878,8 +5977,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             ...secondaryCandidates.map(
               (t) => _subtitleRow(
                 label: t.lanDoc,
-                selected:
-                    _secondarySubtitleTrack?.subtitleUrl == t.subtitleUrl,
+                selected: _secondarySubtitleTrack?.subtitleUrl == t.subtitleUrl,
                 onTap: () => _selectSecondarySubtitleTrack(t),
               ),
             ),
@@ -5985,8 +6083,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             mainAxisSize: MainAxisSize.min,
             children: List.generate(widget.chapters.length, (idx) {
               final ch = widget.chapters[idx];
-              final active = curSec >= ch.fromSec &&
-                  (ch.toSec <= 0 || curSec < ch.toSec);
+              final active =
+                  curSec >= ch.fromSec && (ch.toSec <= 0 || curSec < ch.toSec);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: InkWell(
@@ -6094,8 +6192,14 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               ],
               InkWell(
                 onTap: () {
-                  AppState.instance.resetDanmakuSettings();
-                  _showHud('已恢复默认弹幕设置');
+                  AppState.instance.updateDanmakuSettings(
+                    DanmakuSettings.defaults.copyWith(
+                      blockedKeywords: cfg.blockedKeywords,
+                      blockedMidHashes: cfg.blockedMidHashes,
+                      enableRegexBlock: cfg.enableRegexBlock,
+                    ),
+                  );
+                  _showHud('已恢复默认设置，保留屏蔽列表');
                 },
                 borderRadius: BorderRadius.circular(6),
                 child: const Padding(
@@ -6104,7 +6208,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                     '恢复默认',
                     style: TextStyle(
                       color: BiliTheme.biliBlue,
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -6117,10 +6221,118 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              DanmakuStylePreview(
+                settings: cfg,
+                playerWidth: _lastPlayerWidth,
+              ),
+              const SizedBox(height: 10),
+              // Core Appearance Sliders
+              _sliderRow(
+                '不透明度',
+                '${(cfg.opacity * 100).round()}%',
+                cfg.opacity,
+                0.2,
+                1.0,
+                divisions: 40,
+                (v) => AppState.instance
+                    .updateDanmakuSettings(cfg.copyWith(opacity: v)),
+              ),
+              _sliderRow(
+                '字号缩放',
+                '${(cfg.fontSizeScale * 100).round()}%',
+                cfg.fontSizeScale,
+                0.65,
+                1.5,
+                divisions: 34,
+                (v) => AppState.instance
+                    .updateDanmakuSettings(cfg.copyWith(fontSizeScale: v)),
+              ),
+              // Stroke Style (0 = 描边, 1 = 投影, 2 = 45°描边)
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 66,
+                    child: Text(
+                      '描边类型',
+                      style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                    ),
+                  ),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _darkChip(
+                          label: '描边',
+                          selected: cfg.strokeStyle == 0,
+                          onTap: () => AppState.instance.updateDanmakuSettings(
+                            cfg.copyWith(strokeStyle: 0),
+                          ),
+                        ),
+                        _darkChip(
+                          label: '投影',
+                          selected: cfg.strokeStyle == 1,
+                          onTap: () => AppState.instance.updateDanmakuSettings(
+                            cfg.copyWith(strokeStyle: 1),
+                          ),
+                        ),
+                        _darkChip(
+                          label: '45°描边',
+                          selected: cfg.strokeStyle == 2,
+                          onTap: () => AppState.instance.updateDanmakuSettings(
+                            cfg.copyWith(strokeStyle: 2),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+
+              // Pro Danmaku Toggles
+              _toggleRow(
+                '加粗字体',
+                cfg.boldFont,
+                (v) => AppState.instance
+                    .updateDanmakuSettings(cfg.copyWith(boldFont: v)),
+              ),
+              _toggleRow(
+                '跟随屏幕缩放',
+                cfg.followScreenScale,
+                (v) => AppState.instance
+                    .updateDanmakuSettings(cfg.copyWith(followScreenScale: v)),
+              ),
+              _sliderRow(
+                '显示区域',
+                '${(cfg.displayArea * 100).round()}%',
+                cfg.displayArea,
+                0.25,
+                1.0,
+                (v) => AppState.instance
+                    .updateDanmakuSettings(cfg.copyWith(displayArea: v)),
+              ),
+              _sliderRow(
+                '弹幕速度',
+                '${(15 - cfg.speed).round()}档',
+                15 - cfg.speed,
+                2.0,
+                11.0,
+                divisions: 9,
+                (v) => AppState.instance
+                    .updateDanmakuSettings(cfg.copyWith(speed: 15 - v)),
+              ),
+              const SizedBox(height: 8),
+
+              const Divider(color: Colors.white12, height: 24),
               // Type & Shield Chips
               const Text(
-                '按类型显示 / 屏蔽',
-                style: TextStyle(color: Colors.white60, fontSize: 11),
+                '显示与屏蔽',
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -6188,63 +6400,6 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 ),
               ),
 
-              // Stroke Style (0 = 描边, 1 = 投影, 2 = 45°描边)
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  const SizedBox(
-                    width: 58,
-                    child: Text(
-                      '描边类型',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
-                  Expanded(
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        _darkChip(
-                          label: '描边',
-                          selected: cfg.strokeStyle == 0,
-                          onTap: () => AppState.instance.updateDanmakuSettings(
-                            cfg.copyWith(strokeStyle: 0),
-                          ),
-                        ),
-                        _darkChip(
-                          label: '投影',
-                          selected: cfg.strokeStyle == 1,
-                          onTap: () => AppState.instance.updateDanmakuSettings(
-                            cfg.copyWith(strokeStyle: 1),
-                          ),
-                        ),
-                        _darkChip(
-                          label: '45°描边',
-                          selected: cfg.strokeStyle == 2,
-                          onTap: () => AppState.instance.updateDanmakuSettings(
-                            cfg.copyWith(strokeStyle: 2),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-
-              // Pro Danmaku Toggles
-              _toggleRow(
-                '弹幕粗体字',
-                cfg.boldFont,
-                (v) => AppState.instance
-                    .updateDanmakuSettings(cfg.copyWith(boldFont: v)),
-              ),
-              _toggleRow(
-                '跟随屏幕缩放',
-                cfg.followScreenScale,
-                (v) => AppState.instance
-                    .updateDanmakuSettings(cfg.copyWith(followScreenScale: v)),
-              ),
               _toggleRow(
                 '合并重复弹幕',
                 cfg.mergeDuplicate,
@@ -6265,57 +6420,18 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               ),
               const SizedBox(height: 4),
 
-              // Core Appearance Sliders
-              _sliderRow(
-                '不透明度',
-                '${(cfg.opacity * 100).round()}%',
-                cfg.opacity,
-                0.2,
-                1.0,
-                (v) => AppState.instance
-                    .updateDanmakuSettings(cfg.copyWith(opacity: v)),
-              ),
-              _sliderRow(
-                '字号缩放',
-                '${(cfg.fontSizeScale * 100).round()}%',
-                cfg.fontSizeScale,
-                0.65,
-                1.5,
-                (v) => AppState.instance
-                    .updateDanmakuSettings(cfg.copyWith(fontSizeScale: v)),
-              ),
-              _sliderRow(
-                '显示区域',
-                '${(cfg.displayArea * 100).round()}%',
-                cfg.displayArea,
-                0.25,
-                1.0,
-                (v) => AppState.instance
-                    .updateDanmakuSettings(cfg.copyWith(displayArea: v)),
-              ),
-              _sliderRow(
-                '弹幕速度',
-                '${(15 - cfg.speed).round()}档',
-                15 - cfg.speed,
-                2.0,
-                11.0,
-                (v) => AppState.instance
-                    .updateDanmakuSettings(cfg.copyWith(speed: 15 - v)),
-              ),
-              const SizedBox(height: 8),
-
               // Keyword / Regex Blocking Input
               Row(
                 children: [
                   Expanded(
                     child: SizedBox(
-                      height: 30,
+                      height: 34,
                       child: TextField(
                         controller: _blockKeywordInput,
                         focusNode: _blockKeywordFocusNode,
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 12,
+                          fontSize: 13,
                         ),
                         onSubmitted: (_) => _addBlockKeyword(cfg),
                         decoration: InputDecoration(
@@ -6323,8 +6439,8 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                               ? '添加屏蔽词 / 正则表达式...'
                               : '添加屏蔽关键词...',
                           hintStyle: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 11.5,
+                            color: Colors.white60,
+                            fontSize: 12.5,
                           ),
                           filled: true,
                           fillColor: Colors.white.withValues(alpha: 0.08),
@@ -6409,11 +6525,15 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            kw,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 11,
+                          Flexible(
+                            child: Text(
+                              kw,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12.5,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 4),
@@ -6500,6 +6620,14 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   void _addBlockKeyword(DanmakuSettings cfg) {
     final kw = _blockKeywordInput.text.trim();
     if (kw.isEmpty) return;
+    if (cfg.enableRegexBlock) {
+      try {
+        RegExp(kw, caseSensitive: false);
+      } on FormatException {
+        _showHud('正则表达式有误，请检查后再试');
+        return;
+      }
+    }
     _blockKeywordInput.clear();
     if (cfg.blockedKeywords.contains(kw)) return;
     AppState.instance.updateDanmakuSettings(
@@ -6517,7 +6645,9 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: AnimatedContainer(
+          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
+          curve: BiliMotion.easeOutExpo,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
             color: selected
@@ -6532,7 +6662,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             label,
             style: TextStyle(
               color: selected ? BiliTheme.biliPink : Colors.white70,
-              fontSize: 11.5,
+              fontSize: 12.5,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
@@ -6579,14 +6709,14 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     int? divisions,
   }) {
     return SizedBox(
-      height: 30,
+      height: 34,
       child: Row(
         children: [
           SizedBox(
-            width: 58,
+            width: 66,
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              style: const TextStyle(color: Colors.white, fontSize: 12.5),
             ),
           ),
           Expanded(
@@ -6595,8 +6725,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                 trackHeight: 2.8,
                 thumbShape:
                     const RoundSliderThumbShape(enabledThumbRadius: 5.5),
-                overlayShape:
-                    const RoundSliderOverlayShape(overlayRadius: 10),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
                 activeTrackColor: BiliTheme.biliPink,
                 inactiveTrackColor: Colors.white24,
                 thumbColor: Colors.white,
@@ -6611,13 +6740,13 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
             ),
           ),
           SizedBox(
-            width: 42,
+            width: 52,
             child: Text(
               valueText,
               textAlign: TextAlign.right,
               style: const TextStyle(
                 color: Colors.white70,
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),
@@ -6835,9 +6964,11 @@ class _ScrollablePopoverShellState extends State<_ScrollablePopoverShell> {
                   ],
                   IconButton(
                     tooltip: '关闭面板',
-                    icon: const Icon(Icons.close, color: Colors.white70, size: 15),
+                    icon: const Icon(Icons.close,
+                        color: Colors.white70, size: 15),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 28),
                     onPressed: widget.onClose,
                   ),
                 ],

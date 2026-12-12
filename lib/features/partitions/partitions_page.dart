@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../../core/api/feed_api.dart';
 import '../../core/constants/bili_constants.dart';
-import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
@@ -130,8 +129,7 @@ class _PartitionsPageState extends State<PartitionsPage> {
         .indexWhere((p) => p.rid == _selectedRid)
         .clamp(0, partitions.length - 1);
     final activePartition = partitions[activeIndex];
-    final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0) * AppState.instance.fontScale;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     const railSlotHeight = 40.0;
 
     return Row(

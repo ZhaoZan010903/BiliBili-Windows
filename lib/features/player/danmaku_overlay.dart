@@ -9,6 +9,175 @@ import '../../core/theme/bili_theme.dart';
 import '../../models/video_models.dart';
 import '../../widgets/bili_icons.dart';
 
+/// The server sends a nominal size (18 = small, 25 = standard).
+/// Keep those proportions independent of the app's UI text scaler.
+abstract final class DanmakuTypography {
+  static const family = 'Noto Sans SC';
+  static const fallback = [
+    'Microsoft YaHei',
+    'SimHei',
+    'Segoe UI Emoji',
+    'Segoe UI Symbol',
+  ];
+
+  static double fontSize(double nominal, double width, DanmakuSettings cfg) {
+    final screenScale =
+        cfg.followScreenScale ? (width / 960.0).clamp(0.70, 1.40) : 1.0;
+    final px = nominal.clamp(14.0, 36.0) * cfg.fontSizeScale * screenScale;
+    // Share glyph sizes across nearby window widths during a resize.
+    return (px.clamp(12.0, 48.0) * 2).round() / 2;
+  }
+
+  static double outlineWidth(double size) => (size * 0.09).clamp(1.35, 3.2);
+
+  // A black stroke disappears around dark text on dark scenes.
+  static Color outlineColor(int argb) {
+    final r = (argb >> 16) & 255;
+    final g = (argb >> 8) & 255;
+    final b = argb & 255;
+    return 299 * r + 587 * g + 114 * b < 65000 ? Colors.white : Colors.black;
+  }
+
+  static ({TextPainter? strokePainter, TextPainter fillPainter}) layout({
+    required DanmakuItem item,
+    required DanmakuSettings cfg,
+    required double fontSize,
+    required int duplicateCount,
+  }) {
+    final opacity = cfg.opacity.clamp(0.15, 1.0);
+    final outline = outlineColor(item.color);
+    final width = outlineWidth(fontSize);
+    final stroke = cfg.strokeStyle == 1
+        ? null
+        : (Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width
+          ..strokeJoin = StrokeJoin.round
+          ..strokeCap = StrokeCap.round
+          ..color = outline.withValues(alpha: opacity * 0.90));
+    final shadow = cfg.strokeStyle == 0
+        ? null
+        : [
+            Shadow(
+              color: outline.withValues(alpha: opacity * 0.88),
+              offset: Offset(width * 0.6, width * 0.6),
+              blurRadius: cfg.strokeStyle == 1 ? width : 0,
+            ),
+          ];
+    // Use the same shaping parameters in both passes, including the count.
+    // Explicit weight prevents synthetic bold on variable-font engines.
+    TextPainter makePainter(Paint? edge) => TextPainter(
+          text: TextSpan(
+            text: item.text,
+            style: TextStyle(
+              fontFamily: family,
+              fontFamilyFallback: fallback,
+              fontSize: fontSize,
+              fontVariations: cfg.boldFont
+                  ? const [FontVariation.weight(600)]
+                  : const [FontVariation.weight(400)],
+              height: 1.16,
+              leadingDistribution: TextLeadingDistribution.even,
+              foreground: edge,
+              color: edge == null
+                  ? Color(item.color).withValues(alpha: opacity)
+                  : null,
+              shadows: edge == null ? shadow : null,
+            ),
+            children: duplicateCount <= 1
+                ? null
+                : [
+                    TextSpan(
+                      text: ' ×$duplicateCount',
+                      style: TextStyle(
+                        fontSize: fontSize * 0.80,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+          ),
+          textDirection: TextDirection.ltr,
+          locale: const Locale('zh', 'CN'),
+          maxLines: 1,
+        )..layout();
+    return (
+      strokePainter: stroke == null ? null : makePainter(stroke),
+      fillPainter: makePainter(null),
+    );
+  }
+}
+
+/// The preview shares the exact on-video typeface, opacity and outline.
+class DanmakuStylePreview extends StatelessWidget {
+  final DanmakuSettings settings;
+  final double playerWidth;
+
+  const DanmakuStylePreview({
+    super.key,
+    required this.settings,
+    required this.playerWidth,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final size = DanmakuTypography.fontSize(25, playerWidth, settings);
+    return Semantics(
+      label: '弹幕预览，字号 ${size.toStringAsFixed(1)}',
+      child: Container(
+        height: 66,
+        width: double.infinity,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(BiliTheme.rMd),
+          gradient: const LinearGradient(
+            begin: Alignment.bottomLeft,
+            end: Alignment.topRight,
+            colors: [Color(0xFF19435F), Color(0xFF78C4E0), Color(0xFFFBD8E7)],
+          ),
+        ),
+        child: CustomPaint(painter: _PreviewPainter(settings, size)),
+      ),
+    );
+  }
+}
+
+class _PreviewPainter extends CustomPainter {
+  final DanmakuSettings settings;
+  final double fontSize;
+
+  const _PreviewPainter(this.settings, this.fontSize);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sample = DanmakuTypography.layout(
+      item: const DanmakuItem(
+        timeSec: 0,
+        mode: 1,
+        fontSize: 25,
+        color: 0xFFFFFFFF,
+        text: '干杯！2333',
+      ),
+      cfg: settings,
+      fontSize: fontSize,
+      duplicateCount: 1,
+    );
+    final fill = sample.fillPainter;
+    final offset =
+        Offset((size.width - fill.width) / 2, (size.height - fill.height) / 2);
+    sample.strokePainter?.paint(canvas, offset);
+    fill.paint(canvas, offset);
+    sample.strokePainter?.dispose();
+    fill.dispose();
+  }
+
+  @override
+  bool shouldRepaint(_PreviewPainter old) =>
+      old.fontSize != fontSize ||
+      old.settings.boldFont != settings.boldFont ||
+      old.settings.opacity != settings.opacity ||
+      old.settings.strokeStyle != settings.strokeStyle;
+}
+
 class DanmakuController extends ChangeNotifier {
   final List<DanmakuItem> _liveAdded = [];
 
@@ -37,16 +206,15 @@ class _DanmakuClock {
 /// without wiping active danmaku off screen.
 class _ActiveDanmaku {
   final DanmakuItem item;
+  final int sourceIndex;
   final String normalizedKey;
   double y;
   double width;
   double height;
-  double fontSize;
   double lineHeight;
   double startTimeSec;
   double durationSec;
   int duplicateCount;
-  int strokeStyle;
   TextPainter? strokePainter;
   TextPainter fillPainter;
 
@@ -56,16 +224,15 @@ class _ActiveDanmaku {
 
   _ActiveDanmaku({
     required this.item,
+    required this.sourceIndex,
     required this.normalizedKey,
     required this.y,
     required this.width,
     required this.height,
-    required this.fontSize,
     required this.lineHeight,
     required this.startTimeSec,
     required this.durationSec,
     required this.duplicateCount,
-    required this.strokeStyle,
     required this.strokePainter,
     required this.fillPainter,
   });
@@ -73,6 +240,7 @@ class _ActiveDanmaku {
   bool get isTop => item.mode == 5;
   bool get isBottom => item.mode == 4;
   bool get isScroll => !isTop && !isBottom;
+  bool get isReverse => item.mode == 6;
 
   double effectiveTimeSec(double clockSec) => isPaused ? pausedAtSec : clockSec;
 
@@ -81,8 +249,10 @@ class _ActiveDanmaku {
       return (canvasWidth - fillPainter.width) / 2.0;
     }
     final elapsed = effectiveTimeSec(clockSec) - startTimeSec;
-    final progress = durationSec > 0 ? (elapsed / durationSec).clamp(0.0, 1.0) : 0.0;
-    return canvasWidth - progress * (canvasWidth + width);
+    final progress =
+        durationSec > 0 ? (elapsed / durationSec).clamp(0.0, 1.0) : 0.0;
+    final distance = progress * (canvasWidth + width);
+    return isReverse ? distance - width : canvasWidth - distance;
   }
 
   Rect hitRect(double canvasWidth, double clockSec) {
@@ -100,9 +270,7 @@ class _ActiveDanmaku {
     required TextPainter newFill,
     required double newWidth,
     required double newHeight,
-    required double newFontSize,
     required double newLineHeight,
-    required int newStrokeStyle,
   }) {
     strokePainter?.dispose();
     fillPainter.dispose();
@@ -110,9 +278,7 @@ class _ActiveDanmaku {
     fillPainter = newFill;
     width = newWidth;
     height = newHeight;
-    fontSize = newFontSize;
     lineHeight = newLineHeight;
-    strokeStyle = newStrokeStyle;
   }
 
   void dispose() {
@@ -133,6 +299,7 @@ class DanmakuOverlay extends StatefulWidget {
   final bool visible;
   final bool isLive;
   final Future<void> Function(DanmakuItem item)? onLikeDanmaku;
+  final Set<int> likedDanmakuIds;
   final ValueChanged<String>? onBlockSender;
   final bool interactive;
 
@@ -149,6 +316,7 @@ class DanmakuOverlay extends StatefulWidget {
     this.visible = true,
     this.isLive = false,
     this.onLikeDanmaku,
+    this.likedDanmakuIds = const {},
     this.onBlockSender,
     this.interactive = true,
   });
@@ -202,7 +370,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
   Rect? _pillRect;
   bool _copiedFlash = false;
   Timer? _copiedFlashTimer;
-  final Set<String> _likedKeys = {};
+  final Set<int> _pendingLikes = {};
 
   bool get isInspecting => _inspected != null;
 
@@ -210,7 +378,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       mounted &&
       widget.playingNotifier.value &&
       widget.settings.enabled &&
-      widget.visible;
+      widget.visible &&
+      (_active.isNotEmpty ||
+          (!widget.isLive && _cursor < widget.danmakus.length));
 
   @override
   void initState() {
@@ -277,7 +447,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
     if (mediaKeyChanged || clearedWithoutKey) {
       if (mediaKeyChanged) {
-        _likedKeys.clear();
+        _pendingLikes.clear();
       }
       _recentInstantSelf.clear();
       _detectWeightMetadata();
@@ -297,15 +467,25 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
           : (_ticker.isActive
               ? _clock.positionSec
               : widget.positionNotifier.value.inMilliseconds / 1000.0);
-      _updateCursorPreservingActive(nowSec);
+      if (oldWidget.danmakus.isEmpty && _active.isEmpty) {
+        _seekCursor(nowSec);
+      } else {
+        _updateCursorPreservingActive(nowSec);
+      }
       _repaintTick.value++;
     }
 
     final oldS = oldWidget.settings;
     final newS = widget.settings;
 
-    if (oldS != newS) {
+    if (oldS.enableRegexBlock != newS.enableRegexBlock ||
+        oldS.blockedKeywords != newS.blockedKeywords ||
+        oldS.blockedMidHashes != newS.blockedMidHashes) {
       _rebuildFilterCaches(newS);
+    }
+
+    if (!widget.interactive && oldWidget.interactive) {
+      dismissInspection();
     }
 
     if (!newS.enabled) {
@@ -341,7 +521,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       // 1. Prune ONLY active items disallowed by updated filter settings.
       bool changed = false;
       for (int i = _active.length - 1; i >= 0; i--) {
-        if (!_isItemAllowed(_active[i].item, newS, itemIndexHint: i)) {
+        final entry = _active[i];
+        if (!_isItemAllowed(entry.item, newS,
+            itemIndexHint: entry.sourceIndex)) {
           if (identical(_active[i], _inspected)) {
             _clearInspectionRefs();
           }
@@ -387,7 +569,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
           oldS.fontSizeScale != newS.fontSizeScale ||
           oldS.followScreenScale != newS.followScreenScale;
       if (boundsChanged && _active.isNotEmpty) {
-        _clampActiveToArea(newS);
+        _reflowTracks(newS);
         changed = true;
       }
 
@@ -396,10 +578,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       }
     }
 
-    if (oldWidget.visible != widget.visible ||
-        oldWidget.settings.enabled != widget.settings.enabled) {
-      _syncTickerState();
-    }
+    _syncTickerState();
   }
 
   @override
@@ -445,7 +624,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     for (final a in _active) {
       final fontSize = _resolveFontSize(a.item, cfg);
       final lineHeight = fontSize * 1.28;
-      final built = _buildPainters(
+      final built = DanmakuTypography.layout(
         item: a.item,
         cfg: cfg,
         fontSize: fontSize,
@@ -456,9 +635,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
         newFill: built.fillPainter,
         newWidth: built.fillPainter.width + 8.0,
         newHeight: built.fillPainter.height,
-        newFontSize: fontSize,
         newLineHeight: lineHeight,
-        newStrokeStyle: cfg.strokeStyle,
       );
     }
   }
@@ -476,13 +653,14 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
         _rebuildActivePainters(cfg);
         changed = true;
       }
-      if ((_canvasHeight - _lastBoundsHeight).abs() > 16.0) {
+      if (changed || (_canvasHeight - _lastBoundsHeight).abs() > 1) {
         _lastBoundsHeight = _canvasHeight;
-        _clampActiveToArea(cfg);
+        _reflowTracks(cfg);
         changed = true;
       }
       if (changed) {
         _repaintTick.value++;
+        if (_inspected != null) setState(() {});
       }
     });
   }
@@ -537,12 +715,14 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       _clock.positionSec = rawSec;
       _seekCursor(rawSec);
       _repaintTick.value++;
+      _syncTickerState();
     }
   }
 
   void _clearInspectionRefs() {
     _hoverIntentTimer?.cancel();
     _dismissTimer?.cancel();
+    _copiedFlashTimer?.cancel();
     _inspected = null;
     _pendingHoverTarget = null;
     _hoveringPill = false;
@@ -620,12 +800,17 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
             ? _clock.positionSec
             : widget.positionNotifier.value.inMilliseconds / 1000.0);
     _clock.positionSec = nowSec;
+    bool changed = false;
     for (final item in added) {
-      if (_spawn(item, nowSec, itemIndexHint: 0) && item.isSelf) {
-        _recordInstantSelf(item);
+      if (_spawn(item, nowSec, itemIndexHint: 0)) {
+        changed = true;
+        if (item.isSelf) _recordInstantSelf(item);
       }
     }
-    _repaintTick.value++;
+    if (changed) {
+      _repaintTick.value++;
+      _syncTickerState();
+    }
   }
 
   void _updateCursorPreservingActive(double sec) {
@@ -699,6 +884,25 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
     final currentSec = _clock.positionSec;
 
+    // Retire stale text before allocating tracks. Always invalidate the final
+    // frame, including the transition from one fixed comment to an empty canvas.
+    bool needsPaint = false;
+    for (int i = _active.length - 1; i >= 0; i--) {
+      final a = _active[i];
+      if (a.isPaused) continue;
+      if (currentSec - a.startTimeSec > a.durationSec) {
+        if (identical(a, _pendingHoverTarget)) {
+          _pendingHoverTarget = null;
+          _hoverIntentTimer?.cancel();
+        }
+        a.dispose();
+        _active.removeAt(i);
+        needsPaint = true;
+      } else if (a.isScroll) {
+        needsPaint = true;
+      }
+    }
+
     int spawnedThisFrame = 0;
     if (!widget.isLive) {
       while (_cursor < widget.danmakus.length &&
@@ -716,24 +920,10 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       }
     }
 
-    // Expire and cleanly dispose finished TextPainters (never expire paused/inspected item).
-    for (int i = _active.length - 1; i >= 0; i--) {
-      final a = _active[i];
-      if (a.isPaused) continue;
-      if (currentSec - a.startTimeSec > a.durationSec) {
-        if (identical(a, _pendingHoverTarget)) {
-          _pendingHoverTarget = null;
-          _hoverIntentTimer?.cancel();
-        }
-        a.dispose();
-        _active.removeAt(i);
-      }
-    }
-
-    // Repaint ONLY CustomPainter — zero widget-tree setState rebuilds.
-    if (_active.isNotEmpty || spawnedThisFrame > 0) {
+    if (needsPaint || spawnedThisFrame > 0) {
       _repaintTick.value++;
     }
+    if (!_shouldTick) _syncTickerState();
   }
 
   // ===========================================================================
@@ -842,6 +1032,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
   void _inspectDanmaku(_ActiveDanmaku target) {
     if (identical(_inspected, target)) return;
     _dismissTimer?.cancel();
+    _copiedFlashTimer?.cancel();
     if (_inspected != null) {
       _resumeDanmaku(_inspected!);
     }
@@ -922,19 +1113,15 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     );
   }
 
-  String _likeKeyFor(DanmakuItem item) =>
-      item.dmid > 0 ? 'id:${item.dmid}' : 't:${item.timeSec}:${item.text}';
-
   Future<void> _handleLikeInspected(DanmakuItem item) async {
-    final key = _likeKeyFor(item);
-    final alreadyLiked = _likedKeys.contains(key);
-    setState(() => _likedKeys.add(key));
+    final callback = widget.onLikeDanmaku;
+    if (callback == null || item.dmid <= 0 || !_pendingLikes.add(item.dmid)) {
+      return;
+    }
     try {
-      await widget.onLikeDanmaku?.call(item);
-    } catch (_) {
-      if (!alreadyLiked && mounted) {
-        setState(() => _likedKeys.remove(key));
-      }
+      await callback(item);
+    } finally {
+      _pendingLikes.remove(item.dmid);
     }
   }
 
@@ -1017,7 +1204,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     DanmakuSettings cfg, {
     required int itemIndexHint,
   }) {
-    if (!cfg.enabled) return false;
+    if (!cfg.enabled || item.text.trim().isEmpty) return false;
 
     final isTop = item.mode == 5;
     final isBottom = item.mode == 4;
@@ -1031,14 +1218,12 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
     if (item.isSelf) return true;
 
-    // Shield advanced/code/BAS modes and raw JSON positioning strings.
-    if (item.mode >= 7 && _looksLikeRawAdvancedPayload(item.text)) {
-      return false;
-    }
+    // Never paint code, BAS programs or positioning data as scrolling text.
+    if (item.mode >= 8) return false;
     if (isAdvanced && cfg.blockAdvanced) {
       return false;
     }
-    if (_looksLikeRawAdvancedPayload(item.text)) {
+    if (item.mode == 7 && _looksLikeRawAdvancedPayload(item.text)) {
       return false;
     }
 
@@ -1092,13 +1277,8 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     return true;
   }
 
-  double _resolveFontSize(DanmakuItem item, DanmakuSettings cfg) {
-    final screenScale = cfg.followScreenScale
-        ? (_canvasWidth / 960.0).clamp(0.75, 1.35)
-        : 1.0;
-    final base = item.fontSize.clamp(14.0, 36.0) * 0.76 * screenScale;
-    return (base * cfg.fontSizeScale).clamp(11.0, 48.0);
-  }
+  double _resolveFontSize(DanmakuItem item, DanmakuSettings cfg) =>
+      DanmakuTypography.fontSize(item.fontSize, _canvasWidth, cfg);
 
   /// Whenever `preventSubtitleOverlap` is ON, always reserve bottom 18% of player
   /// height so danmaku never obscures hardcoded/burned-in anime & UGC subtitles.
@@ -1124,11 +1304,34 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     return (minY: _topPadding, maxY: _topPadding + areaHeight);
   }
 
-  void _clampActiveToArea(DanmakuSettings cfg) {
-    for (final a in _active) {
-      final bounds = _computeAreaBounds(cfg, a.lineHeight);
-      final maxTop = math.max(bounds.minY, bounds.maxY - a.lineHeight);
-      a.y = a.y.clamp(bounds.minY, maxTop);
+  // Re-use the same lane solver on resize and font changes. Simply clamping
+  // every y coordinate to maxY stacks several rows on the last available row.
+  void _reflowTracks(DanmakuSettings cfg) {
+    final previous = _active.toList(growable: false);
+    _active.clear();
+    final now = _clock.positionSec;
+    for (final entry in previous) {
+      final y = _findTrackY(
+        mode: entry.item.mode,
+        lineHeight: entry.lineHeight,
+        nowSec: now,
+        estWidth: entry.width,
+        duration: entry.durationSec,
+        cfg: cfg,
+        elapsed: entry.effectiveTimeSec(now) - entry.startTimeSec,
+      );
+      if (y == null && !entry.isPaused && !entry.item.isSelf) {
+        if (identical(entry, _pendingHoverTarget)) {
+          _pendingHoverTarget = null;
+          _hoverIntentTimer?.cancel();
+        }
+        entry.dispose();
+        continue;
+      }
+      final bounds = _computeAreaBounds(cfg, entry.lineHeight);
+      entry.y =
+          y ?? (entry.isBottom ? bounds.maxY - entry.lineHeight : bounds.minY);
+      _active.add(entry);
     }
   }
 
@@ -1142,126 +1345,6 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     return sum + 12.0;
   }
 
-  ({TextPainter? strokePainter, TextPainter fillPainter}) _buildPainters({
-    required DanmakuItem item,
-    required DanmakuSettings cfg,
-    required double fontSize,
-    required int duplicateCount,
-  }) {
-    final opacity = cfg.opacity.clamp(0.15, 1.0);
-    final weight = cfg.boldFont ? FontWeight.w700 : FontWeight.w500;
-    final baseColor = Color(item.color).withValues(alpha: opacity);
-    final badgeText = duplicateCount > 1 ? ' ×$duplicateCount' : null;
-    final badgeSize = fontSize * 0.80;
-
-    TextPainter? strokePainter;
-    if (cfg.strokeStyle == 0 || cfg.strokeStyle == 2) {
-      final strokeWidth = cfg.strokeStyle == 2
-          ? (fontSize * 0.145).clamp(2.4, 3.8)
-          : (fontSize * 0.125).clamp(2.0, 3.4);
-      final strokeColor = Colors.black.withValues(
-        alpha: opacity * (cfg.strokeStyle == 2 ? 0.90 : 0.84),
-      );
-      final strokePaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeWidth
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round
-        ..color = strokeColor;
-
-      strokePainter = TextPainter(
-        text: TextSpan(
-          text: item.text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: weight,
-            height: 1.15,
-            fontFamily: BiliTheme.fontFamily,
-            fontFamilyFallback: BiliTheme.fontFallback,
-            leadingDistribution: TextLeadingDistribution.even,
-            foreground: strokePaint,
-          ),
-          children: badgeText != null
-              ? [
-                  TextSpan(
-                    text: badgeText,
-                    style: TextStyle(
-                      fontSize: badgeSize,
-                      fontWeight: FontWeight.w700,
-                      fontFamily: BiliTheme.fontFamily,
-                      fontFamilyFallback: BiliTheme.fontFallback,
-                      leadingDistribution: TextLeadingDistribution.even,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      foreground: strokePaint,
-                    ),
-                  ),
-                ]
-              : null,
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-    }
-
-    final List<Shadow>? shadows = switch (cfg.strokeStyle) {
-      1 => [
-          Shadow(
-            color: Colors.black.withValues(alpha: opacity * 0.88),
-            offset: const Offset(1.2, 1.4),
-            blurRadius: 2.6,
-          ),
-          Shadow(
-            color: Colors.black.withValues(alpha: opacity * 0.55),
-            offset: const Offset(0.0, 0.6),
-            blurRadius: 1.0,
-          ),
-        ],
-      2 => [
-          Shadow(
-            color: Colors.black.withValues(alpha: opacity * 0.80),
-            offset: const Offset(1.6, 1.6),
-            blurRadius: 1.2,
-          ),
-        ],
-      _ => null,
-    };
-
-    final fillPainter = TextPainter(
-      text: TextSpan(
-        text: item.text,
-        style: TextStyle(
-          fontSize: fontSize,
-          fontWeight: weight,
-          height: 1.15,
-          fontFamily: BiliTheme.fontFamily,
-          fontFamilyFallback: BiliTheme.fontFallback,
-          leadingDistribution: TextLeadingDistribution.even,
-          color: baseColor,
-          shadows: shadows,
-        ),
-        children: badgeText != null
-            ? [
-                TextSpan(
-                  text: badgeText,
-                  style: TextStyle(
-                    fontSize: badgeSize,
-                    fontWeight: FontWeight.w700,
-                    fontFamily: BiliTheme.fontFamily,
-                    fontFamilyFallback: BiliTheme.fontFallback,
-                    leadingDistribution: TextLeadingDistribution.even,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: baseColor,
-                    shadows: shadows,
-                  ),
-                ),
-              ]
-            : null,
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-
-    return (strokePainter: strokePainter, fillPainter: fillPainter);
-  }
-
   bool _spawn(
     DanmakuItem item,
     double nowSec, {
@@ -1272,7 +1355,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       return false;
     }
 
-    final normKey = item.text.trim().toLowerCase();
+    final normKey = cfg.mergeDuplicate ? item.text.trim().toLowerCase() : '';
     final isTop = item.mode == 5;
     final isBottom = item.mode == 4;
     final isScroll = !isTop && !isBottom;
@@ -1282,11 +1365,14 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       for (int i = _active.length - 1; i >= 0; i--) {
         final existing = _active[i];
         if (!existing.isPaused &&
+            !existing.item.isSelf &&
+            existing.item.mode == item.mode &&
+            existing.item.color == item.color &&
             existing.normalizedKey == normKey &&
             (nowSec - existing.startTimeSec).abs() <= _duplicateWindowSec) {
           existing.duplicateCount++;
           final fontSize = _resolveFontSize(existing.item, cfg);
-          final built = _buildPainters(
+          final built = DanmakuTypography.layout(
             item: existing.item,
             cfg: cfg,
             fontSize: fontSize,
@@ -1297,9 +1383,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
             newFill: built.fillPainter,
             newWidth: built.fillPainter.width + 8.0,
             newHeight: built.fillPainter.height,
-            newFontSize: fontSize,
             newLineHeight: fontSize * 1.28,
-            newStrokeStyle: cfg.strokeStyle,
           );
           return true;
         }
@@ -1317,9 +1401,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
     // Find collision-free Y BEFORE allocating any TextPainter!
     final y = _findTrackY(
-      isScroll: isScroll,
-      isTop: isTop,
-      isBottom: isBottom,
+      mode: item.mode,
       lineHeight: lineHeight,
       nowSec: nowSec,
       estWidth: estWidth,
@@ -1338,7 +1420,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
             : bounds.minY);
 
     // Allocate TextPainters ONLY AFTER track allocation succeeded.
-    final built = _buildPainters(
+    final built = DanmakuTypography.layout(
       item: item,
       cfg: cfg,
       fontSize: fontSize,
@@ -1348,16 +1430,15 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _active.add(
       _ActiveDanmaku(
         item: item,
+        sourceIndex: itemIndexHint,
         normalizedKey: normKey,
         y: resolvedY,
         width: built.fillPainter.width + 8.0,
         height: built.fillPainter.height,
-        fontSize: fontSize,
         lineHeight: lineHeight,
         startTimeSec: nowSec,
         durationSec: duration,
         duplicateCount: 1,
-        strokeStyle: cfg.strokeStyle,
         strokePainter: built.strokePainter,
         fillPainter: built.fillPainter,
       ),
@@ -1365,98 +1446,48 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     return true;
   }
 
-  /// Pixel-accurate vertical & horizontal collision-free Y solver.
-  /// Both top/scroll and bottom danmaku are strictly clamped within [displayArea].
+  // Fixed text and opposite directions need separate lanes. For comments
+  // moving in the same direction, compare the gap at entry and at exit.
   double? _findTrackY({
-    required bool isScroll,
-    required bool isTop,
-    required bool isBottom,
+    required int mode,
     required double lineHeight,
     required double nowSec,
     required double estWidth,
     required double duration,
     required DanmakuSettings cfg,
+    double elapsed = 0,
   }) {
     final bounds = _computeAreaBounds(cfg, lineHeight);
-    const double verticalGap = 2.0;
-
-    if (isBottom) {
-      double y = bounds.maxY - lineHeight;
-      while (y >= bounds.minY - 0.5) {
-        double? blockerTop;
-        for (final a in _active) {
-          if (!a.isBottom) continue;
-          if (y < a.y + a.lineHeight && y + lineHeight > a.y) {
-            final next = a.y - lineHeight - verticalGap;
-            if (blockerTop == null || next < blockerTop) {
-              blockerTop = next;
-            }
-          }
-        }
-        if (blockerTop == null) {
-          return y.clamp(
-            bounds.minY,
-            math.max(bounds.minY, bounds.maxY - lineHeight),
-          );
-        }
-        y = math.min(y - 4.0, blockerTop);
-      }
-      return null;
-    }
-
-    // Top or Scroll scan downward from minY to maxY.
-    double y = bounds.minY;
-    final vNew = (_canvasWidth + estWidth) / duration;
-
-    while (y + lineHeight <= bounds.maxY + 0.5) {
-      double? blockerBottom;
+    final bottom = mode == 4;
+    final scroll = mode != 4 && mode != 5;
+    final reverse = mode == 6;
+    final velocity = (_canvasWidth + estWidth) / duration;
+    final leading = _canvasWidth - elapsed * velocity;
+    const verticalGap = 2.0;
+    double y = bottom ? bounds.maxY - lineHeight : bounds.minY;
+    while (y >= bounds.minY - 0.5 && y + lineHeight <= bounds.maxY + 0.5) {
+      double? nextY;
       for (final a in _active) {
-        if (isTop && !a.isTop) continue;
-        if (isScroll && !a.isScroll) continue;
-
-        // Exact pixel-band vertical overlap check.
         if (y >= a.y + a.lineHeight || y + lineHeight <= a.y) continue;
-
-        bool collides = false;
-        if (isTop || a.isPaused) {
-          collides = true;
+        if (scroll && a.isScroll && reverse == a.isReverse && !a.isPaused) {
+          final previousSpeed = (_canvasWidth + a.width) / a.durationSec;
+          final elapsed = nowSec - a.startTimeSec;
+          final tail = _canvasWidth - previousSpeed * elapsed + a.width;
+          final gap = leading - tail;
+          final closingSpeed = math.max(0.0, velocity - previousSpeed);
+          if (gap >= 18 + closingSpeed * (a.durationSec - elapsed)) continue;
+        }
+        if (bottom) {
+          final above = a.y - lineHeight - verticalGap;
+          nextY = nextY == null ? above : math.min(nextY, above);
         } else {
-          final aElapsed = nowSec - a.startTimeSec;
-          final aProgress = (aElapsed / a.durationSec).clamp(0.0, 1.0);
-          final aLeft = _canvasWidth - aProgress * (_canvasWidth + a.width);
-          final aRight = aLeft + a.width;
-
-          // Tail clearance check: previous danmaku must clear right edge + 20px.
-          if (aRight > _canvasWidth - 20.0) {
-            collides = true;
-          } else {
-            // Tail-catchup physics: ensure faster new danmaku won't catch
-            // slower previous danmaku before previous exits the left edge.
-            final vPrev = (_canvasWidth + a.width) / a.durationSec;
-            if (vNew > vPrev) {
-              final remainPrev = math.max(0.0, a.durationSec - aElapsed);
-              final gap = (_canvasWidth - aRight) - 18.0;
-              if (gap <= 0 || (gap / (vNew - vPrev)) < remainPrev) {
-                collides = true;
-              }
-            }
-          }
-        }
-
-        if (collides) {
-          final next = a.y + a.lineHeight + verticalGap;
-          if (blockerBottom == null || next > blockerBottom) {
-            blockerBottom = next;
-          }
+          final below = a.y + a.lineHeight + verticalGap;
+          nextY = nextY == null ? below : math.max(nextY, below);
         }
       }
-
-      if (blockerBottom == null) {
-        return y;
-      }
-      y = math.max(y + 4.0, blockerBottom);
+      if (nextY == null) return y;
+      y = nextY;
     }
-
     return null;
   }
 
@@ -1481,7 +1512,8 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       return const SizedBox.shrink();
     }
 
-    final liked = _likedKeys.contains(_likeKeyFor(item));
+    final canLike = widget.onLikeDanmaku != null && item.dmid > 0;
+    final liked = widget.likedDanmakuIds.contains(item.dmid);
     final blockLabel = item.midHash.trim().isNotEmpty ? '屏蔽发送者' : '屏蔽文本';
     final reduce = BiliMotion.reduceMotion(context);
     final isVisible = active != null;
@@ -1493,13 +1525,14 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     return Positioned(
       left: pillRect.left,
       top: pillRect.top,
+      width: pillRect.width,
       child: IgnorePointer(
         ignoring: !isVisible,
         child: AnimatedBuilder(
           animation: _pillCurve,
           builder: (context, child) {
             final t = _pillCurve.value;
-            if (t <= 0.001 && !isVisible) {
+            if (t <= 0.001) {
               return const SizedBox.shrink();
             }
             return Opacity(
@@ -1516,78 +1549,86 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
                     ),
             );
           },
-          child: MouseRegion(
-            onEnter: (_) {
-              _hoveringPill = true;
-              _dismissTimer?.cancel();
-            },
-            onExit: (_) {
-              _hoveringPill = false;
-              _scheduleDismiss(const Duration(milliseconds: 140));
-            },
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                height: _pillHeight,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xEB18191C),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white24, width: 0.9),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x88000000),
-                      blurRadius: 12,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _pillActionButton(
-                      icon: BiliLikeVectorIcon(
-                        active: liked,
-                        color: liked ? BiliTheme.biliPink : Colors.white,
-                        size: 13,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: MouseRegion(
+              onEnter: (_) {
+                _hoveringPill = true;
+                _dismissTimer?.cancel();
+              },
+              onExit: (_) {
+                _hoveringPill = false;
+                _scheduleDismiss(const Duration(milliseconds: 140));
+              },
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  height: _pillHeight,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xEB18191C),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.white24, width: 0.9),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x88000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
                       ),
-                      label: liked ? '已赞' : '赞',
-                      color: liked ? BiliTheme.biliPink : Colors.white,
-                      onTap: () => _handleLikeInspected(targetItem),
-                    ),
-                    Container(
-                      width: 1,
-                      height: 12,
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      color: Colors.white24,
-                    ),
-                    _pillActionButton(
-                      icon: Icon(
-                        _copiedFlash ? Icons.check_rounded : Icons.copy_rounded,
-                        size: 13,
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (canLike) ...[
+                        _pillActionButton(
+                          icon: BiliLikeVectorIcon(
+                            active: liked,
+                            color: liked ? BiliTheme.biliPink : Colors.white,
+                            size: 13,
+                          ),
+                          label: liked ? '已赞' : '赞',
+                          color: liked ? BiliTheme.biliPink : Colors.white,
+                          onTap: () => _handleLikeInspected(targetItem),
+                        ),
+                        Container(
+                          width: 1,
+                          height: 12,
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          color: Colors.white24,
+                        ),
+                      ],
+                      _pillActionButton(
+                        icon: Icon(
+                          _copiedFlash
+                              ? Icons.check_rounded
+                              : Icons.copy_rounded,
+                          size: 13,
+                          color:
+                              _copiedFlash ? BiliTheme.biliBlue : Colors.white,
+                        ),
+                        label: _copiedFlash ? '已复制' : '复制',
                         color: _copiedFlash ? BiliTheme.biliBlue : Colors.white,
+                        onTap: () => _handleCopyInspected(targetItem),
                       ),
-                      label: _copiedFlash ? '已复制' : '复制',
-                      color: _copiedFlash ? BiliTheme.biliBlue : Colors.white,
-                      onTap: () => _handleCopyInspected(targetItem),
-                    ),
-                    Container(
-                      width: 1,
-                      height: 12,
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      color: Colors.white24,
-                    ),
-                    _pillActionButton(
-                      icon: const Icon(
-                        Icons.block_rounded,
-                        size: 13,
-                        color: Colors.white70,
+                      Container(
+                        width: 1,
+                        height: 12,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        color: Colors.white24,
                       ),
-                      label: blockLabel,
-                      color: Colors.white,
-                      onTap: () => _handleBlockInspected(targetItem),
-                    ),
-                  ],
+                      _pillActionButton(
+                        icon: const Icon(
+                          Icons.block_rounded,
+                          size: 13,
+                          color: Colors.white70,
+                        ),
+                        label: blockLabel,
+                        color: Colors.white,
+                        onTap: () => _handleBlockInspected(targetItem),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1616,7 +1657,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
               label,
               style: BiliTheme.textStyle(
                 color: color,
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -1630,7 +1671,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
   Widget build(BuildContext context) {
     _textScale = MediaQuery.textScalerOf(context).scale(1.0);
     return AnimatedOpacity(
-      opacity: widget.settings.enabled ? 1.0 : 0.0,
+      opacity: widget.settings.enabled && widget.visible ? 1.0 : 0.0,
       duration: BiliMotion.resolveDuration(
         context,
         const Duration(milliseconds: 140),
@@ -1647,8 +1688,9 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
           final nextW = constraints.maxWidth > 0 ? constraints.maxWidth : 800.0;
           final nextH =
               constraints.maxHeight > 0 ? constraints.maxHeight : 450.0;
-          final sizeChanged = (nextW - _canvasWidth).abs() > 16.0 ||
-              (nextH - _canvasHeight).abs() > 16.0;
+          final sizeChanged = ((nextW - _lastStyledWidth).abs() > 24.0 &&
+                  widget.settings.followScreenScale) ||
+              (nextH - _lastBoundsHeight).abs() > 1.0;
           _canvasWidth = nextW;
           _canvasHeight = nextH;
           if (sizeChanged && _active.isNotEmpty) {
@@ -1718,6 +1760,10 @@ class _DanmakuPainter extends CustomPainter {
     if (items.isEmpty) return;
     final currentSec = clock.positionSec;
 
+    // CustomPaint can draw past its own box. Keep entering and exiting
+    // glyphs out of adjacent panels even when the parent Stack has no clip.
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
     for (final d in items) {
       final refSec = d.effectiveTimeSec(currentSec);
       final elapsed = refSec - d.startTimeSec;
@@ -1760,15 +1806,10 @@ class _DanmakuPainter extends CustomPainter {
         canvas.drawRRect(rrect, _selfBorderPaint);
       }
 
-      final stroke = d.strokePainter;
-      if (stroke != null) {
-        if (d.strokeStyle == 2) {
-          stroke.paint(canvas, offset.translate(1.2, 1.2));
-        }
-        stroke.paint(canvas, offset);
-      }
+      d.strokePainter?.paint(canvas, offset);
       d.fillPainter.paint(canvas, offset);
     }
+    canvas.restore();
   }
 
   @override

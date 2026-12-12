@@ -27,7 +27,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(40, 40);
   Win32Window::Size size(1360, 840);
-  if (!window.Create(L"哔哩哔哩 - Flutter Windows", origin, size)) {
+  if (!window.Create(L"\u54d4\u54e9\u54d4\u54e9\u684c\u9762\u7aef", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

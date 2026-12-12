@@ -34,7 +34,10 @@ class FormatUtils {
     if (value == null) return placeholder;
     final t = value.trim();
     final lower = t.toLowerCase();
-    if (t.isEmpty || lower == 'null' || lower == 'none' || lower == 'undefined') {
+    if (t.isEmpty ||
+        lower == 'null' ||
+        lower == 'none' ||
+        lower == 'undefined') {
       return placeholder;
     }
     return t;
@@ -59,7 +62,10 @@ class FormatUtils {
 
   /// Returns the first non-null, non-empty string among [candidates].
   /// Guards against Bilibili APIs returning `""` instead of `null` before fallback keys.
-  static String firstNonEmpty(List<dynamic> candidates, [String fallback = '']) {
+  static String firstNonEmpty(
+    List<dynamic> candidates, [
+    String fallback = '',
+  ]) {
     for (final c in candidates) {
       if (c == null) continue;
       final s = c.toString().trim();
@@ -79,7 +85,8 @@ class FormatUtils {
     if (raw.contains('TimeoutException') || raw.contains('timeout')) {
       return '请求超时，请稍后重试';
     }
-    final apiMatch = RegExp(r'^BiliApiException(?:\([^)]*\))?:\s*').firstMatch(raw);
+    final apiMatch = RegExp(r'^BiliApiException(?:\([^)]*\))?:\s*')
+        .firstMatch(raw);
     if (apiMatch != null) {
       final msg = raw.substring(apiMatch.end).trim();
       return msg.isNotEmpty ? msg : fallback;
@@ -158,14 +165,37 @@ class FormatUtils {
     return url;
   }
 
+  static final _entities = RegExp(
+    r'&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});',
+  );
+
+  /// Decode exactly once. Comment text may legitimately contain < or >.
+  static String decodeEntities(String text) {
+    if (!text.contains('&')) return text;
+    return text.replaceAllMapped(_entities, (match) {
+      final value = match[1]!;
+      const named = {
+        'amp': '&',
+        'lt': '<',
+        'gt': '>',
+        'quot': '"',
+        'apos': "'",
+        'nbsp': '\u00a0',
+      };
+      if (named.containsKey(value)) return named[value]!;
+      final hex = value[1] == 'x' || value[1] == 'X';
+      final code = int.parse(
+        value.substring(hex ? 2 : 1),
+        radix: hex ? 16 : 10,
+      );
+      if (code < 32 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+        return match[0]!;
+      }
+      return String.fromCharCode(code);
+    });
+  }
+
   static String stripHtmlTags(String input) {
-    return input
-        .replaceAll(RegExp(r'<[^>]*>'), '')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&#39;', "'")
-        .trim();
+    return decodeEntities(input.replaceAll(RegExp(r'<[^>]*>'), '')).trim();
   }
 }

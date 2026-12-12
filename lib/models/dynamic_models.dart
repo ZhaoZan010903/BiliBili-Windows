@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../core/utils/format_utils.dart';
 
 class DynamicVideoAttachment {
@@ -34,7 +36,14 @@ class DynamicItem {
   final DynamicItem? origin;
   final int likeCount;
   final int commentCount;
+  final int commentId;
+  final int commentType;
+  final bool commentDisabled;
+  final bool liked;
+  final bool likeDisabled;
   final int forwardCount;
+
+  bool get canComment => !commentDisabled && commentId > 0 && commentType > 0;
 
   const DynamicItem({
     required this.idStr,
@@ -50,8 +59,38 @@ class DynamicItem {
     this.origin,
     this.likeCount = 0,
     this.commentCount = 0,
+    this.commentId = 0,
+    this.commentType = 0,
+    this.commentDisabled = false,
+    this.liked = false,
+    this.likeDisabled = false,
     this.forwardCount = 0,
   });
+
+  DynamicItem withFeedback({bool? liked, int? comments}) {
+    final delta = liked == null || liked == this.liked ? 0 : (liked ? 1 : -1);
+    return DynamicItem(
+      idStr: idStr,
+      type: type,
+      authorMid: authorMid,
+      authorName: authorName,
+      authorFace: authorFace,
+      pubTime: pubTime,
+      pubAction: pubAction,
+      text: text,
+      images: images,
+      video: video,
+      origin: origin,
+      likeCount: math.max(0, likeCount + delta),
+      commentCount: comments ?? commentCount,
+      forwardCount: forwardCount,
+      commentType: commentType,
+      commentId: commentId,
+      commentDisabled: commentDisabled,
+      liked: liked ?? this.liked,
+      likeDisabled: likeDisabled,
+    );
+  }
 
   factory DynamicItem.fromJson(Map<String, dynamic> json) {
     final modules = json['modules'] is Map
@@ -65,6 +104,9 @@ class DynamicItem {
         : const <String, dynamic>{};
     final statMod = modules['module_stat'] is Map
         ? Map<String, dynamic>.from(modules['module_stat'])
+        : const <String, dynamic>{};
+    final basic = json['basic'] is Map
+        ? Map<String, dynamic>.from(json['basic'])
         : const <String, dynamic>{};
 
     String text = '';
@@ -121,31 +163,73 @@ class DynamicItem {
 
     DynamicItem? originItem;
     if (json['orig'] is Map) {
-      originItem = DynamicItem.fromJson(Map<String, dynamic>.from(json['orig']));
+      originItem = DynamicItem.fromJson(
+        Map<String, dynamic>.from(json['orig']),
+      );
     }
 
     int parseStatCount(String key) {
       final sub = statMod[key];
       if (sub is Map) {
-        return (sub['count'] as num?)?.toInt() ?? 0;
+        return FormatUtils.asInt(sub['count']);
       }
       return 0;
     }
 
+    bool flag(String key, String field) {
+      final sub = statMod[key];
+      if (sub is! Map) return false;
+      return sub[field] == true || FormatUtils.asInt(sub[field]) == 1;
+    }
+
+    final idStr = FormatUtils.safeText(json['id_str']?.toString(), '');
+    final type = json['type']?.toString() ?? '';
+    // The outer post and the quoted original have independent threads.
+    // A video attachment inside orig never supplies the outer post's oid.
+    final isForward = type == 'DYNAMIC_TYPE_FORWARD' || originItem != null;
+    final explicitType = FormatUtils.asInt(basic['comment_type']);
+    final commentType = isForward
+        ? 17
+        : explicitType > 0
+        ? explicitType
+        : switch (type) {
+            'DYNAMIC_TYPE_AV' => 1,
+            'DYNAMIC_TYPE_DRAW' => 11,
+            'DYNAMIC_TYPE_ARTICLE' => 12,
+            'DYNAMIC_TYPE_WORD' => 17,
+            _ => 0,
+          };
+    final explicitId = FormatUtils.asInt(basic['comment_id_str']);
+    final oid = explicitId > 0
+        ? explicitId
+        : FormatUtils.asInt(basic['comment_id']);
+    final commentId = oid > 0 && !(isForward && explicitType == 1)
+        ? oid
+        : switch (commentType) {
+            1 => video?.aid ?? 0,
+            17 => FormatUtils.asInt(idStr),
+            _ => 0,
+          };
+
     return DynamicItem(
-      idStr: json['id_str']?.toString() ?? '',
-      type: json['type']?.toString() ?? '',
-      authorMid: (author['mid'] as num?)?.toInt() ?? 0,
+      idStr: idStr,
+      type: type,
+      authorMid: FormatUtils.asInt(author['mid']),
       authorName: author['name']?.toString() ?? '',
       authorFace: FormatUtils.normalizeUrl(author['face']?.toString()),
-      pubTime: author['pub_time']?.toString() ?? '',
-      pubAction: author['pub_action']?.toString() ?? '',
-      text: text,
+      pubTime: FormatUtils.safeText(author['pub_time']?.toString(), ''),
+      pubAction: FormatUtils.safeText(author['pub_action']?.toString(), ''),
+      text: FormatUtils.safeText(text, ''),
       images: images,
       video: video,
       origin: originItem,
       likeCount: parseStatCount('like'),
       commentCount: parseStatCount('comment'),
+      commentId: commentId,
+      commentType: commentType,
+      commentDisabled: flag('comment', 'forbidden'),
+      liked: flag('like', 'status'),
+      likeDisabled: flag('like', 'forbidden'),
       forwardCount: parseStatCount('forward'),
     );
   }
