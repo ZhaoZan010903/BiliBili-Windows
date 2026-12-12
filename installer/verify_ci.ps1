@@ -10,7 +10,14 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 
 $release = Join-Path $Root 'build\windows\x64\runner\Release'
 $setup = Get-Item "$Root\dist\*-x64.exe"
-$dir = Join-Path $env:LOCALAPPDATA "Programs\Bili Desktop Smoke $([guid]::NewGuid().ToString('N'))"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\哔哩 Desktop Smoke $([guid]::NewGuid().ToString('N'))"
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+$programs = [Environment]::GetFolderPath('Programs')
+$shortcuts = @(
+    "$desktop\哔哩哔哩桌面端.lnk",
+    "$programs\哔哩哔哩桌面端\哔哩哔哩桌面端.lnk",
+    "$programs\哔哩哔哩桌面端\卸载 哔哩哔哩桌面端.lnk"
+)
 function Invoke-SetupCheck([string]$Step, [string]$File, [string]$Options) {
     $log = Join-Path $env:RUNNER_TEMP "$Step-stderr.txt"
     Write-Output "Checking $Step in $dir"
@@ -22,6 +29,9 @@ function Invoke-SetupCheck([string]$Step, [string]$File, [string]$Options) {
 }
 
 Invoke-SetupCheck 'Installation' $setup.FullName ('/S /launch=0 /D="' + $dir + '"')
+foreach ($link in $shortcuts) {
+    if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing shortcut: $link" }
+}
 foreach ($item in Get-ChildItem -LiteralPath $release -File -Recurse) {
     $rel = $item.FullName.Substring($release.Length + 1)
     if ((Get-FileHash -LiteralPath "$dir\$rel").Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
@@ -42,6 +52,9 @@ for ($i=0; $i -lt 20 -and (Test-Path "$dir\Uninstall.exe"); $i++) {
 }
 foreach ($marker in $markers) {
     if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw "Unrelated file changed: $marker" }
+}
+foreach ($link in $shortcuts) {
+    if (Test-Path -LiteralPath $link) { throw "Shortcut remained: $link" }
 }
 if ((Test-Path $reg) -or @(Get-ChildItem -LiteralPath $dir -File -Recurse).Count -ne 2) {
     throw 'Unexpected registration or installed files remaining'

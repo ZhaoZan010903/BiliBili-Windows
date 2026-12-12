@@ -303,50 +303,51 @@ namespace BiliBiliSetup
             }
         }
 
+        // WScript.Shell saves .lnk paths using the current ANSI code page on
+        // some Windows installations. Use the Unicode Shell Link interface for
+        // both the Chinese shortcut names and the user's installation path.
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder path, int length, IntPtr findData, uint flags);
+            void GetIDList(out IntPtr idList);
+            void SetIDList(IntPtr idList);
+            void GetDescription(IntPtr text, int length);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetWorkingDirectory(IntPtr path, int length);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+            void GetArguments(IntPtr text, int length);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetHotkey(out short hotkey);
+            void SetHotkey(short hotkey);
+            void GetShowCmd(out int command);
+            void SetShowCmd(int command);
+            void GetIconLocation(IntPtr path, int length, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+            void Resolve(IntPtr owner, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+        }
+
         public static void CreateShortcut(string shortcutPath, string targetPath, string arguments, string workingDir, string iconPath, string description)
         {
-            string parentDir = System.IO.Path.GetDirectoryName(shortcutPath);
-            if (!string.IsNullOrEmpty(parentDir))
-            {
-                Directory.CreateDirectory(parentDir);
-            }
-            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType == null) return;
-            object shell = Activator.CreateInstance(shellType);
+            Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath));
+            IShellLinkW link = (IShellLinkW)new ShellLink();
             try
             {
-                object link = shellType.InvokeMember(
-                    "CreateShortcut",
-                    BindingFlags.InvokeMethod,
-                    null,
-                    shell,
-                    new object[] { shortcutPath }
-                );
-                Type linkType = link.GetType();
-                linkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { targetPath });
-                if (!string.IsNullOrEmpty(arguments))
-                {
-                    linkType.InvokeMember("Arguments", BindingFlags.SetProperty, null, link, new object[] { arguments });
-                }
-                if (!string.IsNullOrEmpty(workingDir))
-                {
-                    linkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { workingDir });
-                }
+                link.SetPath(targetPath);
+                link.SetArguments(arguments ?? "");
+                link.SetWorkingDirectory(workingDir);
+                link.SetDescription(description ?? "");
                 if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
-                {
-                    linkType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, link, new object[] { iconPath + ",0" });
-                }
-                if (!string.IsNullOrEmpty(description))
-                {
-                    linkType.InvokeMember("Description", BindingFlags.SetProperty, null, link, new object[] { description });
-                }
-                linkType.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
-                Marshal.FinalReleaseComObject(link);
+                    link.SetIconLocation(iconPath, 0);
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(shortcutPath, true);
             }
-            finally
-            {
-                Marshal.FinalReleaseComObject(shell);
-            }
+            finally { Marshal.FinalReleaseComObject(link); }
         }
 
         public static void PerformInstall(
@@ -510,22 +511,24 @@ namespace BiliBiliSetup
 
         private static void DeleteShortcut(string path, string expectedTarget)
         {
-            object shell = null, link = null;
+            IShellLinkW link = null;
             try
             {
                 if (!File.Exists(path)) return;
                 RejectLinks(path);
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                shell = Activator.CreateInstance(shellType);
-                link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
-                string target = link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null) as string;
-                if (SamePath(target, expectedTarget)) File.Delete(path);
+                link = (IShellLinkW)new ShellLink();
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(path, 0);
+                var target = new System.Text.StringBuilder(32768);
+                link.GetPath(target, target.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH, never resolve or launch.
+                if (SamePath(target.ToString(), expectedTarget)) File.Delete(path);
             }
-            catch { }
+            catch (COMException) { } // Leave damaged or foreign shortcuts alone.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidOperationException) { } // Linked or redirected folder.
             finally
             {
                 if (link != null) Marshal.FinalReleaseComObject(link);
-                if (shell != null) Marshal.FinalReleaseComObject(shell);
             }
         }
 
