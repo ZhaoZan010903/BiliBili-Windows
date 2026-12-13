@@ -1,97 +1,102 @@
-# BiliBili Desktop
+<h1 align="center">
+  <img src="docs/images/desktop-opening.svg" width="100%" alt="BiliBili Desktop">
+</h1>
 
-适用于 Windows 10 和 11 的第三方哔哩哔哩客户端。使用 Flutter 和 libmpv，支持视频、番剧、直播、短视频和动态。
+<p align="center">
+  <strong>BiliBili Desktop</strong> 是一款适用于 Windows 10 / 11 的第三方哔哩哔哩客户端。<br>
+  在电脑上追番、看直播、刷动态，还能凭一句弹幕找回名场面。
+</p>
 
-[下载 v1.4.0 安装包（Windows x64）](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) · [安装与升级](#安装与升级) · [快捷键](#快捷键) · [本地编译](#本地编译)
+<p align="center">
+  <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/download/v1.4.0/BiliBili-Desktop-Setup-1.4.0-x64.exe"><img src="docs/images/download-windows.svg" width="226" alt="下载 BiliBili Desktop v1.4.0，Windows x64"></a>
+</p>
 
-## v1.4.0 更新
+<p align="center">
+  <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/tag/v1.4.0">v1.4.0 更新</a> · <a href="#安装与升级">安装与升级</a> · <a href="#快捷键">快捷键</a> · <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/issues">反馈</a>
+</p>
 
-- 首页把搜索框固定在窗口中央，消息未读数只在侧栏汇总。视频封面下方的作者和日期分别对齐，鼠标停在标题上可以查看推荐理由。
-- 搜索结果加载期间可以继续换排序、改时长。切换到番剧或影视时，占位图按实际列表排布。
-- 消息分类移到上方，给私信和回复留出更多宽度。点「定位评论」可以回到原评论及楼中楼。
-- 视频和番剧共用弹幕输入栏。放大字号时，弹幕列表的时间列和行高跟着变化。短视频不再常驻操作说明。
-- 「我的 → 应用设置」把常用选项和快捷键并排显示。缩小窗口或放大字号时，快捷键移到播放选项下方。
-- 过期二维码只显示一个刷新按钮。获取新码失败时，旧码会清空，可以直接重试。
+## 「海边那段，求个空降！」
 
-![应用设置，浅色模式](docs/images/settings-v1.4.png)
+**P3，02:33。** 右键点击视频，选「复制空降链接」，分 P 和时间都会保留。朋友在首页按 <kbd>Ctrl+K</kbd>，粘贴链接后按回车，就能看到列车开到海边的那一刻。
 
-[查看深色模式](docs/images/settings-dark-v1.4.png) · [查看小窗口大字号布局](docs/images/settings-compact-v1.4.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/seaside-player-dark.png">
+  <img src="docs/images/seaside-player.png" width="100%" alt="播放器右侧的弹幕列表高亮了 02:33 的「空降成功」，左边是列车驶过海边的画面">
+</picture>
 
-## 播放与互动
+<sub>v1.4.0 播放页示例，画面、弹幕和互动数据均为演示内容。</sub>
 
-- 按 `Ctrl+K` 搜索视频、番剧、UP 主，或粘贴视频、评论链接和 BV 号。右键视频封面可以复制链接或加入稍后再看。
-- 播放器支持画质和音轨切换、双语字幕、进度预览、A-B 循环、定时暂停和小窗播放。可用画质和音轨取决于片源与账号权限。
-- 弹幕可以调整字体、描边、显示区域和屏蔽条件。列表支持搜索、定位当前时间和点击跳转。
-- 评论支持回复、表情、提及和插入播放时间。点击时间戳可以跳到对应画面。选中「回复我的」「@ 我的」或「收到的赞」可查看互动通知。
-- 短视频支持滚轮或方向键切换、双击点赞和长按倍速。直播间支持实时弹幕、礼物、醒目留言和线路切换。
-- 界面动效跟随显示器刷新率。可以在应用设置里开关平滑滚动或减少动态效果。视频保留片源帧率。
+忘了时间，只记得有人说「这一帧可以做壁纸了」？在右侧的**弹幕列表**搜「壁纸」，点那条弹幕就能跳回去。用 <kbd>,</kbd> 和 <kbd>.</kbd> 逐帧挑好画面，再按 <kbd>S</kbd> 存成 PNG。
 
-<details>
-<summary>历史版本和测试记录</summary>
+## 这次，换你当课代表
 
-### v1.3.0 更新
+- **标个时间**　写评论或回复时，点输入框旁的时钟插入当前播放时间。别人点 `02:33` 就能空降。
+- **回到原楼**　在「回复我的」「@ 我的」「收到的赞」里，点通知上的「定位评论」，就能看到高亮的那条评论和楼中楼的上下文。
+- **分享神评**　点视频评论下方的发表时间，复制的就是这条评论的链接。粘贴到首页搜索框就能直达。
 
-- **平滑滚动**。推荐、搜索、动态、消息、评论等列表支持连续滚动和即时反向。拖动滚动条或定位评论会接管当前滚动，触控板平移保留系统手感。
-- **高刷新率**。在「我的 → 应用设置」查看当前屏幕刷新率，单独开关平滑滚动或减少动态效果。动效跟随 Windows 的刷新节奏，实际流畅度取决于硬件、窗口和负载。视频保持片源帧率。
-- **导航与卡片**。侧栏选中背景与指示条一起移动。首屏卡片依次出现，悬停时封面轻抬。快速点击按钮也有按压反馈，快速返回时转场从当前位置收回。
-- **播放体验**。进度条和高能曲线直接重绘，弹幕空档暂停逐帧调度。短视频支持反向滚轮打断翻页，方向键切换立即生效。
+## 弹幕开着，字幕也要看清
 
-[动效设置、实测数据与复现步骤](docs/v1.3.md)
+在「弹幕设置」里打开**防挡字幕**，给画面底部留出位置。推荐字体用的是 Noto Sans SC，也可以换成微软雅黑或黑体。调整字号、字重和描边时，预览会跟着变。
 
-### v1.2.0 更新
+长视频的弹幕会跟着播放进度分段加载。右侧列表能搜索已加载的弹幕，也能定位到当前时间。碰到剧透，可以加屏蔽词，或单独屏蔽发送者。
 
-- **手机分享到电脑**。按 `Ctrl+K` 粘贴视频、番剧或 `b23.tv` 短链接。分享多 P 视频时保留当前分 P，右键「复制空降链接」还会带上当前播放时间。
-- **给评论加时间戳**。视频、番剧和短视频的评论框与楼中楼都支持按时钟按钮插入播放位置。只想要时间文本时，可以在播放器右键选择「复制当前时间点」。
-- **定时暂停**。在「播放设置」里选择 15、30、60、90 分钟，也可以让视频或番剧播完这一集就停。直播支持倒计时暂停。
-- **长视频弹幕**。根据播放进度加载后续弹幕，修复长视频播放到后半段没有新弹幕的问题。普通视频弹幕列表新增定位当前时间和更新当前时段的按钮。
-- **弹幕字体**。推荐字体、微软雅黑和黑体均可即时预览，选择会保存在本机。
+## 在电脑上看 B 站
 
-[手机版 REA 分析与操作说明](docs/v1.2.md)
+- **刷首页**　滚过头了，滚轮往回拨，列表马上换向。右键点封面就能加入「稍后再看」。刷短视频时，用滚轮翻页，长按倍速，双击点赞。
+- **跟着教程做**　把小窗置顶，用 A-B 循环反复看同一段。练听力时，还能开双语字幕对照。
+- **睡前只追一集**　在「播放设置」里选「播完暂停」。也可以设定 15、30、60 或 90 分钟后暂停。
+- **蹲直播**　实时看弹幕、礼物和醒目留言。画面卡顿时可以手动切换线路，直播也能定时暂停。
 
-### v1.1.0 更新
+播放器支持切换画质和音轨，可用选项与字幕取决于片源和账号权限。
 
-- **从消息回到评论**。在「回复我的」「@ 我的」「收到的赞」中点击「定位评论」，可直接查看目标评论和楼中楼上下文。评论已删除、不可见或网络异常时会提示，可重试或返回列表。
-- **复制并打开评论链接**。点击视频评论的时间复制链接。按 `Ctrl+K` 粘贴链接即可直达该评论，也支持视频链接、AV 号和 BV 号。
-- **回复和动态互动**。发送后在原楼层显示服务器确认的内容，失败时保留输入。动态和转发可分别打开评论区，还支持点赞、查看大图和复制动态链接。
-- **弹幕预览**。在播放器弹幕设置中预览实际字重、大小和描边。修复固定弹幕残影、反向弹幕和滚动越界，并减少搜索及点赞时的重复排序。
-- **桌面交互**。首页支持搜索联想和方向键选词，视频卡片右键菜单支持复制链接和稍后再看。二级页补齐拖动、最大化、最小化与关闭操作。
-- **升级与卸载**。安装器优先沿用已登记的安装目录。卸载只移除内置清单中的程序文件，保留用户另外放入的文件。
+**高刷屏也用得上。** 界面动效跟随显示器刷新率，视频按片源帧率播放。在「我的 → 应用设置」里可以查看刷新率、调整字号、切换深浅配色，也可以关闭平滑滚动或开启「减少动态效果」。
 
-弹幕使用 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc)，随包附带 [SIL Open Font License 1.1](assets/fonts/OFL.txt)。关于手机版资源观察、桌面端适配和测试范围，见 [v1.1 说明](docs/v1.1.md)。
+[165 Hz 滚动实测](docs/v1.3.md#实测) · [浅色](docs/images/settings-v1.4.png) · [深色](docs/images/settings-dark-v1.4.png) · [小窗口与大字号](docs/images/settings-compact-v1.4.png)
 
-</details>
+## 快捷键
+
+在播放器里按 <kbd>?</kbd> 查看快捷键。想给 UP 主一键三连，长按 <kbd>Q</kbd>。
+
+| 用&NoBreak;途 | 快捷键 |
+| :--- | :--- |
+| 搜索 | 首页按 `Ctrl+K`，可输入 BV 号，或粘贴视频、番剧、评论链接和 `b23.tv` 短链接 |
+| 播放 | `Space` 播放或暂停，`←` / `→` 快退或快进 5 秒，长按 `→` 临时倍速 |
+| 跳转 | `[` / `]` 上一 P 或下一 P，`0` 到 `9` 跳到 0% 至 90% |
+| 画面 | `F` 全屏，`W` 网页全屏，`T` 宽屏 |
+| 声音 | `↑` / `↓` 增减音量，`M` 静音 |
+| 文字 | `D` 开关弹幕，`C` 开关字幕 |
+| 截图 | `,` / `.` 上一帧或下一帧，`S` 保存截图并复制文件路径 |
 
 ## 安装与升级
 
-在 [Releases](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 `BiliBili-Desktop-Setup-1.4.0-x64.exe` 和同名 `.sha256` 文件。安装包未签名，运行前可在下载目录打开 PowerShell，核对以下两行输出的哈希值。
+1. 下载 [Windows x64 安装包](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/download/v1.4.0/BiliBili-Desktop-Setup-1.4.0-x64.exe) 和 [SHA-256 校验文件](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/download/v1.4.0/BiliBili-Desktop-Setup-1.4.0-x64.exe.sha256)。其他版本见 [Releases](https://github.com/ZhaoZan010903/BiliBili-Windows/releases)。
+2. 安装包未签名。在下载目录打开 PowerShell，运行下方两条命令。确认两个哈希值一致后再安装。
+3. 双击 `BiliBili-Desktop-Setup-1.4.0-x64.exe` 安装。升级时先退出旧版，确认安装目录和原来一致。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\BiliBili-Desktop-Setup-1.4.0-x64.exe
 Get-Content .\BiliBili-Desktop-Setup-1.4.0-x64.exe.sha256
 ```
 
-退出旧版后，运行安装程序并确认原安装目录。也可以使用静默安装和卸载命令。
+<details>
+<summary>静默安装与卸载</summary>
+
+安装目录可以自选。卸载命令在安装目录里运行。
 
 ```powershell
 .\BiliBili-Desktop-Setup-1.4.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
+```
+
+```powershell
 .\Uninstall.exe /uninstall /S
 ```
 
-## 快捷键
+</details>
 
-| 按键 | 作用 | 按键 | 作用 |
-| :---: | :--- | :---: | :--- |
-| `Space` | 播放 / 暂停 | `Q`（长按） | 一键三连 |
-| `←` / `→` | 后退 / 快进 5s | `D` / `C` / `M` | 弹幕 / 字幕 / 静音 |
-| 长按 `→` | 临时倍速播放 | `F` / `W` / `T` | 全屏 / 网页全屏 / 宽屏 |
-| `↑` / `↓` | 音量调节 | `,` / `.` | 逐帧前后 |
-| `[` / `]` | 上一 P / 下一 P | `Ctrl+K` / `?` | 搜索 / 快捷键表 |
+<details>
+<summary>本地编译、测试与实现笔记</summary>
 
----
-
-## 本地编译
-
-使用 Windows 10/11 x64、Flutter 3.50.2 和 Visual Studio 2022 C++ 桌面生成工具（MSVC、CMake、Windows SDK）。安装 Flutter 插件时需要可用的符号链接支持。
+界面使用 Flutter，视频播放由 libmpv 驱动。Windows x64 构建使用 Flutter 3.50.2 和 Visual Studio 2022 的 C++ 桌面生成工具，包含 MSVC、CMake 和 Windows SDK。Flutter 插件需要系统支持符号链接。
 
 ```powershell
 flutter pub get --enforce-lockfile
@@ -101,6 +106,30 @@ flutter build windows --release
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1
 ```
 
-`flutter test` 运行离线测试。使用 `flutter test test_live/api_test.dart` 单独检查公开网络接口。后者依赖实时内容、网络和服务端访问限制，不会发送评论或点赞。
+`flutter test` 运行离线测试。另用 `flutter test test_live/api_test.dart` 检查公开接口。网络测试依赖实时内容和服务端访问限制，不会发送评论或点赞。
 
-弹幕字体随包附带 [Noto Sans SC 许可](assets/fonts/OFL.txt)。本项目与哔哩哔哩官方无隶属关系。
+- [v1.1 · 消息定位、楼中楼与弹幕字形](docs/v1.1.md)
+- [v1.2 · 分 P 链接、时间戳与分段弹幕](docs/v1.2.md)
+- [v1.3 · 高刷滚动实测与复现步骤](docs/v1.3.md)
+- [v1.4 · 首页、搜索、消息和播放器排版](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/tag/v1.4.0)
+
+弹幕字体 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc) 随包附带 [SIL Open Font License 1.1](assets/fonts/OFL.txt)。
+
+</details>
+
+<details>
+<summary>片尾彩蛋 · 还记得这张封面吗？</summary>
+
+![早期 README 的概念封面，粉蓝色背景里的悬浮播放器和小电视](docs/images/app_showcase.jpg)
+
+[回到 v1.3.0 的项目首页](https://github.com/ZhaoZan010903/BiliBili-Windows/tree/v1.3.0#readme)，那几张弹幕、三连和直播动图都还在。
+
+</details>
+
+---
+
+<p align="center">
+  <img src="installer/assets/bili_icon_256.png" width="52" alt="粉色小电视"><br>
+  <strong>哔哩哔哩 (゜-゜)つロ 干杯~</strong><br>
+  <sub>本项目与哔哩哔哩官方无隶属关系。</sub>
+</p>

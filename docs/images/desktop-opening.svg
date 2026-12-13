@@ -1,0 +1,197 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 1120 320" width="1120" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">BiliBili Desktop</title>
+  <desc id="desc">粉色小电视坐在键盘后面，海边列车正驶过高架桥。天空飘过一条弹幕，P3，02:33。</desc>
+  <style>
+    svg {
+      --sky: #23b6f5; --horizon: #b7f4ff; --cloud: #fff; --shade: #dcf5ff;
+      --far: #90d6ed; --near: #5fbae0; --sea: #1faee3; --glint: #bcfaff;
+      --window: #d3f7ff; --deck: #56cae9; --ink: #183569; --dm: #156599;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --sky: #192c66; --horizon: #9a83da; --cloud: #8d91da; --shade: #6576be;
+        --far: #6963ac; --near: #434f97; --sea: #2b4a91; --glint: #acaceb;
+        --window: #ffe5a3; --deck: #5467b7; --ink: #172959; --dm: #141d51;
+      }
+    }
+    .chat {
+      font: bold 21px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+      paint-order: stroke; stroke: var(--dm); stroke-width: 3.4; stroke-linejoin: round;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .chat { animation: drift 27s linear infinite; }
+      @keyframes drift { to { transform: translateX(-1300px); } }
+    }
+  </style>
+  <defs>
+    <clipPath id="canvas"><rect width="1120" height="320" rx="18"/></clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="var(--sky)"/><stop offset="1" stop-color="var(--horizon)"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".06" stop-color="white"/>
+      <stop offset=".94" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="track"><rect width="1120" height="60" fill="url(#fade)"/></mask>
+    <g id="comments">
+      <text x="68" y="35" fill="#fff">前方高能！</text>
+      <text x="329" y="35" fill="#fff1a3">P3，02:33 空降成功</text>
+      <text x="639" y="35" fill="#fff">来了来了</text>
+      <text x="868" y="35" fill="#fff">这个镜头我能看十遍</text>
+    </g>
+    <path id="spark" d="M0-16 Q2-2 12 0 Q2 2 0 16 Q-2 2-12 0 Q-2-2 0-16Z"/>
+    <path id="cloud" d="M0 100q5-21 32-23 11-22 37-19C79 13 111 0 140 0c37 0 70 29 73 61 27-7 47 5 57 24q21-3 32 15Z"/>
+    <g id="bank">
+      <use xlink:href="#cloud" fill="var(--cloud)"/>
+      <path d="M40 99q12-18 40-16 6-26 34-24c17-26 53-28 72-15-25-2-36 15-35 29 35-14 54 1 62 14q23-5 38 12Z" fill="var(--shade)"/>
+    </g>
+    <pattern id="lights" width="13" height="11" patternUnits="userSpaceOnUse">
+      <path fill="var(--window)" d="M2 2h6v3H2z"/>
+    </pattern>
+    <g id="city">
+      <path d="M0 61V40h18V19h19v31h14V27h6V16h11v11h6v5h9v10h11V20h23V9h16v26h8v-9h12v24h19V19h17v25h16V33h20v7h11V16h27v29h13V32h14v29Z"/>
+      <path fill="url(#lights)" d="M20 23h13v31H20zM98 24h15v27H98zM119 13h12v25h-12zM175 24h13v25h-13zM239 19h20v34h-20z"/>
+    </g>
+    <g id="car" stroke-linejoin="round">
+      <path d="M11 0h21v6H11zM81 0h21v6H81z" fill="#98c7ea"/>
+      <path fill="#fff5fa" stroke="#294b83" stroke-width="1.5" d="M0 10q0-5 5-5h110q5 0 5 5v24H0Z"/>
+      <path fill="#ff6699" d="M1 8h118v2H1zM1 25h118v6H1z"/>
+      <path stroke="#b94679" stroke-width="1.2" fill="#ffc1d4" d="M7 12h13v21H7zM99 12h13v21H99z"/>
+      <path fill="#224675" d="M10 14h7v8h-7zM24 13h14v10H24zM42 13h15v10H42zM61 13h15v10H61zM80 13h15v10H80zM102 14h7v8h-7z"/>
+      <path fill="#62adce" d="M24 13h12L26 23h-2zM43 13h8l-8 8zM61 13h12L63 23h-2zM80 13h7l-7 7z"/>
+    </g>
+    <g id="bridge">
+      <path d="M0 0v64h13V26l15-16h93l15 16v38h13V0Z" fill="#2b5990"/>
+      <path d="M10 0v64H0V0Zm10 0 21 10H25L10 28V0Z" fill="#1d3a71"/>
+    </g>
+    <path id="sea" d="M9 234h98m-78 7h19m116-4h13m43 8h75m-57 7h47m31-16h59m-22 7h106m-66-7h26m80 1h35m35 2h27m14 7h107m-70 8h48m-97 18h49m-99 4h20m-85 24h70m-39 9h30m89-18h75M149 294h118m36 11h39m11-4h62m55 9h41"/>
+    <!-- Hand-lettered title. Use paths to keep the lettering independent of installed fonts. -->
+    <g id="bili">
+      <path fill-rule="evenodd" d="M4 1H30C46 1 54 8 54 20Q54 31 45 35C63 41 61 72 32 72H4Q1 72 1 69V4Q1 1 4 1ZM20 17V29H28C37 29 37 17 28 17ZM20 43V56H30C41 56 41 43 30 43Z"/>
+      <path d="M64 22h14v50H60V26q0-4 4-4Zm22-21h16v71H84V4q0-3 2-3Zm26 21h14v50h-18V26q0-4 4-4Z"/>
+      <circle cx="69" cy="9" r="9.5"/><circle cx="117" cy="9" r="9.5"/>
+    </g>
+    <g id="desktop" fill-rule="evenodd">
+      <path d="M0 3Q0 1 3 1H26C71 1 71 72 26 72H0ZM20 19V54H25C44 54 44 19 25 19Z"/>
+      <path d="M109 51H78Q82 65 100 54L108 66C92 79 60 75 60 47C60 12 116 10 109 51ZM78 41H93C93 32 79 31 78 41Z"/>
+      <path d="M156 26L149 38C138 32 129 34 131 38C134 42 157 40 157 56C157 76 130 78 112 67L119 54C128 60 140 62 139 57C138 52 113 55 113 38C113 20 137 16 156 26Z"/>
+      <path d="M161 1H179V36L190 22H212L193 44L213 72H191L181 56L179 59V72H161Z"/>
+      <path d="M219 11L237 7V22H249V37H237V52Q237 60 248 56L251 70C233 77 219 72 219 55V37H212V22H219Z"/>
+      <path d="M252 47a26 26.5 0 1 0 52 0a26 26.5 0 1 0-52 0ZM270 47a8 10 0 1 0 16 0a8 10 0 1 0-16 0Z"/>
+      <path d="M308 22H325V26C340 13 360 24 360 47C360 70 340 80 326 69V90H308ZM326 47a8.5 10 0 1 0 17 0a8.5 10 0 1 0-17 0Z"/>
+    </g>
+    <g id="wordmark">
+      <use xlink:href="#bili"/><use xlink:href="#bili" x="132"/>
+      <use xlink:href="#desktop" x="282"/>
+    </g>
+    <pattern id="keys" width="17" height="10" patternUnits="userSpaceOnUse">
+      <rect x="1" y="1" width="15" height="8" rx="2" fill="#fff" stroke="#6083ab" stroke-width="1.4"/>
+    </pattern>
+  </defs>
+
+  <g clip-path="url(#canvas)">
+    <rect width="1120" height="236" fill="url(#sky)"/>
+    <g fill="var(--cloud)">
+      <path d="M0 84Q116 68 215 73Q93 78 0 91ZM913 88Q1002 77 1120 72V77Z" opacity=".65"/>
+      <use xlink:href="#bank" transform="translate(-140 85) scale(1.15)"/>
+      <use xlink:href="#bank" transform="translate(93 143) scale(.6)"/>
+      <use xlink:href="#bank" transform="translate(443 133) scale(.72)"/>
+      <use xlink:href="#bank" transform="translate(598 98) scale(1.12)"/>
+      <use xlink:href="#bank" transform="translate(924 62) scale(1.46)"/>
+      <path d="M0 193q188-8 383 3l135-5 150 7 452-9v41H0Z"/>
+    </g>
+    <path fill="var(--shade)" d="M0 200l241-4 218 10 78-8 152 3 431-4v33H0Z"/>
+    <g stroke="var(--far)" fill="none" stroke-width="2">
+      <path d="M509 211Q593 213 634 151Q704 219 796 214M574 194V215M591 186V217M605 175V216M620 160V215M653 166V221M675 181V221M695 191V220M721 201V220"/>
+      <path d="M510 211H795M634 146V224" stroke-width="5"/>
+    </g>
+    <g fill="var(--far)">
+      <use xlink:href="#city" x="-18" y="166"/><use xlink:href="#city" x="258" y="179"/>
+      <use xlink:href="#city" x="736" y="170"/><use xlink:href="#city" x="1000" y="147"/>
+    </g>
+    <g fill="var(--near)">
+      <use xlink:href="#city" transform="translate(-49 172) scale(.95)"/>
+      <use xlink:href="#city" transform="translate(221 191) scale(.6)"/>
+      <use xlink:href="#city" transform="translate(374 198) scale(.47)"/>
+      <use xlink:href="#city" transform="translate(686 184) scale(.8)"/>
+      <use xlink:href="#city" transform="translate(917 158) scale(1.3)"/>
+      <path d="M0 221l149-6 303 1 61 9H0ZM674 221l123-7 323 6v6H549Z"/>
+    </g>
+    <rect y="225" width="1120" height="95" fill="var(--sea)"/>
+    <use xlink:href="#sea" fill="none" stroke="var(--glint)" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M470 257h41l-7 6h-28Z" fill="#1e4c85"/>
+    <path d="M492 210v44h-24Zm4 12 12 32h-12Z" fill="#fff"/>
+    <g transform="translate(-12 225) rotate(1.8)">
+      <use xlink:href="#car"/><use xlink:href="#car" x="122"/><use xlink:href="#car" x="244"/>
+      <path d="M354 6h23q7 1 8 7l5 18h-36Z" fill="#fff5fa" stroke="#294b83" stroke-width="1.5"/>
+      <path d="M369 10h13l4 12h-17Z" fill="#224675"/>
+      <path d="M355 25h32v6h-32Z" fill="#ff6699"/>
+      <path d="M0 31H672V38H0Z" fill="#19376a"/>
+      <use xlink:href="#bridge" y="39"/><use xlink:href="#bridge" x="148" y="39"/>
+      <use xlink:href="#bridge" x="296" y="39"/><use xlink:href="#bridge" x="444" y="39"/>
+      <use xlink:href="#bridge" x="592" y="39"/>
+      <path d="M0 35H690V46H0Z" fill="#366a9e"/>
+      <path d="M0 35H690" stroke="#a7e6fc" stroke-width="3"/>
+    </g>
+    <g mask="url(#track)">
+      <g class="chat"><use xlink:href="#comments"/><use xlink:href="#comments" x="1300"/></g>
+    </g>
+    <g transform="translate(66 98) rotate(-2) skewX(-9) scale(1.025)" stroke-linejoin="round">
+      <use xlink:href="#wordmark" x="1" y="7" fill="#3175ac" stroke="#3175ac" stroke-width="18"/>
+      <use xlink:href="#wordmark" fill="white" stroke="white" stroke-width="17"/>
+      <path fill="white" d="M296 13h22v45h-22z"/>
+      <use xlink:href="#bili" fill="#f94988"/><use xlink:href="#bili" x="132" fill="#f94988"/>
+      <use xlink:href="#desktop" x="282" fill="#183569"/>
+    </g>
+    <g fill="#fff19e">
+      <use xlink:href="#spark" x="47" y="86"/><use xlink:href="#spark" x="738" y="70"/>
+      <use xlink:href="#spark" x="414" y="186"/><use xlink:href="#spark" x="1036" y="182"/>
+    </g>
+    <g fill="white">
+      <use xlink:href="#spark" x="191" y="62" transform="translate(100 34) scale(.5)"/>
+      <use xlink:href="#spark" x="755" y="98"/>
+      <path d="M526 52q7-3 12 4 3-9 12-8-8 3-11 14-4-8-13-10m27 9q5-3 9 1 3-6 10-6-7 4-9 11-5-6-10-6"/>
+    </g>
+
+    <!-- A desktop at the seaside. -->
+    <path d="M690 259L1120 237V320H611Z" fill="var(--deck)" stroke="var(--ink)" stroke-width="5"/>
+    <path d="M690 264l430-22" stroke="#bcecff" stroke-width="6"/>
+    <path d="M716 283l256-28 76 13-86 19-222 18Z" fill="#245195" opacity=".5"/>
+    <g stroke="var(--ink)" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M993 206c126-28 64 67 106 53q16-6 28-3M886 232c-18 54-176-7-174 32q0 12 37 13M967 224c124-9 118 40 47 51" fill="none" stroke-width="5"/>
+      <g transform="translate(780 91) rotate(-6 116 84)" stroke-width="5">
+        <path d="M101 6L70-38M115 7l39-45" fill="none" stroke-width="12"/>
+        <path d="M101 6L70-38M115 7l39-45" stroke="#ffd0df" fill="none" stroke-width="5"/>
+        <circle cx="70" cy="-38" r="9" fill="#ffe47c"/><circle cx="154" cy="-38" r="9" fill="#ffe47c"/>
+        <path fill="#ff83aa" d="M156 142l22 33q9 5 25 0l-7-41Zm-134 3-3 20q2 10 21 8l15-28Z"/>
+        <path fill="#cb3d79" d="M26-2q71-4 133-4L219 6q17 3 20 22 8 54-2 107-4 17-22 19l-57 7Z"/>
+        <path fill="#f65b92" d="M193 4l27 5q13 4 16 21l2 37-31 13Z" stroke="none"/>
+        <path fill="#ff76a4" d="M18-2q78-5 163 0 19 2 22 21 7 63-1 125-3 17-21 19-77 5-161 0-17-2-20-20Q-6 82 0 20 2 2 18-2Z"/>
+        <path d="M5 89V33Q4 6 25 5L146 2" fill="none" stroke="#ffc4d8" stroke-width="6"/>
+        <path d="M8 142q2 16 21 16l151 1q14-2 17-19" fill="none" stroke="#e1457a" stroke-width="5"/>
+        <path fill="#e54e83" d="M32 18q70-5 137 0 15 2 17 19 5 39 0 78-1 18-18 19-69 5-136 0-15-1-16-20-4-39 0-78 1-16 16-18Z"/>
+        <path fill="#d3f5ff" d="M32 22q70-5 137 0 13 1 14 16 4 37 1 73-1 16-16 18-69 5-136 0-12-2-13-17-4-37 0-74 1-15 13-16Z" stroke-width="3"/>
+        <path fill="white" stroke="none" d="M40 32q68-5 124-1 12 2 14 12 4 28 0 66-1 14-14 15-58 5-130 0-10-1-10-17l1-62q1-11 15-13Z"/>
+        <path d="M50 58l19 11-20 10m102-21-19 11 20 10M82 88c0 15 18 15 18 2 0 13 18 13 18-2" stroke-width="8" fill="none"/>
+        <path d="M41 93h14m90 0h14" fill="none" stroke="#ff86aa" stroke-width="7"/>
+        <path d="M217 72v39m10-42v36M30 147h31m11 0h5" fill="none" stroke-width="4"/>
+        <circle cx="174" cy="146" r="7" fill="#ffe97e" stroke-width="3.5"/>
+      </g>
+      <g transform="translate(743 269) rotate(-3) skewX(-31)">
+        <rect width="210" height="37" y="5" rx="6" fill="#5d84ba" stroke-width="4"/>
+        <rect width="210" height="35" y="-3" rx="5" fill="#d4f8ff" stroke-width="4"/>
+        <rect x="4" width="202" height="30" fill="url(#keys)" stroke="none"/>
+        <rect x="51" y="21" width="85" height="8" rx="2" fill="#ff77a2" stroke-width="1.5"/>
+        <rect x="4" y="1" width="13" height="8" rx="2" fill="#ff77a2" stroke-width="1.5"/>
+      </g>
+      <g transform="translate(994 282) rotate(-7)" stroke-width="4">
+        <path fill="#ff80aa" d="M-25 4Q-16-19 3-18 30-18 33 5 34 20-3 19-34 18-25 4Z"/>
+        <path fill="white" d="M-25 4Q-16-19 3-18 24-19 31 1 12 14-25 4Z"/>
+        <path d="M3-17L-2 7"/>
+      </g>
+      <path d="M1032 77l16 13 21-6-7 21 12 17-22-1-14 17-6-21-20-8 18-12Z" fill="#ffe47c" stroke-width="4"/>
+      <path d="M1038 90l9 8 11-4" fill="none" stroke="#fff7c5" stroke-width="4"/>
+    </g>
+  </g>
+</svg>
