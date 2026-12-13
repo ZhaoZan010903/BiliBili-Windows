@@ -199,7 +199,7 @@ class _SpacePageState extends State<SpacePage> {
       body: _loading
           ? const BiliVideoSkeletonGrid(
               itemCount: 12,
-              padding: EdgeInsets.all(16),
+              padding: videoGridPadding,
             )
           : _error != null || info == null
               ? BiliEmptyStateIllustration(
@@ -224,9 +224,6 @@ class _SpacePageState extends State<SpacePage> {
                       children: [
                         LayoutBuilder(
                           builder: (context, constraints) {
-                            final cols = calcVideoGridCrossAxisCount(
-                              constraints.maxWidth,
-                            );
                             return Scrollbar(
                               controller: _scrollController,
                               child: CustomScrollView(
@@ -468,7 +465,7 @@ class _SpacePageState extends State<SpacePage> {
                                     )
                                   else
                                     SliverPadding(
-                                      padding: const EdgeInsets.all(16),
+                                      padding: videoGridPadding,
                                       sliver: SliverGrid(
                                         delegate: SliverChildBuilderDelegate(
                                           (context, index) {
@@ -487,18 +484,8 @@ class _SpacePageState extends State<SpacePage> {
                                           },
                                           childCount: _videos.length,
                                         ),
-                                        gridDelegate:
-                                            SliverGridDelegateWithFixedCrossAxisCount(
-                                          crossAxisCount: cols,
-                                          mainAxisSpacing: 18,
-                                          crossAxisSpacing: 16,
-                                          childAspectRatio:
-                                              calcVideoCardAspectRatio(
-                                            constraints.maxWidth,
-                                            cols,
-                                            horizontalPadding: 32.0,
-                                            textScale: textScale,
-                                          ),
+                                        gridDelegate: videoGridDelegate(
+                                          constraints.maxWidth, textScale,
                                         ),
                                       ),
                                     ),

@@ -992,7 +992,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                   return const Center(
                     child: BiliTvLoadingIndicator(
                       size: 36,
-                      label: '正在连接弹幕室...',
+                      label: '连接弹幕…',
                     ),
                   );
                 }
@@ -1047,7 +1047,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                       style: const TextStyle(fontSize: 12.5),
                       decoration: const InputDecoration(
                         counterText: '',
-                        hintText: '发个弹幕和主播互动吧~',
+                        hintText: '发弹幕',
                         filled: false,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,

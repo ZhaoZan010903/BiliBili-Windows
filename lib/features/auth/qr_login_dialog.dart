@@ -1,7 +1,9 @@
 import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../../core/api/auth_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
@@ -13,10 +15,6 @@ import '../../widgets/bili_badges.dart';
 import '../../widgets/bili_icons.dart';
 import 'geetest_browser_helper.dart';
 
-/// Official-style BILIBILI Login Dialog supporting:
-/// 1. 扫码登录 (QR Code)
-/// 2. 密码登录 (Account/Phone/Email + Password via official RSA + user-completed Geetest)
-/// 3. 短信登录 (Phone + SMS verification code)
 class QrLoginDialog extends StatefulWidget {
   const QrLoginDialog({super.key});
 
@@ -45,7 +43,8 @@ class _QrLoginDialogState extends State<QrLoginDialog>
   // QR tab state
   QrLoginData? _qrData;
   QrPollStatus _qrStatus = QrPollStatus.waiting;
-  String _qrStatusText = '正在获取官方登录二维码...';
+  static const _scanPrompt = '用哔哩哔哩手机客户端扫码';
+  String _qrStatusText = '正在获取二维码…';
   bool _qrLoading = true;
   bool _pollingInFlight = false;
   int _qrGen = 0;
@@ -137,17 +136,21 @@ class _QrLoginDialogState extends State<QrLoginDialog>
     _pollingInFlight = false;
     setState(() {
       _qrLoading = true;
+      _qrData = null;
       _qrStatus = QrPollStatus.waiting;
-      _qrStatusText = '正在获取官方登录二维码...';
+      _qrStatusText = '正在获取二维码…';
     });
 
     try {
       final data = await AuthApi.generateQrCode();
+      if (data.url.isEmpty || data.qrcodeKey.isEmpty) {
+        throw const FormatException('二维码不完整');
+      }
       if (!mounted || _dialogClosed || gen != _qrGen) return;
       setState(() {
         _qrData = data;
         _qrLoading = false;
-        _qrStatusText = '打开 BILIBILI 手机 App 扫一扫登录';
+        _qrStatusText = _scanPrompt;
       });
       if (_activeTabIndex == 0) {
         _startPolling(data.qrcodeKey, gen);
@@ -184,7 +187,11 @@ class _QrLoginDialogState extends State<QrLoginDialog>
         }
         setState(() {
           _qrStatus = result.status;
-          _qrStatusText = result.message;
+          if (result.status != QrPollStatus.waiting) {
+            _qrStatusText = result.message;
+          } else {
+            _qrStatusText = _scanPrompt;
+          }
         });
 
         if (result.status == QrPollStatus.success) {
@@ -219,7 +226,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
     final token = _nextGeetestToken();
     setState(() {
       _pwdSubmitting = true;
-      _pwdMessage = '正在拉起浏览器安全验证，请在浏览器完成人机验证...';
+      _pwdMessage = '请在浏览器中完成安全验证';
       _pwdMessageIsInfo = true;
       _verifyUrl = null;
     });
@@ -242,7 +249,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
       }
 
       setState(() {
-        _pwdMessage = '验证通过，正在加密提交官方登录...';
+        _pwdMessage = '正在登录…';
         _pwdMessageIsInfo = true;
       });
       final res = await AuthApi.loginWithPassword(
@@ -294,7 +301,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
     final token = _nextGeetestToken();
     setState(() {
       _smsBusy = true;
-      _smsMessage = '请在弹出的浏览器中完成官方安全验证以发送短信...';
+      _smsMessage = '请在浏览器中完成验证以获取短信验证码';
       _smsMessageIsInfo = true;
     });
 
@@ -364,7 +371,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
     }
     setState(() {
       _smsBusy = true;
-      _smsMessage = '正在提交短信验证登录...';
+      _smsMessage = '正在登录…';
       _smsMessageIsInfo = true;
     });
     var succeeded = false;
@@ -410,10 +417,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
         borderRadius: BorderRadius.circular(BiliTheme.rLg),
       ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: 440,
-          maxHeight: maxDialogHeight,
-        ),
+        constraints: BoxConstraints(maxWidth: 440, maxHeight: maxDialogHeight),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
           child: Column(
@@ -464,13 +468,11 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                         ),
                         switchInCurve: BiliMotion.easeOutExpo,
                         switchOutCurve: BiliMotion.easeOutExit,
-                        layoutBuilder: (currentChild, previousChildren) => Stack(
-                          alignment: Alignment.topCenter,
-                          children: [
-                            ...previousChildren,
-                            ?currentChild,
-                          ],
-                        ),
+                        layoutBuilder: (currentChild, previousChildren) =>
+                            Stack(
+                              alignment: Alignment.topCenter,
+                              children: [...previousChildren, ?currentChild],
+                            ),
                         transitionBuilder: (child, animation) {
                           final reduce = BiliMotion.reduceMotion(context);
                           if (reduce) {
@@ -481,9 +483,12 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                           }
                           final isIncoming =
                               child.key == ValueKey<int>(_activeTabIndex);
-                          final dir =
-                              _activeTabIndex >= _prevTabIndex ? 1.0 : -1.0;
-                          final dxOffset = isIncoming ? dir * 14.0 : -dir * 14.0;
+                          final dir = _activeTabIndex >= _prevTabIndex
+                              ? 1.0
+                              : -1.0;
+                          final dxOffset = isIncoming
+                              ? dir * 14.0
+                              : -dir * 14.0;
                           return AnimatedBuilder(
                             animation: animation,
                             builder: (context, c) {
@@ -514,7 +519,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
               ),
               const SizedBox(height: 4),
               Text(
-                '通过哔哩哔哩登录，登录状态保存在本机',
+                '登录状态保存在本机',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 12,
@@ -531,9 +536,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
   Widget _buildQrTab(ThemeData theme) {
     final isExpired = _qrStatus == QrPollStatus.expired;
     final isScanned = _qrStatus == QrPollStatus.scanned;
-    final overlayKey = isExpired
-        ? 'expired'
-        : (isScanned ? 'scanned' : 'none');
+    final overlayKey = isExpired ? 'expired' : (isScanned ? 'scanned' : 'none');
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -592,8 +595,10 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                     return FadeTransition(
                       opacity: animation,
                       child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.95, end: 1.0)
-                            .animate(animation),
+                        scale: Tween<double>(
+                          begin: 0.95,
+                          end: 1.0,
+                        ).animate(animation),
                         child: child,
                       ),
                     );
@@ -620,7 +625,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                isScanned ? '请在手机上点击确认' : '二维码已过期',
+                                isScanned ? '请在手机上确认登录' : '二维码已过期',
                                 style: BiliTheme.textStyle(
                                   color: const Color(0xFF18191C),
                                   fontWeight: FontWeight.w700,
@@ -633,8 +638,9 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                                   onPressed: _loadQr,
                                   style: FilledButton.styleFrom(
                                     shape: RoundedRectangleBorder(
-                                      borderRadius:
-                                          BorderRadius.circular(BiliTheme.rSm),
+                                      borderRadius: BorderRadius.circular(
+                                        BiliTheme.rSm,
+                                      ),
                                     ),
                                   ),
                                   child: const Text('刷新二维码'),
@@ -649,17 +655,32 @@ class _QrLoginDialogState extends State<QrLoginDialog>
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        Text(
-          _qrStatusText,
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurface),
-        ),
-        const SizedBox(height: 4),
-        TextButton.icon(
-          onPressed: _loadQr,
-          icon: const Icon(Icons.refresh, size: 15),
-          label: const Text('换一个二维码'),
+        SizedBox(
+          height: 84,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (!isExpired && !isScanned)
+                Flexible(
+                  child: Text(
+                    _qrStatusText,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              if (!isExpired && !_qrLoading)
+                TextButton.icon(
+                  onPressed: _loadQr,
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: Text(_qrData == null ? '重试' : '换一个二维码'),
+                ),
+            ],
+          ),
         ),
       ],
     );
@@ -712,7 +733,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                   borderRadius: BorderRadius.circular(BiliTheme.rSm),
                 ),
               ),
-              child: Text(_pwdSubmitting ? '等待安全验证中...' : '安全验证并登录'),
+              child: Text(_pwdSubmitting ? '等待验证…' : '登录'),
             ),
           ),
           if (_pwdMessage != null) ...[
@@ -895,7 +916,7 @@ class _QrLoginDialogState extends State<QrLoginDialog>
                   borderRadius: BorderRadius.circular(BiliTheme.rSm),
                 ),
               ),
-              child: Text(_smsBusy ? '处理中...' : '短信验证登录'),
+              child: Text(_smsBusy ? '登录中…' : '登录'),
             ),
           ),
           if (_smsMessage != null) ...[

@@ -1028,7 +1028,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       return const ColoredBox(
         color: Color(0xFF0E0F12),
         child: Center(
-          child: BiliTvLoadingIndicator(size: 46, label: '正在装填短视频流...'),
+          child: BiliTvLoadingIndicator(size: 42),
         ),
       );
     }
@@ -1167,30 +1167,6 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                     ),
                   ),
 
-                  // Top Hint Pill
-                  Positioned(
-                    top: 14,
-                    left: 18,
-                    child: IgnorePointer(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black45,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: const Text(
-                          '短视频 Story · 滚轮或 ↑/↓ 切换 · 双击点赞 · 长按 Q 三连',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
                 ],
               ),
 

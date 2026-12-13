@@ -354,7 +354,6 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   final ValueNotifier<bool> _showBufferingIndicator = ValueNotifier(false);
 
   // Cached merged listenables (never created inline inside build())
-  late final Listenable _bufferPosListenable;
   late final Listenable _miniProgressListenable;
   late final Listenable _playerSettingsListenable;
 
@@ -522,7 +521,6 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
     _pendingSeekPosition = widget.initialPosition;
     _sleepTimer = PlaybackTimer(_pauseForTimer);
 
-    _bufferPosListenable = Listenable.merge([_buffered, _position]);
     _miniProgressListenable =
         Listenable.merge([_position, _duration, _buffered]);
     _playerSettingsListenable = Listenable.merge([
@@ -1115,7 +1113,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       if (isAudioFailure) {
         _audioMirrorIndex++;
         final nextAudio = audioUrls[_audioMirrorIndex];
-        _showHud('音频线路异常，正在切换备用音轨 #${_audioMirrorIndex + 1}...');
+        _showHud('音频线路异常，正在切换音轨…');
         try {
           await _player.setAudioTrack(AudioTrack.uri(nextAudio));
           return;
@@ -1140,7 +1138,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         final vUrls = _allVideoUrls;
         if (_videoMirrorIndex + 1 < vUrls.length) {
           _videoMirrorIndex++;
-          _showHud('线路异常，正在切换备用线路 #${_videoMirrorIndex + 1}...');
+          _showHud('线路异常，正在切换线路…');
           await _openMirrorUrl(
             vUrls[_videoMirrorIndex],
             preservePosition: _position.value > const Duration(seconds: 2),
@@ -1149,7 +1147,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
         } else if (_audioMirrorIndex + 1 < audioUrls.length &&
             vUrls.isNotEmpty) {
           _audioMirrorIndex++;
-          _showHud('音轨线路异常，正在切换备用音轨 #${_audioMirrorIndex + 1}...');
+          _showHud('音轨线路异常，正在切换音轨…');
           await _openMirrorUrl(
             vUrls[_videoMirrorIndex.clamp(0, vUrls.length - 1)],
             audioUrlOverride: audioUrls[_audioMirrorIndex],
@@ -1158,7 +1156,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
           );
         } else {
           if (mounted) {
-            setState(() => _internalError = '视频流播放异常，请点击重试或切换画质');
+            setState(() => _internalError = '视频播放失败，请重试或切换画质');
           }
         }
       }
@@ -1558,7 +1556,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       _loadingSubtitle = false;
     });
     _showHud(
-      cues.isEmpty ? '字幕加载为空' : '已开启字幕：${track.lanDoc}',
+      cues.isEmpty ? '没有字幕内容' : '已开启字幕：${track.lanDoc}',
       instant: instantHud,
     );
   }
@@ -1603,7 +1601,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
       _secondarySubtitleCues = cues;
       _loadingSecondarySubtitle = false;
     });
-    _showHud(cues.isEmpty ? '副字幕加载为空' : '已开启双语字幕：${track.lanDoc}');
+    _showHud(cues.isEmpty ? '副没有字幕内容' : '已开启双语字幕：${track.lanDoc}');
   }
 
   void _toggleSubtitleShortcut() {
@@ -2979,54 +2977,10 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
                           child: BiliOriginPopover(
                             visible: showBufOverlay,
                             origin: Alignment.center,
-                            builder: (_) => RepaintBoundary(
-                              child: AnimatedBuilder(
-                                animation: _bufferPosListenable,
-                                builder: (context, _) {
-                                  final bufAhead =
-                                      ((_buffered.value - _position.value)
-                                                  .inMilliseconds /
-                                              1000.0)
-                                          .clamp(0.0, 999.0);
-                                  final msg = widget.loadingStream
-                                      ? '正在解析播放流...'
-                                      : (bufAhead > 0.05
-                                          ? '正在缓冲 · 已缓存 ${bufAhead.toStringAsFixed(1)}s'
-                                          : '努力缓冲中...');
-                                  return Container(
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: isMiniPlayer ? 12 : 18,
-                                      vertical: isMiniPlayer ? 8 : 12,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.black.withValues(alpha: 0.72),
-                                      borderRadius: BorderRadius.circular(
-                                        BiliTheme.rLg,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        BiliTvLoadingIndicator(
-                                          size: isMiniPlayer ? 22 : 28,
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Text(
-                                          msg,
-                                          style: BiliTheme.textStyle(
-                                            color: Colors.white,
-                                            fontSize: isMiniPlayer ? 12 : 13,
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              ),
+                            builder: (_) => Semantics(
+                              liveRegion: true,
+                              label: widget.loadingStream ? '正在加载视频' : '正在缓冲',
+                              child: BiliTvLoadingIndicator(size: isMiniPlayer ? 28 : 40),
                             ),
                           ),
                         );
@@ -4950,7 +4904,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
               textInputAction: TextInputAction.send,
               onSubmitted: (_) => _submitEmbeddedDanmaku(),
               decoration: InputDecoration(
-                hintText: '发个友善的弹幕见证当下',
+                hintText: '发弹幕',
                 hintStyle: BiliTheme.textStyle(
                   color: Colors.white54,
                   fontSize: 11.5,

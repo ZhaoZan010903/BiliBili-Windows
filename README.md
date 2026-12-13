@@ -1,39 +1,35 @@
-<div align="center">
-
-<img src="docs/images/app_showcase.jpg" alt="BiliBili Desktop Showcase" width="860" />
-
-<br/><br/>
-
-<img src="installer/assets/bili_icon_256.png" alt="BiliBili Desktop Icon" width="68" />
-
 # BiliBili Desktop
 
-用 **Flutter Windows + libmpv** 写的哔哩哔哩原生桌面端 · 干杯 ( ゜- ゜)つロ
+适用于 Windows 10 和 11 的第三方哔哩哔哩客户端。使用 Flutter 和 libmpv，支持视频、番剧、直播、短视频和动态。
 
-<p>
-  <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
-    <img src="https://img.shields.io/badge/下载安装包-v1.3.0%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.3.0" />
-  </a>
-  <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
-    <img src="https://img.shields.io/badge/单文件安装器-SHA256-00AEEC?style=for-the-badge" alt="校验安装包" />
-  </a>
-</p>
+[下载 v1.4.0 安装包（Windows x64）](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) · [安装与升级](#安装与升级) · [快捷键](#快捷键) · [本地编译](#本地编译)
 
-<p>
-  <img src="https://img.shields.io/badge/Flutter-Windows%20Native-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter" />
-  <img src="https://img.shields.io/badge/Player-libmpv%204K%20HDR-FF6699?style=flat-square" alt="libmpv" />
-  <img src="https://img.shields.io/badge/Danmaku-Adaptive%20VSync-00AEEC?style=flat-square" alt="Danmaku" />
-  <img src="https://img.shields.io/badge/Live-WebSocket-2AC864?style=flat-square" alt="Live WS" />
-  <img src="https://img.shields.io/badge/Theme-浅色%20%2F%20深色模式-18191C?style=flat-square" alt="Light / Dark Mode" />
-</p>
+## v1.4.0 更新
 
-[下载安装包](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) · [播放与弹幕](#播放与弹幕) · [动效与交互](#动效与交互) · [短视频与直播](#短视频直播与评论区) · [浅色与深色](#浅色与深色) · [安装程序](#安装程序) · [快捷键](#快捷键)
+- 首页把搜索框固定在窗口中央，消息未读数只在侧栏汇总。视频封面下方的作者和日期分别对齐，鼠标停在标题上可以查看推荐理由。
+- 搜索结果加载期间可以继续换排序、改时长。切换到番剧或影视时，占位图按实际列表排布。
+- 消息分类移到上方，给私信和回复留出更多宽度。点「定位评论」可以回到原评论及楼中楼。
+- 视频和番剧共用弹幕输入栏。放大字号时，弹幕列表的时间列和行高跟着变化。短视频不再常驻操作说明。
+- 「我的 → 应用设置」把常用选项和快捷键并排显示。缩小窗口或放大字号时，快捷键移到播放选项下方。
+- 过期二维码只显示一个刷新按钮。获取新码失败时，旧码会清空，可以直接重试。
 
-</div>
+![应用设置，浅色模式](docs/images/settings-v1.4.png)
 
----
+[查看深色模式](docs/images/settings-dark-v1.4.png) · [查看小窗口大字号布局](docs/images/settings-compact-v1.4.png)
 
-## v1.3.0 更新
+## 播放与互动
+
+- 按 `Ctrl+K` 搜索视频、番剧、UP 主，或粘贴视频、评论链接和 BV 号。右键视频封面可以复制链接或加入稍后再看。
+- 播放器支持画质和音轨切换、双语字幕、进度预览、A-B 循环、定时暂停和小窗播放。可用画质和音轨取决于片源与账号权限。
+- 弹幕可以调整字体、描边、显示区域和屏蔽条件。列表支持搜索、定位当前时间和点击跳转。
+- 评论支持回复、表情、提及和插入播放时间。点击时间戳可以跳到对应画面。选中「回复我的」「@ 我的」或「收到的赞」可查看互动通知。
+- 短视频支持滚轮或方向键切换、双击点赞和长按倍速。直播间支持实时弹幕、礼物、醒目留言和线路切换。
+- 界面动效跟随显示器刷新率。可以在应用设置里开关平滑滚动或减少动态效果。视频保留片源帧率。
+
+<details>
+<summary>历史版本和测试记录</summary>
+
+### v1.3.0 更新
 
 - **平滑滚动**。推荐、搜索、动态、消息、评论等列表支持连续滚动和即时反向。拖动滚动条或定位评论会接管当前滚动，触控板平移保留系统手感。
 - **高刷新率**。在「我的 → 应用设置」查看当前屏幕刷新率，单独开关平滑滚动或减少动态效果。动效跟随 Windows 的刷新节奏，实际流畅度取决于硬件、窗口和负载。视频保持片源帧率。
@@ -42,7 +38,7 @@
 
 [动效设置、实测数据与复现步骤](docs/v1.3.md)
 
-## v1.2.0 更新
+### v1.2.0 更新
 
 - **手机分享到电脑**。按 `Ctrl+K` 粘贴视频、番剧或 `b23.tv` 短链接。分享多 P 视频时保留当前分 P，右键「复制空降链接」还会带上当前播放时间。
 - **给评论加时间戳**。视频、番剧和短视频的评论框与楼中楼都支持按时钟按钮插入播放位置。只想要时间文本时，可以在播放器右键选择「复制当前时间点」。
@@ -52,7 +48,7 @@
 
 [手机版 REA 分析与操作说明](docs/v1.2.md)
 
-## v1.1.0 更新
+### v1.1.0 更新
 
 - **从消息回到评论**。在「回复我的」「@ 我的」「收到的赞」中点击「定位评论」，可直接查看目标评论和楼中楼上下文。评论已删除、不可见或网络异常时会提示，可重试或返回列表。
 - **复制并打开评论链接**。点击视频评论的时间复制链接。按 `Ctrl+K` 粘贴链接即可直达该评论，也支持视频链接、AV 号和 BV 号。
@@ -63,94 +59,23 @@
 
 弹幕使用 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc)，随包附带 [SIL Open Font License 1.1](assets/fonts/OFL.txt)。关于手机版资源观察、桌面端适配和测试范围，见 [v1.1 说明](docs/v1.1.md)。
 
-## 播放与弹幕
+</details>
 
-<div align="center">
-  <img src="docs/images/danmaku_wave.svg" alt="Danmaku and High-Energy Progress Bar" width="860" />
-</div>
+## 安装与升级
 
-<br/>
-
-- **高画质原生硬解**：`libmpv` 驱动，支持 4K / HDR / 1080P60 / AV1 / HEVC / 杜比全景声 / Hi-Res 无损，切画质和音轨不重载画面。
-- **高能进度条与进阶工具**：PBP 波峰曲线、雪碧图预览、小电视头滑块、双语双轨字幕、A-B 循环、音量均衡、逐帧播放与右键复制空降坐标。
-- **Protobuf 弹幕**。后台 Isolate 解码真实权重，支持智能云屏蔽、防碰撞、底栏 18% 防挡硬字幕、悬停冻结点赞屏蔽与右侧弹幕列表空降。
-
----
-
-## 动效与交互
-
-全站采用**先快后慢**指数减速曲线（`Cubic(0.19, 1, 0.22, 1)`，退场双向翻转）和物理弹簧，动效快起慢落、随时可打断：
-
-<div align="center">
-  <img src="docs/images/motion_showcase.svg" alt="Fast-out-slow-in motion, One-Click Triple, and Fluid Springs" width="860" />
-</div>
-
-<br/>
-
-- **三图标共振一键三连**：长按点赞或按住 `Q`，点赞、硬币与收藏同步蓄力微震，蓄满触发 3D 硬币翻转与粒子爆裂。
-- **流体物理手势**：视频小窗支持拖拽惯性甩手、四角磁吸与边界阻尼；侧栏指示条带弹性拉伸；弹窗、菜单与悬浮 Toast 全部从触发源展开。
-- **键盘零延迟**：`Ctrl+K` 搜索面板与播放器快捷键直出不拖动画，减少高频操作迟滞感。
-
----
-
-## 短视频、直播与评论区
-
-<div align="center">
-  <img src="docs/images/shorts_live_showcase.jpg" alt="Short Video and Live Streaming Showcase" width="860" />
-</div>
-
-<br/>
-
-<div align="center">
-  <img src="docs/images/live_comments_live.svg" alt="Native Live WebSocket and 1:1 Desktop Comments" width="860" />
-</div>
-
-<br/>
-
-- **沉浸式竖屏短视频**：滚轮与方向键利落翻页、双击点赞爆裂、长按 2x 倍速，右侧评论抽屉支持鼠标右滑跟手关闭。
-- **原生直播间**：纯 Dart WebSocket 实时接收弹幕、礼物、SC 醒目留言与上舰提醒，支持多 CDN 切线与原画切换。
-- **1:1 桌面评论区**：完整图片表情包（小黄脸 / tv小电视 / 热词）、`@` 提及联想、配图灯箱、点击时间锚点空降播放与楼中楼弹窗回复。
-
----
-
-## 浅色与深色
-
-<div align="center">
-  <img src="docs/images/light_dark_toggle.svg" alt="Light and Dark Mode Toggle" width="860" />
-</div>
-
-<br/>
-
-内置纯净的**浅色（简洁白）**与**深色（深邃夜）**双模式，侧边栏和设置页一键切换，支持全站 `紧凑 / 标准 / 舒适` 等比字号调节；暗色界面全套中性灰调校，长时间看视频、刷评论都护眼。
-
----
-
-## 轻快原生架构
-
-<div align="center">
-  <img src="docs/images/architecture_perf.svg" alt="Native Performance and Memory Architecture" width="860" />
-</div>
-
----
-
-## 安装程序
-
-前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.3.0-x64.exe`** 双击即可安装，自带图形安装与卸载向导。
-
-<div align="center">
-  <img src="docs/images/installer_welcome.png" alt="欢迎安装" width="275" />
-  <img src="docs/images/installer_installing.png" alt="安装进度" width="275" />
-  <img src="docs/images/installer_complete.png" alt="安装完成" width="275" />
-</div>
-
-静默安装 / 卸载参数（可选）：
+在 [Releases](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 `BiliBili-Desktop-Setup-1.4.0-x64.exe` 和同名 `.sha256` 文件。安装包未签名，运行前可在下载目录打开 PowerShell，核对以下两行输出的哈希值。
 
 ```powershell
-.\BiliBili-Desktop-Setup-1.3.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
-.\Uninstall.exe /uninstall /S
+Get-FileHash -Algorithm SHA256 .\BiliBili-Desktop-Setup-1.4.0-x64.exe
+Get-Content .\BiliBili-Desktop-Setup-1.4.0-x64.exe.sha256
 ```
 
----
+退出旧版后，运行安装程序并确认原安装目录。也可以使用静默安装和卸载命令。
+
+```powershell
+.\BiliBili-Desktop-Setup-1.4.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
+.\Uninstall.exe /uninstall /S
+```
 
 ## 快捷键
 
@@ -178,9 +103,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.
 
 `flutter test` 运行离线测试。使用 `flutter test test_live/api_test.dart` 单独检查公开网络接口。后者依赖实时内容、网络和服务端访问限制，不会发送评论或点赞。
 
-
----
-
-<div align="center">
-  <sub>第三方非官方客户端，仅作个人学习与桌面端开发实践，接口直连哔哩哔哩官方服务 · 干杯 ( ゜- ゜)つロ</sub>
-</div>
+弹幕字体随包附带 [Noto Sans SC 许可](assets/fonts/OFL.txt)。本项目与哔哩哔哩官方无隶属关系。

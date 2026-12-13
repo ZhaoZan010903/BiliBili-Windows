@@ -1300,7 +1300,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection>
                   );
                 }
                 return Tooltip(
-                  message: '点击登录后发表评论',
+                  message: '登录后发表评论',
                   child: MouseRegion(
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
@@ -1743,7 +1743,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection>
               height: widget.compact ? 168 : 188,
               child: _loadingEmotes && pkgs.isEmpty
                   ? const Center(
-                      child: BiliTvLoadingIndicator(size: 28, label: '加载表情包...'),
+                      child: BiliTvLoadingIndicator(size: 28, label: '加载表情…'),
                     )
                   : activePkg == null || activePkg.emotes.isEmpty
                       ? Center(
@@ -1865,7 +1865,7 @@ class _BiliCommentSectionState extends State<BiliCommentSection>
     if (_comments.isEmpty) {
       return BiliEmptyStateIllustration(
         type: BiliEmptyIllustrationType.empty,
-        message: '还没有评论，快来抢沙发吧~',
+        message: '还没有评论',
         size: widget.compact ? 60 : 68,
       );
     }

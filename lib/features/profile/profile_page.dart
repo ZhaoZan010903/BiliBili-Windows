@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+
 import '../../core/api/user_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
@@ -14,6 +15,7 @@ import '../../widgets/bili_badges.dart';
 import '../../widgets/bili_icons.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
+import '../../widgets/section_tabs.dart';
 import '../auth/qr_login_dialog.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -61,211 +63,151 @@ class _ProfilePageState extends State<ProfilePage>
         final mid = user?.mid ?? 0;
         return Column(
           children: [
-            // User Header Card
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
-              color: theme.colorScheme.surface,
-              child: user == null
-                  ? Row(
-                      children: [
-                        Container(
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: BiliTheme.biliPink.withValues(alpha: 0.12),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: BiliTheme.biliPink.withValues(alpha: 0.25),
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: const BiliTvMark(
-                            size: 27,
-                            color: BiliTheme.biliPink,
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        const Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '未登录哔哩哔哩账号',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              SizedBox(height: 3),
-                              Text(
-                                '扫码登录后即可同步观看历史、收藏夹、稍后再看、关注与大会员画质',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 12.5),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        FilledButton.icon(
-                          onPressed: () => QrLoginDialog.show(context),
-                          icon: const Icon(Icons.qr_code_scanner, size: 18),
-                          label: const Text('扫码登录'),
-                        ),
-                      ],
-                    )
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        BiliAvatar(
-                          url: user.face,
-                          radius: 30,
-                          onTap: () => AppNavigator.openSpace(
-                            context,
-                            user.mid,
-                            uname: user.uname,
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      FormatUtils.safeText(
-                                        user.uname,
-                                        '用户 ${user.mid}',
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w700,
-                                        color: user.isVip
-                                            ? BiliTheme.biliPink
-                                            : null,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  BiliLevelBadge(level: user.level),
-                                  if (user.isVip) ...[
-                                    const SizedBox(width: 6),
-                                    BiliVipBadge(label: user.vipLabel),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 16,
-                                runSpacing: 4,
-                                children: [
-                                  Text(
-                                    '硬币 ${FormatUtils.formatCoinBalance(user.money)}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  Text(
-                                    '关注 ${FormatUtils.formatCount(user.following)}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  Text(
-                                    '粉丝 ${FormatUtils.formatCount(user.follower)}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  Text(
-                                    '动态 ${FormatUtils.formatCount(user.dynamicCount)}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          flex: 0,
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.end,
-                            children: [
-                              OutlinedButton(
-                                onPressed: () => AppNavigator.openSpace(
-                                  context,
-                                  user.mid,
-                                  uname: user.uname,
-                                ),
-                                child: const Text('个人空间'),
-                              ),
-                              TextButton.icon(
-                                onPressed: _loggingOut
-                                    ? null
-                                    : () async {
-                                        setState(() => _loggingOut = true);
-                                        try {
-                                          await AppState.instance.logout();
-                                        } finally {
-                                          if (mounted) {
-                                            setState(() => _loggingOut = false);
-                                          }
-                                        }
-                                      },
-                                icon: const Icon(Icons.logout, size: 17),
-                                label: Text(_loggingOut ? '正在退出...' : '退出登录'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+            if (user != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    BiliAvatar(
+                      url: user.face,
+                      radius: 30,
+                      onTap: () => AppNavigator.openSpace(
+                        context,
+                        user.mid,
+                        uname: user.uname,
+                      ),
                     ),
-            ),
-            Container(
-              color: theme.colorScheme.surface,
-              alignment: Alignment.centerLeft,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: TabBar(
-                controller: _tabController,
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                tabs: const [
-                  Tab(text: '历史记录'),
-                  Tab(text: '稍后再看'),
-                  Tab(text: '我的收藏'),
-                  Tab(text: '我的关注'),
-                  Tab(text: '应用设置'),
-                ],
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  FormatUtils.safeText(
+                                    user.uname,
+                                    '用户 ${user.mid}',
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                    color: user.isVip
+                                        ? BiliTheme.biliPink
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              BiliLevelBadge(level: user.level),
+                              if (user.isVip) ...[
+                                const SizedBox(width: 6),
+                                BiliVipBadge(label: user.vipLabel),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 4,
+                            children: [
+                              Text(
+                                '硬币 ${FormatUtils.formatCoinBalance(user.money)}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              Text(
+                                '关注 ${FormatUtils.formatCount(user.following)}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              Text(
+                                '粉丝 ${FormatUtils.formatCount(user.follower)}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              Text(
+                                '动态 ${FormatUtils.formatCount(user.dynamicCount)}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      flex: 0,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.end,
+                        children: [
+                          OutlinedButton(
+                            onPressed: () => AppNavigator.openSpace(
+                              context,
+                              user.mid,
+                              uname: user.uname,
+                            ),
+                            child: const Text('个人空间'),
+                          ),
+                          TextButton.icon(
+                            onPressed: _loggingOut
+                                ? null
+                                : () async {
+                                    setState(() => _loggingOut = true);
+                                    try {
+                                      await AppState.instance.logout();
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _loggingOut = false);
+                                      }
+                                    }
+                                  },
+                            icon: const Icon(Icons.logout, size: 17),
+                            label: Text(_loggingOut ? '正在退出…' : '退出登录'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            SectionTabs(
+              controller: _tabController,
+              tabs: const [
+                Tab(text: '历史记录'),
+                Tab(text: '稍后再看'),
+                Tab(text: '我的收藏'),
+                Tab(text: '我的关注'),
+                Tab(text: '应用设置'),
+              ],
             ),
-            const Divider(height: 1),
             Expanded(
               child: TabBarView(
                 controller: _tabController,
@@ -309,8 +251,8 @@ class _LoginRequiredHint extends StatelessWidget {
   Widget build(BuildContext context) {
     return BiliEmptyStateIllustration(
       type: BiliEmptyIllustrationType.loginRequired,
-      message: '请先登录查看$label',
-      actionLabel: '扫码登录',
+      message: '登录后查看$label',
+      actionLabel: '去登录',
       onAction: () => QrLoginDialog.show(context),
     );
   }
@@ -435,14 +377,11 @@ class _HistoryTabState extends State<_HistoryTab>
     if (_items.isEmpty && _loading) {
       return const BiliVideoSkeletonGrid(
         itemCount: 12,
-        padding: EdgeInsets.all(16),
+        padding: videoGridPadding,
       );
     }
     if (_error != null && _items.isEmpty) {
-      return _TabErrorView(
-        message: _error!,
-        onRetry: () => _load(reset: true),
-      );
+      return _TabErrorView(message: _error!, onRetry: () => _load(reset: true));
     }
     if (_items.isEmpty) {
       return const BiliEmptyStateIllustration(
@@ -457,48 +396,37 @@ class _HistoryTabState extends State<_HistoryTab>
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
-            final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
             return Scrollbar(
               controller: _scrollController,
               child: CustomScrollView(
                 controller: _scrollController,
                 slivers: [
                   SliverPadding(
-                    padding: const EdgeInsets.all(16),
+                    padding: videoGridPadding,
                     sliver: SliverGrid(
-                      delegate: SliverChildBuilderDelegate(
-                        (context, index) {
-                          final v = _items[index];
-                          return VideoCard(
-                            video: v,
-                            showProgress: true,
-                            onTap: () => AppNavigator.openVideo(
-                              context,
-                              bvid: v.bvid,
-                              aid: v.aid,
-                              cid: v.cid,
-                              title: v.title,
-                              cover: v.cover,
-                            ),
-                            onUpTap: () => AppNavigator.openSpace(
-                              context,
-                              v.ownerMid,
-                              uname: v.ownerName,
-                            ),
-                          );
-                        },
-                        childCount: _items.length,
-                      ),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: cols,
-                        mainAxisSpacing: 18,
-                        crossAxisSpacing: 16,
-                        childAspectRatio: calcVideoCardAspectRatio(
-                          constraints.maxWidth,
-                          cols,
-                          horizontalPadding: 32.0,
-                          textScale: textScale,
-                        ),
+                      delegate: SliverChildBuilderDelegate((context, index) {
+                        final v = _items[index];
+                        return VideoCard(
+                          video: v,
+                          showProgress: true,
+                          onTap: () => AppNavigator.openVideo(
+                            context,
+                            bvid: v.bvid,
+                            aid: v.aid,
+                            cid: v.cid,
+                            title: v.title,
+                            cover: v.cover,
+                          ),
+                          onUpTap: () => AppNavigator.openSpace(
+                            context,
+                            v.ownerMid,
+                            uname: v.ownerName,
+                          ),
+                        );
+                      }, childCount: _items.length),
+                      gridDelegate: videoGridDelegate(
+                        constraints.maxWidth,
+                        textScale,
                       ),
                     ),
                   ),
@@ -609,7 +537,7 @@ class _WatchLaterTabState extends State<_WatchLaterTab>
     if (_loading) {
       return const BiliVideoSkeletonGrid(
         itemCount: 12,
-        padding: EdgeInsets.all(16),
+        padding: videoGridPadding,
       );
     }
     if (_error != null && _items.isEmpty) {
@@ -619,7 +547,7 @@ class _WatchLaterTabState extends State<_WatchLaterTab>
       return const BiliEmptyStateIllustration(
         type: BiliEmptyIllustrationType.empty,
         message: '稍后再看列表为空',
-        subtitle: '在视频卡片右上角点击「稍后再看」即可添加',
+        subtitle: '在视频封面右上角添加',
       );
     }
 
@@ -629,22 +557,14 @@ class _WatchLaterTabState extends State<_WatchLaterTab>
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
-            final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
             return Scrollbar(
               controller: _scrollController,
               child: GridView.builder(
                 controller: _scrollController,
-                padding: const EdgeInsets.all(16),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: cols,
-                  mainAxisSpacing: 18,
-                  crossAxisSpacing: 16,
-                  childAspectRatio: calcVideoCardAspectRatio(
-                    constraints.maxWidth,
-                    cols,
-                    horizontalPadding: 32.0,
-                    textScale: textScale,
-                  ),
+                padding: videoGridPadding,
+                gridDelegate: videoGridDelegate(
+                  constraints.maxWidth,
+                  textScale,
                 ),
                 itemCount: _items.length,
                 itemBuilder: (context, index) {
@@ -817,11 +737,11 @@ class _FavoritesTabState extends State<_FavoritesTab>
       children: [
         if (_folders.isNotEmpty)
           SizedBox(
-            height: 50,
+            height: 40 + 16 * textScale,
             child: ListView.separated(
               controller: _folderScrollController,
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
               itemCount: _folders.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
@@ -849,81 +769,69 @@ class _FavoritesTabState extends State<_FavoritesTab>
           child: _loading
               ? const BiliVideoSkeletonGrid(
                   itemCount: 12,
-                  padding: EdgeInsets.all(16),
+                  padding: videoGridPadding,
                 )
               : _error != null && _items.isEmpty
-                  ? _TabErrorView(
-                      message: _error!,
-                      onRetry: () {
-                        if (_activeFolderId != null) {
-                          _loadFolderItems(_activeFolderId!);
-                        } else {
-                          _loadFolders();
-                        }
+              ? _TabErrorView(
+                  message: _error!,
+                  onRetry: () {
+                    if (_activeFolderId != null) {
+                      _loadFolderItems(_activeFolderId!);
+                    } else {
+                      _loadFolders();
+                    }
+                  },
+                )
+              : _items.isEmpty
+              ? const BiliEmptyStateIllustration(
+                  type: BiliEmptyIllustrationType.empty,
+                  message: '该收藏夹暂无视频',
+                )
+              : Stack(
+                  children: [
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        return Scrollbar(
+                          controller: _gridScrollController,
+                          child: GridView.builder(
+                            controller: _gridScrollController,
+                            padding: videoGridPadding,
+                            gridDelegate: videoGridDelegate(
+                              constraints.maxWidth,
+                              textScale,
+                            ),
+                            itemCount: _items.length,
+                            itemBuilder: (context, index) {
+                              final v = _items[index];
+                              return VideoCard(
+                                video: v,
+                                onTap: () => AppNavigator.openVideo(
+                                  context,
+                                  bvid: v.bvid,
+                                  aid: v.aid,
+                                  title: v.title,
+                                  cover: v.cover,
+                                ),
+                                onUpTap: () => AppNavigator.openSpace(
+                                  context,
+                                  v.ownerMid,
+                                  uname: v.ownerName,
+                                ),
+                              );
+                            },
+                          ),
+                        );
                       },
-                    )
-                  : _items.isEmpty
-                      ? const BiliEmptyStateIllustration(
-                          type: BiliEmptyIllustrationType.empty,
-                          message: '该收藏夹暂无视频',
-                        )
-                      : Stack(
-                          children: [
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                final cols = calcVideoGridCrossAxisCount(
-                                  constraints.maxWidth,
-                                );
-                                return Scrollbar(
-                                  controller: _gridScrollController,
-                                  child: GridView.builder(
-                                    controller: _gridScrollController,
-                                    padding: const EdgeInsets.all(16),
-                                    gridDelegate:
-                                        SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: cols,
-                                      mainAxisSpacing: 18,
-                                      crossAxisSpacing: 16,
-                                      childAspectRatio:
-                                          calcVideoCardAspectRatio(
-                                        constraints.maxWidth,
-                                        cols,
-                                        horizontalPadding: 32.0,
-                                        textScale: textScale,
-                                      ),
-                                    ),
-                                    itemCount: _items.length,
-                                    itemBuilder: (context, index) {
-                                      final v = _items[index];
-                                      return VideoCard(
-                                        video: v,
-                                        onTap: () => AppNavigator.openVideo(
-                                          context,
-                                          bvid: v.bvid,
-                                          aid: v.aid,
-                                          title: v.title,
-                                          cover: v.cover,
-                                        ),
-                                        onUpTap: () => AppNavigator.openSpace(
-                                          context,
-                                          v.ownerMid,
-                                          uname: v.ownerName,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                );
-                              },
-                            ),
-                            Positioned(
-                              right: 20,
-                              bottom: 20,
-                              child: BiliBackToTopButton(
-                                controller: _gridScrollController,
-                              ),
-                            ),
-                          ],
-                        ),
+                    ),
+                    Positioned(
+                      right: 20,
+                      bottom: 20,
+                      child: BiliBackToTopButton(
+                        controller: _gridScrollController,
+                      ),
+                    ),
+                  ],
+                ),
         ),
       ],
     );
@@ -1011,7 +919,7 @@ class _FollowingsTabState extends State<_FollowingsTab>
           constraints: const BoxConstraints(maxWidth: 920),
           child: const BiliListSkeleton(
             itemCount: 6,
-            padding: EdgeInsets.all(16),
+            padding: videoGridPadding,
             avatarSize: 44,
           ),
         ),
@@ -1034,7 +942,7 @@ class _FollowingsTabState extends State<_FollowingsTab>
           constraints: const BoxConstraints(maxWidth: 920),
           child: ListView.separated(
             controller: _scrollController,
-            padding: const EdgeInsets.all(16),
+            padding: videoGridPadding,
             itemCount: _users.length,
             separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (context, index) {
@@ -1048,11 +956,13 @@ class _FollowingsTabState extends State<_FollowingsTab>
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
-                  subtitle: Text(
-                    FormatUtils.safeText(u.sign, '这个人很懒，什么都没有写'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  subtitle: FormatUtils.safeText(u.sign, '').isEmpty
+                      ? null
+                      : Text(
+                          u.sign,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () =>
                       AppNavigator.openSpace(context, u.mid, uname: u.uname),
@@ -1080,16 +990,16 @@ class _SettingsTabState extends State<_SettingsTab> {
   static const List<(List<String>, String)> _shortcuts = [
     (['Space'], '播放 / 暂停'),
     (['←', '→'], '快退 / 快进 5 秒'),
-    (['长按 →'], '按住 2x 倍速播放'),
-    (['↑', '↓'], '调节音量 ±5%'),
+    (['长按 →'], '2 倍速播放'),
+    (['↑', '↓'], '音量增减 5%'),
     (['F', 'W', 'T'], '全屏 / 网页全屏 / 宽屏'),
     (['D', 'C', 'M'], '弹幕 / 字幕 / 静音'),
-    (['Q'], '长按一键三连'),
-    (['[', ']'], '上一P / 下一P'),
+    (['长按 Q'], '一键三连'),
+    (['[', ']'], '上一 P / 下一 P'),
     ([',', '.'], '逐帧后退 / 前进'),
-    (['S'], '保存当前画面截图'),
-    (['Ctrl', 'K'], '快速聚焦全局搜索'),
-    (['?'], '打开快捷键帮助面板'),
+    (['S'], '截图'),
+    (['Ctrl', 'K'], '搜索'),
+    (['?'], '快捷键帮助'),
   ];
 
   @override
@@ -1114,241 +1024,219 @@ class _SettingsTabState extends State<_SettingsTab> {
       listenable: _settingsListenable,
       builder: (context, _) {
         final theme = Theme.of(context);
-        final isDark = theme.brightness == Brightness.dark;
         final state = AppState.instance;
         final dm = state.danmakuSettings;
-        final qualityLabel = BiliConstants.qualityLabels[state.defaultQuality] ??
+        final quality =
+            BiliConstants.qualityLabels[state.defaultQuality] ??
             '画质 ${state.defaultQuality}';
-
-        return Scrollbar(
-          controller: _scrollController,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680),
-              child: ListView(
-                controller: _scrollController,
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Card(
-                    child: Column(
-                      children: [
-                        ListTile(
-                          leading: Icon(
-                            state.isDark
-                                ? Icons.dark_mode_outlined
-                                : Icons.light_mode_outlined,
-                          ),
-                          title: const Text('外观模式'),
-                          subtitle: Text(
-                            state.isDark ? '当前：深色模式（夜间护眼）' : '当前：浅色模式（简洁纯白）',
-                          ),
-                          trailing: SegmentedButton<bool>(
-                            segments: const [
-                              ButtonSegment(
-                                value: false,
-                                icon: Icon(Icons.light_mode_outlined, size: 16),
-                                label: Text('浅色'),
-                              ),
-                              ButtonSegment(
-                                value: true,
-                                icon: Icon(Icons.dark_mode_outlined, size: 16),
-                                label: Text('深色'),
-                              ),
-                            ],
-                            selected: {state.isDark},
-                            onSelectionChanged: (set) =>
-                                state.setDarkMode(set.first),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: const Icon(Icons.format_size_rounded),
-                          title: const Text('界面字号缩放'),
-                          subtitle: const Text('调节全局标题与正文字号大小'),
-                          trailing: SegmentedButton<double>(
-                            segments: const [
-                              ButtonSegment(value: 0.94, label: Text('紧凑')),
-                              ButtonSegment(value: 1.0, label: Text('标准')),
-                              ButtonSegment(value: 1.08, label: Text('舒适')),
-                            ],
-                            selected: {
-                              state.fontScale < 0.97
-                                  ? 0.94
-                                  : (state.fontScale > 1.04 ? 1.08 : 1.0),
-                            },
-                            onSelectionChanged: (set) =>
-                                state.setFontScale(set.first),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        const _MotionSettings(),
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: const Icon(Icons.high_quality_outlined),
-                          title: const Text('默认偏好画质'),
-                          subtitle: const Text('实际画质受当前登录账号权限及片源支持决定'),
-                          trailing: BiliOriginMenuButton<int>(
-                            minWidth: 168,
-                            maxHeight: 360,
-                            tooltip: '选择默认偏好画质',
-                            items: [
-                              for (final entry
-                                  in BiliConstants.qualityLabels.entries)
-                                BiliOriginMenuItem<int>(
-                                  value: entry.key,
-                                  label: entry.value,
-                                  selected: entry.key == state.defaultQuality,
-                                ),
-                            ],
-                            onSelected: (qn) => state.setDefaultQuality(qn),
-                            child: Container(
-                              height: 34,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? BiliTheme.darkFill
-                                    : BiliTheme.lightFill,
-                                borderRadius:
-                                    BorderRadius.circular(BiliTheme.rSm),
-                                border: Border.all(
-                                  color: theme.dividerColor
-                                      .withValues(alpha: 0.8),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    qualityLabel,
-                                    style: BiliTheme.textStyle(
-                                      fontSize: 12.5,
-                                      color: theme.colorScheme.onSurface,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 16,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        SwitchListTile(
-                          secondary: BiliDanmakuToggleIcon(
-                            enabled: dm.enabled,
-                            color: theme.colorScheme.onSurfaceVariant,
-                            size: 20,
-                          ),
-                          title: const Text('默认开启弹幕'),
-                          value: dm.enabled,
-                          onChanged: (v) => state.updateDanmakuSettings(
-                            dm.copyWith(enabled: v),
-                          ),
-                        ),
-                      ],
-                    ),
+        final preferences = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _SettingsHeading('外观与操作'),
+            _SettingRow(
+              label: '主题',
+              control: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: false,
+                    icon: Icon(Icons.light_mode_outlined, size: 16),
+                    label: Text('浅色'),
                   ),
-                  const SizedBox(height: 16),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.keyboard_outlined,
-                                size: 18,
-                                color: theme.colorScheme.primary,
-                              ),
-                              const SizedBox(width: 8),
-                              const Text(
-                                '播放器与全局快捷键',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              final twoCol = constraints.maxWidth >= 500 * MediaQuery.textScalerOf(context).scale(1);
-                              final itemWidth = twoCol
-                                  ? (constraints.maxWidth - 16) / 2
-                                  : constraints.maxWidth;
-                              return Wrap(
-                                spacing: 16,
-                                runSpacing: 10,
-                                children: [
-                                  for (final item in _shortcuts)
-                                    SizedBox(
-                                      width: itemWidth,
-                                      child: Row(
-                                        children: [
-                                          for (int i = 0;
-                                              i < item.$1.length;
-                                              i++) ...[
-                                            if (i > 0)
-                                              Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 3,
-                                                ),
-                                                child: Text(
-                                                  item.$1.first == 'Ctrl'
-                                                      ? '+'
-                                                      : '/',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    color: theme.colorScheme
-                                                        .onSurfaceVariant,
-                                                  ),
-                                                ),
-                                              ),
-                                            _KeycapBadge(label: item.$1[i]),
-                                          ],
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(
-                                              item.$2,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: BiliTheme.textStyle(
-                                                fontSize: 12.5,
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                ],
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
+                  ButtonSegment(
+                    value: true,
+                    icon: Icon(Icons.dark_mode_outlined, size: 16),
+                    label: Text('深色'),
                   ),
                 ],
+                selected: {state.isDark},
+                onSelectionChanged: (set) => state.setDarkMode(set.first),
+              ),
+            ),
+            _SettingRow(
+              label: '字号',
+              control: SegmentedButton<double>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: 0.94, label: Text('小')),
+                  ButtonSegment(value: 1.0, label: Text('标准')),
+                  ButtonSegment(value: 1.08, label: Text('大')),
+                ],
+                selected: {
+                  state.fontScale < 0.97
+                      ? 0.94
+                      : (state.fontScale > 1.04 ? 1.08 : 1.0),
+                },
+                onSelectionChanged: (set) => state.setFontScale(set.first),
+              ),
+            ),
+            const _MotionSettings(),
+            const SizedBox(height: 24),
+            const _SettingsHeading('播放'),
+            _SettingRow(
+              label: '默认画质',
+              control: BiliOriginMenuButton<int>(
+                minWidth: 168,
+                maxHeight: 360,
+                tooltip: '选择默认画质',
+                items: [
+                  for (final entry in BiliConstants.qualityLabels.entries)
+                    BiliOriginMenuItem<int>(
+                      value: entry.key,
+                      label: entry.value,
+                      selected: entry.key == state.defaultQuality,
+                    ),
+                ],
+                onSelected: state.setDefaultQuality,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(BiliTheme.rSm),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(quality, style: theme.textTheme.bodyMedium),
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            SwitchListTile(
+              title: const Text('默认开启弹幕'),
+              value: dm.enabled,
+              onChanged: (v) =>
+                  state.updateDanmakuSettings(dm.copyWith(enabled: v)),
+            ),
+          ],
+        );
+        final shortcuts = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _SettingsHeading('快捷键'),
+            for (final (keys, description) in _shortcuts)
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        description,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    for (final (index, key) in keys.indexed) ...[
+                      if (index > 0)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            keys.first == 'Ctrl' ? '+' : '/',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      _KeycapBadge(label: key),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        );
+        return ListTileTheme(
+          data: ListTileThemeData(
+            contentPadding: EdgeInsets.zero,
+            titleTextStyle: theme.textTheme.bodyLarge,
+            subtitleTextStyle: theme.textTheme.bodySmall,
+            minTileHeight: 56,
+          ),
+          child: Scrollbar(
+            controller: _scrollController,
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 36),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1120),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final scale = MediaQuery.textScalerOf(context).scale(1);
+                      if (box.maxWidth < 840 * scale) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            preferences,
+                            const SizedBox(height: 28),
+                            shortcuts,
+                          ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 6, child: preferences),
+                          SizedBox(width: box.maxWidth * 0.08),
+                          Expanded(flex: 5, child: shortcuts),
+                        ],
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _SettingsHeading extends StatelessWidget {
+  const _SettingsHeading(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(text, style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 12),
+        const Divider(),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({required this.label, required this.control});
+  final String label;
+  final Widget control;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 56),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(label, style: Theme.of(context).textTheme.bodyLarge),
+          ),
+          const SizedBox(width: 16),
+          control,
+        ],
+      ),
     );
   }
 }
@@ -1360,7 +1248,8 @@ class _MotionSettings extends StatefulWidget {
   State<_MotionSettings> createState() => _MotionSettingsState();
 }
 
-class _MotionSettingsState extends State<_MotionSettings> with WidgetsBindingObserver {
+class _MotionSettingsState extends State<_MotionSettings>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
@@ -1384,34 +1273,27 @@ class _MotionSettingsState extends State<_MotionSettings> with WidgetsBindingObs
     final frequency = hz.isFinite && hz > 0 ? ' · ${hz.round()} Hz' : '';
     return Column(
       children: [
-        ListTile(
-          leading: const Icon(Icons.monitor_rounded),
-          title: const Text('界面刷新率'),
-          subtitle: const Text('跟随显示器，静止时按需绘制'),
-          trailing: Text(
+        _SettingRow(
+          label: '界面刷新率',
+          control: Text(
             '自适应$frequency',
-            style: BiliTheme.textStyle(
-              color: Theme.of(context).colorScheme.primary,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),
-        const Divider(height: 1),
         SwitchListTile(
-          secondary: const Icon(Icons.mouse_outlined),
           title: const Text('平滑滚动'),
-          subtitle: Text(reduced ? '减少动态效果时暂停' : '滚轮平滑减速，触控板和拖动保持跟手'),
+          subtitle: reduced ? const Text('减少动态效果时暂停') : null,
           value: !reduced && state.smoothWheel,
           onChanged: reduced ? null : state.setSmoothWheel,
         ),
-        const Divider(height: 1),
         SwitchListTile(
-          secondary: const Icon(Icons.motion_photos_off_outlined),
           title: const Text('减少动态效果'),
-          subtitle: Text(reduced && !state.reduceMotion
-              ? 'Windows 已关闭动画效果'
-              : '简化页面切换、按压和卡片动画'),
+          subtitle: reduced && !state.reduceMotion
+              ? const Text('Windows 已关闭动画效果')
+              : null,
           value: state.reduceMotion,
           onChanged: state.setReduceMotion,
         ),
@@ -1436,23 +1318,13 @@ class _KeycapBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: isDark ? BiliTheme.darkFill : BiliTheme.lightBg,
         borderRadius: BorderRadius.circular(BiliTheme.rXs),
-        border: Border.all(
-          color: isDark ? BiliTheme.darkDivider : BiliTheme.lightBorderBold,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.08),
-            offset: const Offset(0, 1),
-            blurRadius: 0,
-          ),
-        ],
       ),
       child: Text(
         label,
         style: BiliTheme.textStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w700,
-          color: theme.colorScheme.onSurface,
+          fontSize: 13,
+          fontWeight: FontWeight.w400,
+          color: theme.colorScheme.onSurfaceVariant,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),

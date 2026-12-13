@@ -1,15 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 import 'bili_motion.dart';
 
-/// Official Bilibili Web & PC Client Design System Tokens.
-/// - 4-step desktop radius scale: rXs(4), rSm(6), rMd(8), rLg(12).
-/// - Windows-native CJK typography (`Microsoft YaHei UI` with `w400`/`w700` real faces)
-///   and `TextLeadingDistribution.even` for optically dead-center Chinese text.
+/// Desktop colors and typography shared by the shell, feeds and player.
 class BiliTheme {
   BiliTheme._();
 
   // Official Brand & Semantic Color Tokens
   static const Color biliPink = Color(0xFFFF6699); // --Pi5 / --brand_pink
+  // Text on tinted buttons needs more contrast than the brand mark.
+  static const Color lightPinkText = Color(0xFFB92D60);
+  static const Color darkPinkText = Color(0xFFFF9ABA);
   static const Color biliPinkHover = Color(0xFFE84B85); // --Pi6
   static const Color biliPinkSoft = Color(0xFFFFECF1); // --Pi1
   static const Color biliPinkDark = Color(0xFFFF6699);
@@ -99,6 +99,7 @@ class BiliTheme {
   static ThemeData build({required bool isDark}) {
     const primary = biliPink;
     const onPrimary = Colors.white;
+    final accentText = isDark ? darkPinkText : lightPinkText;
     const secondary = biliBlue;
 
     final colorScheme = isDark
@@ -217,6 +218,11 @@ class BiliTheme {
       scaffoldBackgroundColor: isDark ? darkCanvas : lightCanvas,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: accentText,
+        selectionColor: primary.withValues(alpha: isDark ? 0.32 : 0.20),
+        selectionHandleColor: primary,
+      ),
       splashFactory: NoSplash.splashFactory,
       hoverColor: isDark
           ? Colors.white.withValues(alpha: 0.05)
@@ -260,7 +266,7 @@ class BiliTheme {
         space: 1,
       ),
       tabBarTheme: TabBarThemeData(
-        labelColor: primary,
+        labelColor: textColor,
         unselectedLabelColor: subColor,
         indicatorColor: primary,
         indicatorSize: TabBarIndicatorSize.label,
@@ -275,6 +281,9 @@ class BiliTheme {
         ),
         dividerColor: Colors.transparent,
         overlayColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.focused)) {
+            return primary.withValues(alpha: 0.14);
+          }
           if (states.contains(WidgetState.hovered)) {
             return primary.withValues(alpha: 0.06);
           }
@@ -297,7 +306,7 @@ class BiliTheme {
         ),
         secondaryLabelStyle: textStyle(
           fontSize: 12.5,
-          color: primary,
+          color: accentText,
           fontWeight: FontWeight.w700,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -327,7 +336,7 @@ class BiliTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: primary,
+          foregroundColor: accentText,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(rSm)),
           textStyle: textStyle(
             fontSize: 13,
@@ -371,7 +380,7 @@ class BiliTheme {
             return Colors.transparent;
           }),
           foregroundColor: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) return primary;
+            if (states.contains(WidgetState.selected)) return accentText;
             return textColor;
           }),
         ),

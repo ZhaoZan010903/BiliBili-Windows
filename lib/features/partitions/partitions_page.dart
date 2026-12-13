@@ -190,21 +190,14 @@ class _PartitionsPageState extends State<PartitionsPage> {
           child: Column(
             children: [
               Container(
-                height: 48,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                height: 56,
+                padding: const EdgeInsets.symmetric(horizontal: 24),
                 alignment: Alignment.centerLeft,
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(
-                      color: theme.dividerColor.withValues(alpha: 0.7),
-                    ),
-                  ),
-                ),
                 child: Row(
                   children: [
                     Flexible(
                       child: Text(
-                        '${activePartition.name}分区',
+                        activePartition.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -253,7 +246,7 @@ class _PartitionsPageState extends State<PartitionsPage> {
                     _loading
                         ? const BiliVideoSkeletonGrid(
                             itemCount: 12,
-                            padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
+                            padding: videoGridPadding,
                           )
                         : _error != null && _items.isEmpty
                             ? BiliEmptyStateIllustration(
@@ -266,14 +259,11 @@ class _PartitionsPageState extends State<PartitionsPage> {
                                 ? BiliEmptyStateIllustration(
                                     type: BiliEmptyIllustrationType.empty,
                                     message: '该分区暂无内容',
-                                    actionLabel: '刷新试试',
+                                    actionLabel: '刷新',
                                     onAction: _loadFeed,
                                   )
                                 : LayoutBuilder(
                                     builder: (context, constraints) {
-                                      final cols = calcVideoGridCrossAxisCount(
-                                        constraints.maxWidth,
-                                      );
                                       return Scrollbar(
                                         controller: _gridScrollController,
                                         child: CustomScrollView(
@@ -281,12 +271,7 @@ class _PartitionsPageState extends State<PartitionsPage> {
                                           slivers: [
                                             SliverPadding(
                                               padding:
-                                                  const EdgeInsets.fromLTRB(
-                                                16,
-                                                12,
-                                                16,
-                                                16,
-                                              ),
+                                                  videoGridPadding,
                                               sliver: SliverGrid(
                                                 key: ValueKey<String>(
                                                   '${_selectedRid}_$_sortMode',
@@ -322,18 +307,8 @@ class _PartitionsPageState extends State<PartitionsPage> {
                                                   },
                                                   childCount: _items.length,
                                                 ),
-                                                gridDelegate:
-                                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                                  crossAxisCount: cols,
-                                                  mainAxisSpacing: 18,
-                                                  crossAxisSpacing: 16,
-                                                  childAspectRatio:
-                                                      calcVideoCardAspectRatio(
-                                                    constraints.maxWidth,
-                                                    cols,
-                                                    horizontalPadding: 32.0,
-                                                    textScale: textScale,
-                                                  ),
+                                                gridDelegate: videoGridDelegate(
+                                                  constraints.maxWidth, textScale,
                                                 ),
                                               ),
                                             ),

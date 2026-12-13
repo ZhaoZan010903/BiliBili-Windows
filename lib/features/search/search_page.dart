@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+
 import '../../core/api/search_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
@@ -14,6 +16,7 @@ import '../../widgets/bili_icons.dart';
 import '../../widgets/bili_window_controls.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
+import '../../widgets/section_tabs.dart';
 
 class SearchPage extends StatefulWidget {
   final String initialKeyword;
@@ -269,10 +272,7 @@ class _SearchPageState extends State<SearchPage>
             _loadingMore = false;
           });
         case 4:
-          final res = await SearchApi.searchLive(
-            keyword: kw,
-            page: targetPage,
-          );
+          final res = await SearchApi.searchLive(keyword: kw, page: targetPage);
           if (!mounted || seq != _searchSeq) return;
           setState(() {
             _page = targetPage;
@@ -331,19 +331,15 @@ class _SearchPageState extends State<SearchPage>
                                 controller: _controller,
                                 focusNode: _focusNode,
                                 onChanged: _onInputChanged,
-                                onSubmitted: (v) => _performSearch(
-                                  v,
-                                  recordHistory: true,
-                                ),
+                                onSubmitted: (v) =>
+                                    _performSearch(v, recordHistory: true),
                                 decoration: InputDecoration(
-                                  hintText:
-                                      '搜索视频、番剧、UP 主，或粘贴视频和评论链接',
+                                  hintText: '搜索或粘贴视频、评论链接',
                                   prefixIcon: Padding(
                                     padding: const EdgeInsets.all(10),
                                     child: BiliSearchVectorIcon(
                                       size: 17,
-                                      color:
-                                          theme.colorScheme.onSurfaceVariant,
+                                      color: theme.colorScheme.onSurfaceVariant,
                                     ),
                                   ),
                                   suffixIcon: _controller.text.isNotEmpty
@@ -381,10 +377,8 @@ class _SearchPageState extends State<SearchPage>
                   const SizedBox(width: 10),
                   BiliPressScale(
                     child: FilledButton(
-                      onPressed: () => _performSearch(
-                        _controller.text,
-                        recordHistory: true,
-                      ),
+                      onPressed: () =>
+                          _performSearch(_controller.text, recordHistory: true),
                       child: const Text('搜索'),
                     ),
                   ),
@@ -392,10 +386,8 @@ class _SearchPageState extends State<SearchPage>
               ),
             ),
             bottom: _hasSearched
-                ? TabBar(
+                ? SectionTabs(
                     controller: _tabController,
-                    isScrollable: true,
-                    tabAlignment: TabAlignment.start,
                     onTap: (idx) {
                       if (_hasSearched && idx != _activeTabIndex) {
                         _activeTabIndex = idx;
@@ -410,7 +402,7 @@ class _SearchPageState extends State<SearchPage>
                       Tab(text: '视频'),
                       Tab(text: '番剧'),
                       Tab(text: '影视'),
-                      Tab(text: 'UP主'),
+                      Tab(text: 'UP 主'),
                       Tab(text: '直播'),
                     ],
                   )
@@ -446,7 +438,9 @@ class _SearchPageState extends State<SearchPage>
                             constraints: const BoxConstraints(maxHeight: 320),
                             decoration: BoxDecoration(
                               color: theme.colorScheme.surface,
-                              borderRadius: BorderRadius.circular(BiliTheme.rMd),
+                              borderRadius: BorderRadius.circular(
+                                BiliTheme.rMd,
+                              ),
                               border: Border.all(color: theme.dividerColor),
                               boxShadow: [
                                 BoxShadow(
@@ -461,8 +455,9 @@ class _SearchPageState extends State<SearchPage>
                               ],
                             ),
                             child: ClipRRect(
-                              borderRadius:
-                                  BorderRadius.circular(BiliTheme.rMd),
+                              borderRadius: BorderRadius.circular(
+                                BiliTheme.rMd,
+                              ),
                               child: Scrollbar(
                                 controller: _suggestionsScroll,
                                 child: ListView.builder(
@@ -543,10 +538,8 @@ class _SearchPageState extends State<SearchPage>
                       .map(
                         (word) => _SearchHistoryChip(
                           label: word,
-                          onTap: () => _performSearch(
-                            word,
-                            recordHistory: true,
-                          ),
+                          onTap: () =>
+                              _performSearch(word, recordHistory: true),
                           onDelete: () =>
                               AppState.instance.removeSearchHistory(word),
                         ),
@@ -567,7 +560,7 @@ class _SearchPageState extends State<SearchPage>
                     alignment: Alignment.centerLeft,
                     child: BiliTvLoadingIndicator(
                       size: 32,
-                      label: '正在获取热搜词...',
+                      label: '加载热搜…',
                     ),
                   ),
                 )
@@ -648,31 +641,26 @@ class _SearchPageState extends State<SearchPage>
   Widget _buildResultBody(ThemeData theme) {
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
-    if (_loading) {
-      return switch (_activeTabIndex) {
-        0 => const BiliVideoSkeletonGrid(
-            itemCount: 12,
-            padding: EdgeInsets.all(16),
-          ),
-        1 || 2 => const BiliPosterSkeletonGrid(
-            itemCount: 10,
-            padding: EdgeInsets.all(16),
-          ),
-        _ => const BiliListSkeleton(
-            itemCount: 6,
-            padding: EdgeInsets.all(16),
-            avatarSize: 44,
-          ),
-      };
-    }
-
-    if (_error != null) {
-      return BiliEmptyStateIllustration(
-        type: BiliEmptyIllustrationType.networkError,
-        message: '搜索失败：$_error',
-        actionLabel: '重试',
-        onAction: () => _performSearch(_activeKeyword),
-      );
+    final error = _error == null
+        ? null
+        : BiliEmptyStateIllustration(
+            type: BiliEmptyIllustrationType.networkError,
+            message: '搜索失败：$_error',
+            actionLabel: '重试',
+            onAction: () => _performSearch(_activeKeyword),
+          );
+    if (_activeTabIndex != 0) {
+      if (_loading) {
+        if (_activeTabIndex == 1 || _activeTabIndex == 2) {
+          return const BiliSearchPosterSkeleton();
+        }
+        return const BiliListSkeleton(
+          itemCount: 6,
+          padding: EdgeInsets.all(16),
+          avatarSize: 44,
+        );
+      }
+      if (error != null) return error;
     }
 
     switch (_activeTabIndex) {
@@ -680,7 +668,7 @@ class _SearchPageState extends State<SearchPage>
         return Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Wrap(
@@ -710,120 +698,122 @@ class _SearchPageState extends State<SearchPage>
               ),
             ),
             Expanded(
-              child: _videos.isEmpty
-                  ? const BiliEmptyStateIllustration(
-                      type: BiliEmptyIllustrationType.searchEmpty,
-                      message: '未找到相关视频',
-                      subtitle: '试试更换关键词或调整排序与时长筛选',
-                    )
-                  : Stack(
-                      children: [
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            final cols = calcVideoGridCrossAxisCount(
-                              constraints.maxWidth,
-                            );
-                            return Scrollbar(
-                              controller: _videoScroll,
-                              child: CustomScrollView(
-                                controller: _videoScroll,
-                                slivers: [
-                                  SliverPadding(
-                                    padding: const EdgeInsets.all(16),
-                                    sliver: SliverGrid(
-                                      delegate: SliverChildBuilderDelegate(
-                                        (context, index) {
-                                          final v = _videos[index];
-                                          return BiliStaggerItem(
-                                            index: index,
-                                            child: VideoCard(
-                                              video: v,
-                                              onTap: () => AppNavigator.openVideo(
-                                                context,
-                                                bvid: v.bvid,
-                                                aid: v.aid,
-                                                title: v.title,
-                                                cover: v.cover,
-                                              ),
-                                              onUpTap: () => AppNavigator.openSpace(
-                                                context,
-                                                v.ownerMid,
-                                                uname: v.ownerName,
+              child: _loading
+                  ? const BiliVideoSkeletonGrid()
+                  : error ??
+                        (_videos.isEmpty
+                            ? const BiliEmptyStateIllustration(
+                                type: BiliEmptyIllustrationType.searchEmpty,
+                                message: '未找到相关视频',
+                                subtitle: '换个关键词或调整时长筛选',
+                              )
+                            : Stack(
+                                children: [
+                                  LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      return Scrollbar(
+                                        controller: _videoScroll,
+                                        child: CustomScrollView(
+                                          controller: _videoScroll,
+                                          slivers: [
+                                            SliverPadding(
+                                              padding: videoGridPadding,
+                                              sliver: SliverGrid(
+                                                delegate: SliverChildBuilderDelegate((
+                                                  context,
+                                                  index,
+                                                ) {
+                                                  final v = _videos[index];
+                                                  return BiliStaggerItem(
+                                                    index: index,
+                                                    child: VideoCard(
+                                                      video: v,
+                                                      onTap: () =>
+                                                          AppNavigator.openVideo(
+                                                            context,
+                                                            bvid: v.bvid,
+                                                            aid: v.aid,
+                                                            title: v.title,
+                                                            cover: v.cover,
+                                                          ),
+                                                      onUpTap: () =>
+                                                          AppNavigator.openSpace(
+                                                            context,
+                                                            v.ownerMid,
+                                                            uname: v.ownerName,
+                                                          ),
+                                                    ),
+                                                  );
+                                                }, childCount: _videos.length),
+                                                gridDelegate: videoGridDelegate(
+                                                  constraints.maxWidth,
+                                                  textScale,
+                                                ),
                                               ),
                                             ),
-                                          );
-                                        },
-                                        childCount: _videos.length,
-                                      ),
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: cols,
-                                        mainAxisSpacing: 18,
-                                        crossAxisSpacing: 16,
-                                        childAspectRatio:
-                                            calcVideoCardAspectRatio(
-                                          constraints.maxWidth,
-                                          cols,
-                                          horizontalPadding: 32.0,
-                                          textScale: textScale,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  SliverToBoxAdapter(
-                                    child: Padding(
-                                      padding:
-                                          const EdgeInsets.only(bottom: 24),
-                                      child: Center(
-                                        child: AnimatedSwitcher(
-                                          duration: BiliMotion.resolveDuration(
-                                            context,
-                                            BiliMotion.hover,
-                                          ),
-                                          switchInCurve: BiliMotion.easeOutExpo,
-                                          switchOutCurve:
-                                              BiliMotion.easeOutExit,
-                                          child: _loadingMore
-                                              ? const KeyedSubtree(
-                                                  key: ValueKey(
-                                                    'search_loading',
-                                                  ),
-                                                  child: BiliTvLoadingIndicator(
-                                                    size: 26,
-                                                  ),
-                                                )
-                                              : TextButton.icon(
-                                                  key: const ValueKey(
-                                                    'search_more',
-                                                  ),
-                                                  onPressed: () {
-                                                    _performSearch(
-                                                      _activeKeyword,
-                                                      resetPage: false,
-                                                      append: true,
-                                                    );
-                                                  },
-                                                  icon: const Icon(
-                                                    Icons.expand_more,
-                                                  ),
-                                                  label: const Text('加载下一页'),
+                                            SliverToBoxAdapter(
+                                              child: Padding(
+                                                padding: const EdgeInsets.only(
+                                                  bottom: 24,
                                                 ),
+                                                child: Center(
+                                                  child: AnimatedSwitcher(
+                                                    duration:
+                                                        BiliMotion.resolveDuration(
+                                                          context,
+                                                          BiliMotion.hover,
+                                                        ),
+                                                    switchInCurve:
+                                                        BiliMotion.easeOutExpo,
+                                                    switchOutCurve:
+                                                        BiliMotion.easeOutExit,
+                                                    child: _loadingMore
+                                                        ? const KeyedSubtree(
+                                                            key: ValueKey(
+                                                              'search_loading',
+                                                            ),
+                                                            child:
+                                                                BiliTvLoadingIndicator(
+                                                                  size: 26,
+                                                                ),
+                                                          )
+                                                        : TextButton.icon(
+                                                            key: const ValueKey(
+                                                              'search_more',
+                                                            ),
+                                                            onPressed: () {
+                                                              _performSearch(
+                                                                _activeKeyword,
+                                                                resetPage:
+                                                                    false,
+                                                                append: true,
+                                                              );
+                                                            },
+                                                            icon: const Icon(
+                                                              Icons.expand_more,
+                                                            ),
+                                                            label: const Text(
+                                                              '加载下一页',
+                                                            ),
+                                                          ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
+                                      );
+                                    },
+                                  ),
+                                  Positioned(
+                                    right: 20,
+                                    bottom: 20,
+                                    child: BiliBackToTopButton(
+                                      controller: _videoScroll,
                                     ),
                                   ),
                                 ],
-                              ),
-                            );
-                          },
-                        ),
-                        Positioned(
-                          right: 20,
-                          bottom: 20,
-                          child: BiliBackToTopButton(controller: _videoScroll),
-                        ),
-                      ],
-                    ),
+                              )),
             ),
           ],
         );
@@ -836,7 +826,7 @@ class _SearchPageState extends State<SearchPage>
           return BiliEmptyStateIllustration(
             type: BiliEmptyIllustrationType.searchEmpty,
             message: isBangumi ? '未找到相关番剧' : '未找到相关影视',
-            subtitle: '换个关键词再搜搜看吧',
+            subtitle: '换个关键词试试',
           );
         }
         return Scrollbar(
@@ -867,8 +857,9 @@ class _SearchPageState extends State<SearchPage>
                               width: 100,
                               height: 136,
                               thumbType: BiliThumbType.poster,
-                              borderRadius:
-                                  BorderRadius.circular(BiliTheme.rSm),
+                              borderRadius: BorderRadius.circular(
+                                BiliTheme.rSm,
+                              ),
                             ),
                             const SizedBox(width: 14),
                             Expanded(
@@ -985,7 +976,7 @@ class _SearchPageState extends State<SearchPage>
           return const BiliEmptyStateIllustration(
             type: BiliEmptyIllustrationType.searchEmpty,
             message: '未找到相关直播间',
-            subtitle: '换个关键词再试试看',
+            subtitle: '换个关键词试试',
           );
         }
         return Scrollbar(
@@ -1017,8 +1008,9 @@ class _SearchPageState extends State<SearchPage>
                                   width: 160,
                                   height: 90,
                                   thumbType: BiliThumbType.smallThumb,
-                                  borderRadius:
-                                      BorderRadius.circular(BiliTheme.rSm),
+                                  borderRadius: BorderRadius.circular(
+                                    BiliTheme.rSm,
+                                  ),
                                 ),
                                 Positioned(
                                   top: 6,
@@ -1089,7 +1081,8 @@ class _SearchPageState extends State<SearchPage>
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               fontSize: 12.5,
-                                              color: theme.colorScheme
+                                              color: theme
+                                                  .colorScheme
                                                   .onSurfaceVariant,
                                             ),
                                           ),
@@ -1102,12 +1095,13 @@ class _SearchPageState extends State<SearchPage>
                                               vertical: 1.5,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: theme.colorScheme
+                                              color: theme
+                                                  .colorScheme
                                                   .surfaceContainerHighest,
                                               borderRadius:
                                                   BorderRadius.circular(
-                                                BiliTheme.rXs,
-                                              ),
+                                                    BiliTheme.rXs,
+                                                  ),
                                             ),
                                             child: Text(
                                               area,
@@ -1115,7 +1109,8 @@ class _SearchPageState extends State<SearchPage>
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 11,
-                                                color: theme.colorScheme
+                                                color: theme
+                                                    .colorScheme
                                                     .onSurfaceVariant,
                                               ),
                                             ),
@@ -1199,8 +1194,9 @@ class _SearchPageState extends State<SearchPage>
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
           color: active
-              ? theme.colorScheme.primary
-                  .withValues(alpha: isDark ? 0.22 : 0.12)
+              ? theme.colorScheme.primary.withValues(
+                  alpha: isDark ? 0.22 : 0.12,
+                )
               : (isDark ? BiliTheme.darkFill : BiliTheme.lightBg),
           borderRadius: BorderRadius.circular(BiliTheme.rSm),
         ),
@@ -1295,9 +1291,7 @@ class _SearchHistoryChipState extends State<_SearchHistoryChip> {
                   overflow: TextOverflow.ellipsis,
                   style: BiliTheme.textStyle(
                     fontSize: 12.5,
-                    color: _hovered
-                        ? primary
-                        : theme.colorScheme.onSurface,
+                    color: _hovered ? primary : theme.colorScheme.onSurface,
                   ),
                 ),
               ),
@@ -1322,8 +1316,9 @@ class _SearchHistoryChipState extends State<_SearchHistoryChip> {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: _deleteHovered
-                            ? theme.colorScheme.onSurface
-                                .withValues(alpha: isDark ? 0.16 : 0.10)
+                            ? theme.colorScheme.onSurface.withValues(
+                                alpha: isDark ? 0.16 : 0.10,
+                              )
                             : Colors.transparent,
                       ),
                       child: Icon(
@@ -1399,8 +1394,9 @@ class _SearchHotTrendingItemState extends State<_SearchHotTrendingItem> {
                   '${widget.rank}',
                   style: TextStyle(
                     fontSize: 13.5,
-                    fontWeight:
-                        widget.rank <= 3 ? FontWeight.w700 : FontWeight.w400,
+                    fontWeight: widget.rank <= 3
+                        ? FontWeight.w700
+                        : FontWeight.w400,
                     color: rankColor,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),

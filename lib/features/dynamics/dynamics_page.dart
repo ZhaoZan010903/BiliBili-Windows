@@ -13,6 +13,7 @@ import '../../models/dynamic_models.dart';
 import '../../models/user_models.dart';
 import '../../widgets/bili_comment_section.dart' show BiliPhotoLightbox;
 import '../../widgets/bili_icons.dart';
+import '../../widgets/section_tabs.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../auth/qr_login_dialog.dart';
 
@@ -187,8 +188,8 @@ class _DynamicsPageState extends State<DynamicsPage> {
         if (user == null) {
           return BiliEmptyStateIllustration(
             type: BiliEmptyIllustrationType.loginRequired,
-            message: '登录后即可同步查看关注 UP 主的最新动态',
-            actionLabel: '扫码登录哔哩哔哩',
+            message: '登录后查看关注的 UP 主动态',
+            actionLabel: '去登录',
             onAction: () => QrLoginDialog.show(context),
           );
         }
@@ -202,53 +203,29 @@ class _DynamicsPageState extends State<DynamicsPage> {
 
         return Column(
           children: [
-            Container(
-              height: 58,
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: const Text('全部动态'),
-                    selected: _type == 'all',
-                    onSelected: (_) {
-                      if (_type != 'all') {
-                        setState(() => _type = 'all');
-                        _loadDynamics(reset: true);
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: const Text('视频投稿'),
-                    selected: _type == 'video',
-                    onSelected: (_) {
-                      if (_type != 'video') {
-                        setState(() => _type = 'video');
-                        _loadDynamics(reset: true);
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: const Text('专栏图文'),
-                    selected: _type == 'article',
-                    onSelected: (_) {
-                      if (_type != 'article') {
-                        setState(() => _type = 'article');
-                        _loadDynamics(reset: true);
-                      }
-                    },
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: '刷新动态',
-                    icon: BiliRefreshVectorIcon(
-                      color: theme.colorScheme.onSurface,
-                      size: 17,
-                    ),
-                    onPressed: () => _loadDynamics(reset: true),
-                  ),
+            DefaultTabController(
+              length: 3,
+              initialIndex: const ['all', 'video', 'article'].indexOf(_type),
+              child: SectionTabs(
+                tabs: const [
+                  Tab(text: '全部动态'),
+                  Tab(text: '视频投稿'),
+                  Tab(text: '专栏图文'),
                 ],
+                onTap: (index) {
+                  final type = const ['all', 'video', 'article'][index];
+                  if (_type == type) return;
+                  setState(() => _type = type);
+                  _loadDynamics(reset: true);
+                },
+                trailing: IconButton(
+                  tooltip: '刷新动态',
+                  icon: BiliRefreshVectorIcon(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    size: 18,
+                  ),
+                  onPressed: () => _loadDynamics(reset: true),
+                ),
               ),
             ),
             if (authors.isNotEmpty)
@@ -277,7 +254,7 @@ class _DynamicsPageState extends State<DynamicsPage> {
                       if (index == 0) {
                         final selected = _selectedAuthorMid == null;
                         return _UpStripItem(
-                          label: '全部动态',
+                          label: '全部',
                           selected: selected,
                           onTap: () => _selectAuthor(null),
                           avatar: Container(

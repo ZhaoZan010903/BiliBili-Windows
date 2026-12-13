@@ -16,6 +16,7 @@ import '../../widgets/bili_icons.dart';
 import '../../widgets/bili_window_controls.dart';
 import '../auth/qr_login_dialog.dart';
 import 'bili_video_player.dart';
+import 'danmaku_input_bar.dart';
 import 'danmaku_overlay.dart';
 import 'danmaku_timeline.dart';
 
@@ -596,7 +597,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
       if (sec >= 1 && sec <= 5 && _opSkippedEpId != ep.epId) {
         _opSkippedEpId = ep.epId;
         _playerKey.currentState?.seekTo(const Duration(seconds: 88));
-        _toast('已为您自动跳过片头 (01:28)');
+        _toast('已跳过片头');
       }
 
       // Prompt & auto-advance in final 85s ED when episode is full-length (> 4 min)
@@ -999,141 +1000,15 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
     );
   }
 
-  Widget _buildDanmakuBar(ThemeData theme) {
-    final isDark = theme.brightness == Brightness.dark;
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: isDark ? BiliTheme.darkCard : BiliTheme.lightCanvas,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: theme.dividerColor.withValues(alpha: 0.75),
-        ),
-      ),
-      child: Row(
-        children: [
-          Text(
-            '已装填 ${_danmakus.length} 条弹幕',
-            style: TextStyle(
-              fontSize: 12.5,
-              color: theme.colorScheme.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(width: 12),
-          ValueListenableBuilder<DanmakuSettings>(
-            valueListenable: AppState.instance.danmakuNotifier,
-            builder: (context, dmSettings, _) {
-              return Tooltip(
-                message: dmSettings.enabled ? '关闭弹幕 (D)' : '开启弹幕 (D)',
-                child: BiliPressScale(
-                  semanticLabel: dmSettings.enabled ? '关闭弹幕' : '开启弹幕',
-                  onTap: () {
-                    AppState.instance.updateDanmakuSettings(
-                      dmSettings.copyWith(enabled: !dmSettings.enabled),
-                    );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 4,
-                    ),
-                    child: BiliDanmakuToggleIcon(
-                      enabled: dmSettings.enabled,
-                      color: dmSettings.enabled
-                          ? theme.colorScheme.onSurface
-                          : theme.colorScheme.onSurfaceVariant,
-                      size: 20,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Container(
-              height: 34,
-              decoration: BoxDecoration(
-                color: isDark ? BiliTheme.darkFill : BiliTheme.lightFill,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Row(
-                children: [
-                  Tooltip(
-                    message: '弹幕样式（模式 / 字号 / 颜色）',
-                    child: InkWell(
-                      onTap: _showDanmakuStyleDialog,
-                      child: SizedBox(
-                        width: 34,
-                        height: 34,
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                                Text(
-                                  'A',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1.0,
-                                    color: theme.colorScheme.onSurface,
-                                  ),
-                                ),
-                              const SizedBox(height: 2),
-                              Container(
-                                width: 14,
-                                height: 2.5,
-                                decoration: BoxDecoration(
-                                  color: _dmSendColor == 0xFFFFFF
-                                      ? BiliTheme.biliBlue
-                                      : Color(0xFF000000 | _dmSendColor),
-                                  borderRadius: BorderRadius.circular(1.5),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Container(
-                    width: 1,
-                    height: 16,
-                    color: theme.dividerColor.withValues(alpha: 0.7),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _danmakuInput,
-                      focusNode: _danmakuFocus,
-                      onSubmitted: (_) => _onSendDanmakuBar(),
-                      style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        hintText: '发个友善的弹幕见证当下',
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                      ),
-                    ),
-                  ),
-                  _BangumiSendCapButton(
-                    loading: _sendingDanmaku,
-                    onTap: _onSendDanmakuBar,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+  Widget _buildDanmakuBar() {
+    return DanmakuInputBar(
+      controller: _danmakuInput,
+      focusNode: _danmakuFocus,
+      sending: _sendingDanmaku,
+      color: _dmSendColor,
+      onSend: _onSendDanmakuBar,
+      onStyle: _showDanmakuStyleDialog,
+      status: '${FormatUtils.formatCount(_danmakus.length)} 条弹幕',
     );
   }
 
@@ -1314,7 +1189,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '本集评论区 · ${_formatEpisodeHeading(ep)}',
+                            '评论  ${_formatEpisodeHeading(ep)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -1678,7 +1553,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
         ),
         body: _loading
             ? const Center(
-                child: BiliTvLoadingIndicator(size: 46, label: '正在加载番剧信息...'),
+                child: BiliTvLoadingIndicator(size: 46, label: '加载番剧…'),
               )
             : _error != null || detail == null
                 ? BiliEmptyStateIllustration(
@@ -1729,7 +1604,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: [
-                                      _buildDanmakuBar(theme),
+                                      _buildDanmakuBar(),
                                       const SizedBox(height: 12),
                                       Container(
                                         height: 360,
@@ -1781,7 +1656,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: [
-                                      _buildDanmakuBar(theme),
+                                      _buildDanmakuBar(),
                                       const SizedBox(height: 10),
                                       Row(
                                         crossAxisAlignment:
@@ -1846,7 +1721,7 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.stretch,
                                           children: [
-                                            _buildDanmakuBar(theme),
+                                            _buildDanmakuBar(),
                                             _buildSeasonInfoAndComments(
                                               theme,
                                               detail,
@@ -1899,53 +1774,6 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
                       );
                     },
                   ),
-      ),
-    );
-  }
-}
-
-class _BangumiSendCapButton extends StatefulWidget {
-  final bool loading;
-  final VoidCallback onTap;
-
-  const _BangumiSendCapButton({required this.loading, required this.onTap});
-
-  @override
-  State<_BangumiSendCapButton> createState() => _BangumiSendCapButtonState();
-}
-
-class _BangumiSendCapButtonState extends State<_BangumiSendCapButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: widget.loading
-          ? SystemMouseCursors.basic
-          : SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.loading ? null : widget.onTap,
-        child: AnimatedContainer(
-          duration: BiliMotion.resolveDuration(context, BiliMotion.hover),
-          curve: BiliMotion.easeOutExpo,
-          width: 62,
-          height: 34,
-          color: widget.loading
-              ? BiliTheme.biliBlue.withValues(alpha: 0.6)
-              : (_hovered ? BiliTheme.biliBlueHover : BiliTheme.biliBlue),
-          alignment: Alignment.center,
-          child: Text(
-            widget.loading ? '...' : '发送',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ),
       ),
     );
   }

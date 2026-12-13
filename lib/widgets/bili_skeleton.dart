@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+
 import '../core/theme/bili_motion.dart';
 import '../core/theme/bili_theme.dart';
 import 'video_card.dart';
@@ -51,8 +52,9 @@ class _BiliShimmerHostState extends State<_BiliShimmerHost>
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final baseColor = isDark ? BiliTheme.darkFill : BiliTheme.lightFill;
-    final highlightColor =
-        isDark ? const Color(0xFF353840) : const Color(0xFFFAFBFC);
+    final highlightColor = isDark
+        ? const Color(0xFF353840)
+        : const Color(0xFFFAFBFC);
 
     return RepaintBoundary(
       child: AnimatedBuilder(
@@ -94,10 +96,10 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
   const BiliVideoSkeletonGrid({
     super.key,
     this.itemCount = 12,
-    this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 16),
+    this.padding = videoGridPadding,
     this.shrinkWrap = false,
     this.extraInfoHeight = 0.0,
-    this.mainAxisSpacing = 20.0,
+    this.mainAxisSpacing = 24.0,
     this.crossAxisSpacing = 16.0,
   });
 
@@ -110,22 +112,17 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
     return _BiliShimmerHost(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
           return GridView.builder(
             padding: padding,
             shrinkWrap: shrinkWrap,
             physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: cols,
+            gridDelegate: videoGridDelegate(
+              constraints.maxWidth,
+              textScale,
+              horizontalPadding: resolvedPadding.horizontal,
               mainAxisSpacing: mainAxisSpacing,
               crossAxisSpacing: crossAxisSpacing,
-              childAspectRatio: calcVideoCardAspectRatio(
-                constraints.maxWidth,
-                cols,
-                horizontalPadding: resolvedPadding.horizontal,
-                textScale: textScale,
-                extraInfoHeight: extraInfoHeight,
-              ),
+              extraInfoHeight: extraInfoHeight,
             ),
             itemCount: itemCount,
             itemBuilder: (context, _) {
@@ -136,7 +133,7 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
                     aspectRatio: 16 / 9,
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(BiliTheme.rSm),
+                        borderRadius: BorderRadius.circular(BiliTheme.rMd),
                         color: blockColor,
                       ),
                     ),
@@ -145,29 +142,29 @@ class BiliVideoSkeletonGrid extends StatelessWidget {
                   FractionallySizedBox(
                     widthFactor: 0.94,
                     child: Container(
-                      height: 15,
+                      height: 15 * textScale,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         color: blockColor,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 5),
+                  SizedBox(height: 6 * textScale),
                   FractionallySizedBox(
                     widthFactor: 0.70,
                     child: Container(
-                      height: 15,
+                      height: 15 * textScale,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         color: blockColor,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 7),
+                  SizedBox(height: 4 + 6 * textScale),
                   FractionallySizedBox(
                     widthFactor: 0.48,
                     child: Container(
-                      height: 12,
+                      height: 12 * textScale,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(BiliTheme.rXs),
                         color: blockColor,
@@ -196,11 +193,11 @@ double calcPosterCardAspectRatio(
   double textScale = 1.0,
 }) {
   final cardW = ((width - horizontalPadding - spacing * (cols - 1)) / cols)
-      .clamp(110.0, 320.0);
+      .clamp(1.0, double.infinity);
   final coverH = cardW * 4 / 3;
   // 8px gap + 19px 1-line title + 2px gap + 18px reserved subtitle = 47px (+3px buffer = 50px)
   final infoH = 10.0 + 40.0 * textScale.clamp(0.9, 2.0);
-  return (cardW / (coverH + infoH)).clamp(0.45, 0.75);
+  return cardW / (coverH + infoH);
 }
 
 /// 3:4 portrait poster skeleton grid for Bangumi & Cinema tabs.
@@ -384,6 +381,65 @@ class BiliCommentSkeletonList extends StatelessWidget {
               ),
             );
           }),
+        ),
+      ),
+    );
+  }
+}
+
+/// Search shows posters in a list, with the synopsis beside the cover.
+class BiliSearchPosterSkeleton extends StatelessWidget {
+  const BiliSearchPosterSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _skeletonBlockColor(context);
+    Widget block(double height, {double? width}) => Container(
+      height: height,
+      width: width,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(BiliTheme.rSm),
+      ),
+    );
+    return _BiliShimmerHost(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 960),
+          child: ListView.separated(
+            padding: const EdgeInsets.all(16),
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: 8,
+            separatorBuilder: (_, _) => const SizedBox(height: 12),
+            itemBuilder: (_, _) => Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  block(136, width: 100),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        FractionallySizedBox(
+                          widthFactor: 0.4,
+                          child: block(20),
+                        ),
+                        const SizedBox(height: 16),
+                        block(14),
+                        const SizedBox(height: 8),
+                        FractionallySizedBox(
+                          widthFactor: 0.72,
+                          child: block(14),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

@@ -410,13 +410,20 @@ class _VideoCardState extends State<VideoCard> {
     final video = widget.video;
     final reduce = BiliMotion.reduceMotion(context);
     final hoverDuration = BiliMotion.resolveDuration(context, BiliMotion.hover);
-    final coverZoomDuration = BiliMotion.resolveDuration(context, BiliMotion.panel);
+    final coverZoomDuration = BiliMotion.resolveDuration(
+      context,
+      BiliMotion.panel,
+    );
     final spriteFadeDuration = BiliMotion.resolveDuration(
       context,
       const Duration(milliseconds: 140),
     );
     final ownerName = FormatUtils.safeText(video.ownerName, '');
     final reason = FormatUtils.safeText(video.rcmdReason, '');
+    final title = VideoCardTitle(
+      title: FormatUtils.safeText(video.title, ''),
+      hovered: _hovered,
+    );
     final pubText = video.pubdate > 0
         ? FormatUtils.formatTimestamp(video.pubdate)
         : '';
@@ -465,7 +472,8 @@ class _VideoCardState extends State<VideoCard> {
                               curve: BiliMotion.easeOutExpo,
                               child: BiliImage(
                                 url: video.cover,
-                                decodeWidthHint: coverConstraints.maxWidth * 1.04,
+                                decodeWidthHint:
+                                    coverConstraints.maxWidth * 1.04,
                                 fit: BoxFit.cover,
                                 thumbType: BiliThumbType.cover,
                               ),
@@ -675,9 +683,7 @@ class _VideoCardState extends State<VideoCard> {
                                                 );
                                               },
                                               child: BiliWatchLaterIcon(
-                                                key: ValueKey(
-                                                  _addedWatchLater,
-                                                ),
+                                                key: ValueKey(_addedWatchLater),
                                                 color: Colors.white,
                                                 size: 16,
                                                 added: _addedWatchLater,
@@ -717,45 +723,14 @@ class _VideoCardState extends State<VideoCard> {
                 ),
               ),
               const SizedBox(height: 8),
-              VideoCardTitle(
-                title: FormatUtils.safeText(video.title, ''),
-                hovered: _hovered,
-              ),
-              const SizedBox(height: 5),
+              if (reason.isEmpty)
+                title
+              else
+                BiliTooltip(message: reason, child: title),
+              const SizedBox(height: 4),
               Row(
                 children: [
-                  if (reason.isNotEmpty) ...[
-                    Flexible(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 112),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF3A2418)
-                                : BiliTheme.rcmdOrangeBg,
-                            borderRadius: BorderRadius.circular(BiliTheme.rXs),
-                          ),
-                          child: Text(
-                            reason,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: BiliTheme.textStyle(
-                              color: BiliTheme.rcmdOrange,
-                              fontSize: 12,
-                              height: 1.25,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                  ],
                   Expanded(
-                    flex: 2,
                     child: MouseRegion(
                       cursor: widget.onUpTap != null
                           ? SystemMouseCursors.click
@@ -783,25 +758,13 @@ class _VideoCardState extends State<VideoCard> {
                               final upColor = animatedUpColor ?? muted;
                               return Row(
                                 children: [
-                                  if (reason.isEmpty &&
-                                      ownerName.isNotEmpty) ...[
+                                  if (ownerName.isNotEmpty) ...[
                                     BiliUpTag(color: upColor),
                                     const SizedBox(width: 4),
                                   ],
                                   Flexible(
-                                    child: Text.rich(
-                                      TextSpan(
-                                        text: ownerName,
-                                        children: [
-                                          if (pubText.isNotEmpty)
-                                            TextSpan(
-                                              text: ownerName.isEmpty
-                                                  ? pubText
-                                                  : ' · $pubText',
-                                              style: TextStyle(color: muted),
-                                            ),
-                                        ],
-                                      ),
+                                    child: Text(
+                                      ownerName,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: BiliTheme.textStyle(
@@ -822,6 +785,20 @@ class _VideoCardState extends State<VideoCard> {
                       ),
                     ),
                   ),
+                  if (pubText.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      pubText,
+                      style: BiliTheme.textStyle(
+                        fontSize: 13,
+                        height: 18 / 13,
+                        color: muted,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -1044,10 +1021,47 @@ class _RankBadge extends StatelessWidget {
   }
 }
 
-int calcVideoGridCrossAxisCount(double width) {
+const videoGridPadding = EdgeInsets.fromLTRB(24, 8, 24, 24);
+
+/// Loading and populated grids must resolve the same cover size and text area.
+SliverGridDelegateWithFixedCrossAxisCount videoGridDelegate(
+  double width,
+  double textScale, {
+  double horizontalPadding = 48,
+  double mainAxisSpacing = 24,
+  double crossAxisSpacing = 16,
+  double extraInfoHeight = 0,
+}) {
+  final cols = calcVideoGridCrossAxisCount(
+    width,
+    horizontalPadding: horizontalPadding,
+    spacing: crossAxisSpacing,
+  );
+  return SliverGridDelegateWithFixedCrossAxisCount(
+    crossAxisCount: cols,
+    mainAxisSpacing: mainAxisSpacing,
+    crossAxisSpacing: crossAxisSpacing,
+    childAspectRatio: calcVideoCardAspectRatio(
+      width,
+      cols,
+      horizontalPadding: horizontalPadding,
+      textScale: textScale,
+      extraInfoHeight: extraInfoHeight,
+      spacing: crossAxisSpacing,
+    ),
+  );
+}
+
+int calcVideoGridCrossAxisCount(
+  double width, {
+  double horizontalPadding = 48,
+  double spacing = 16,
+}) {
   // 240px minimum cover width, 16px gutters and 24px page insets.
   // Avoid giant covers on large desktops without mounting unlimited columns.
-  return ((width - 32) / 256).floor().clamp(1, 12);
+  return ((width - horizontalPadding + spacing) / (240 + spacing))
+      .floor()
+      .clamp(1, 12);
 }
 
 double calcVideoCardAspectRatio(
@@ -1056,13 +1070,13 @@ double calcVideoCardAspectRatio(
   double horizontalPadding = 48.0,
   double textScale = 1.0,
   double extraInfoHeight = 0.0,
+  double spacing = 16,
 }) {
-  const spacing = 16.0;
   final cardW = ((width - horizontalPadding - spacing * (cols - 1)) / cols)
       .clamp(1.0, double.infinity);
   final coverH = cardW * 9 / 16;
   const textHeight = VideoCardTitle.lineHeight * 2 + 18;
-  // Two title rows + author, 8/5px gaps, author padding and rounding room.
+  // Two title rows + author, 8/4px gaps, author padding and rounding room.
   final infoH =
       17.0 + (textHeight + extraInfoHeight) * textScale.clamp(0.85, 2.0);
   return cardW / (coverH + infoH);

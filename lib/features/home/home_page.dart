@@ -13,6 +13,7 @@ import '../../models/video_models.dart';
 import '../../widgets/bili_icons.dart';
 import '../../widgets/bili_skeleton.dart';
 import '../../widgets/video_card.dart';
+import '../../widgets/section_tabs.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -52,52 +53,26 @@ class _HomePageState extends State<HomePage>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Column(
       children: [
-        Container(
-          height: 52,
-          // 10px container padding + 14px tab labelPadding = 24px optical left edge
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: theme.scaffoldBackgroundColor,
-            border: Border(
-              bottom: BorderSide(
-                color: theme.dividerColor.withValues(alpha: 0.5),
-              ),
-            ),
-          ),
-          alignment: Alignment.centerLeft,
-          child: Row(
-            children: [
-              Expanded(
-                child: TabBar(
-                  controller: _tabController,
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.start,
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 14),
-                  tabs: const [
-                    Tab(text: '推荐'),
-                    Tab(text: '热门'),
-                    Tab(text: '排行榜'),
-                    Tab(text: '番剧影视'),
-                    Tab(text: '直播'),
-                  ],
+        SectionTabs(
+          controller: _tabController,
+          tabs: const [
+            Tab(text: '推荐'),
+            Tab(text: '热门'),
+            Tab(text: '排行榜'),
+            Tab(text: '番剧影视'),
+            Tab(text: '直播'),
+          ],
+          trailing: _activeTabIndex != 0
+              ? null
+              : _RefreshFeedButton(
+                  onRefresh: () async {
+                    await _recommendKey.currentState?._loadRecommend(
+                      isRefresh: true,
+                    );
+                  },
                 ),
-              ),
-              if (_activeTabIndex == 0)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8, right: 14),
-                  child: _RefreshFeedButton(
-                    onRefresh: () async {
-                      await _recommendKey.currentState?._loadRecommend(
-                        isRefresh: true,
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
         ),
         Expanded(
           child: TabBarView(
@@ -301,7 +276,7 @@ class _RecommendTabState extends State<_RecommendTab>
       body = const BiliVideoSkeletonGrid(
         key: ValueKey('rec_skeleton'),
         itemCount: 12,
-        padding: EdgeInsets.fromLTRB(24, 16, 24, 16),
+        padding: videoGridPadding,
       );
     } else if (_error != null && _items.isEmpty) {
       body = _ErrorRetryView(
@@ -313,7 +288,6 @@ class _RecommendTabState extends State<_RecommendTab>
       body = LayoutBuilder(
         key: const ValueKey('rec_grid'),
         builder: (context, constraints) {
-          final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
           return Scrollbar(
             controller: _scrollController,
             child: RefreshIndicator(
@@ -323,45 +297,35 @@ class _RecommendTabState extends State<_RecommendTab>
                 scrollCacheExtent: const ScrollCacheExtent.pixels(360),
                 slivers: [
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+                    padding: videoGridPadding,
                     sliver: SliverGrid(
-                      delegate: SliverChildBuilderDelegate(
-                        (context, index) {
-                          final video = _items[index];
-                          return BiliStaggerItem(
-                            key: ValueKey((_feedRevision, video.bvid)),
-                            index: index,
-                            enabled: !_didInitialAnimate,
-                            child: VideoCard(
-                              video: video,
-                              onTap: () => AppNavigator.openVideo(
-                                context,
-                                bvid: video.bvid,
-                                aid: video.aid,
-                                cid: video.cid,
-                                title: video.title,
-                                cover: video.cover,
-                              ),
-                              onUpTap: () => AppNavigator.openSpace(
-                                context,
-                                video.ownerMid,
-                                uname: video.ownerName,
-                              ),
+                      delegate: SliverChildBuilderDelegate((context, index) {
+                        final video = _items[index];
+                        return BiliStaggerItem(
+                          key: ValueKey((_feedRevision, video.bvid)),
+                          index: index,
+                          enabled: !_didInitialAnimate,
+                          child: VideoCard(
+                            video: video,
+                            onTap: () => AppNavigator.openVideo(
+                              context,
+                              bvid: video.bvid,
+                              aid: video.aid,
+                              cid: video.cid,
+                              title: video.title,
+                              cover: video.cover,
                             ),
-                          );
-                        },
-                        childCount: _items.length,
-                      ),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: cols,
-                        mainAxisSpacing: 20,
-                        crossAxisSpacing: 16,
-                        childAspectRatio: calcVideoCardAspectRatio(
-                          constraints.maxWidth,
-                          cols,
-                          horizontalPadding: 48.0,
-                          textScale: textScale,
-                        ),
+                            onUpTap: () => AppNavigator.openSpace(
+                              context,
+                              video.ownerMid,
+                              uname: video.ownerName,
+                            ),
+                          ),
+                        );
+                      }, childCount: _items.length),
+                      gridDelegate: videoGridDelegate(
+                        constraints.maxWidth,
+                        textScale,
                       ),
                     ),
                   ),
@@ -632,7 +596,6 @@ class _PopularTabState extends State<_PopularTab>
       content = LayoutBuilder(
         key: ValueKey('pop_grid_${_subMode}_$_loadSeq'),
         builder: (context, constraints) {
-          final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
           return Scrollbar(
             controller: _scrollController,
             child: CustomScrollView(
@@ -641,42 +604,32 @@ class _PopularTabState extends State<_PopularTab>
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
                   sliver: SliverGrid(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final video = _items[index];
-                        return BiliStaggerItem(
-                          index: index,
-                          enabled: !_didInitialAnimate,
-                          child: VideoCard(
-                            video: video,
-                            onTap: () => AppNavigator.openVideo(
-                              context,
-                              bvid: video.bvid,
-                              aid: video.aid,
-                              cid: video.cid,
-                              title: video.title,
-                              cover: video.cover,
-                            ),
-                            onUpTap: () => AppNavigator.openSpace(
-                              context,
-                              video.ownerMid,
-                              uname: video.ownerName,
-                            ),
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final video = _items[index];
+                      return BiliStaggerItem(
+                        index: index,
+                        enabled: !_didInitialAnimate,
+                        child: VideoCard(
+                          video: video,
+                          onTap: () => AppNavigator.openVideo(
+                            context,
+                            bvid: video.bvid,
+                            aid: video.aid,
+                            cid: video.cid,
+                            title: video.title,
+                            cover: video.cover,
                           ),
-                        );
-                      },
-                      childCount: _items.length,
-                    ),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: cols,
-                      mainAxisSpacing: 20,
-                      crossAxisSpacing: 16,
-                      childAspectRatio: calcVideoCardAspectRatio(
-                        constraints.maxWidth,
-                        cols,
-                        horizontalPadding: 48.0,
-                        textScale: textScale,
-                      ),
+                          onUpTap: () => AppNavigator.openSpace(
+                            context,
+                            video.ownerMid,
+                            uname: video.ownerName,
+                          ),
+                        ),
+                      );
+                    }, childCount: _items.length),
+                    gridDelegate: videoGridDelegate(
+                      constraints.maxWidth,
+                      textScale,
                     ),
                   ),
                 ),
@@ -914,23 +867,12 @@ class _RankingTabState extends State<_RankingTab>
       content = LayoutBuilder(
         key: ValueKey('rank_grid_${_selectedRid}_$_loadSeq'),
         builder: (context, constraints) {
-          final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
           return Scrollbar(
             controller: _scrollController,
             child: GridView.builder(
               controller: _scrollController,
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: cols,
-                mainAxisSpacing: 20,
-                crossAxisSpacing: 16,
-                childAspectRatio: calcVideoCardAspectRatio(
-                  constraints.maxWidth,
-                  cols,
-                  horizontalPadding: 48.0,
-                  textScale: textScale,
-                ),
-              ),
+              gridDelegate: videoGridDelegate(constraints.maxWidth, textScale),
               itemCount: _items.length,
               itemBuilder: (context, index) {
                 final video = _items[index];
@@ -1153,23 +1095,17 @@ class _BangumiTabState extends State<_BangumiTab>
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
                   sliver: SliverGrid(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final item = _items[index];
-                        return BiliStaggerItem(
-                          index: index,
-                          enabled: !_didInitialAnimate,
-                          child: _BangumiPosterCard(
-                            item: item,
-                            onTap: () => AppNavigator.openBangumi(
-                              context,
-                              item,
-                            ),
-                          ),
-                        );
-                      },
-                      childCount: _items.length,
-                    ),
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final item = _items[index];
+                      return BiliStaggerItem(
+                        index: index,
+                        enabled: !_didInitialAnimate,
+                        child: _BangumiPosterCard(
+                          item: item,
+                          onTap: () => AppNavigator.openBangumi(context, item),
+                        ),
+                      );
+                    }, childCount: _items.length),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: cols,
                       mainAxisSpacing: 18,
@@ -1346,27 +1282,31 @@ class _BangumiPosterCardState extends State<_BangumiPosterCard> {
                         if (item.badge.isNotEmpty)
                           Positioned(
                             top: 6,
+                            left: 6,
                             right: 6,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: BiliTheme.biliPink,
-                                borderRadius: BorderRadius.circular(
-                                  BiliTheme.rXs,
+                            child: Align(
+                              alignment: Alignment.topRight,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
                                 ),
-                              ),
-                              child: Text(
-                                item.badge,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: BiliTheme.textStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.15,
+                                decoration: BoxDecoration(
+                                  color: BiliTheme.biliPink,
+                                  borderRadius: BorderRadius.circular(
+                                    BiliTheme.rXs,
+                                  ),
+                                ),
+                                child: Text(
+                                  item.badge,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: BiliTheme.textStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.15,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1589,7 +1529,6 @@ class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
       content = LayoutBuilder(
         key: ValueKey('live_grid_${_parentAreaId}_$_loadSeq'),
         builder: (context, constraints) {
-          final cols = calcVideoGridCrossAxisCount(constraints.maxWidth);
           return Scrollbar(
             controller: _scrollController,
             child: CustomScrollView(
@@ -1598,34 +1537,21 @@ class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
                   sliver: SliverGrid(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final room = _rooms[index];
-                        return BiliStaggerItem(
-                          index: index,
-                          enabled: !_didInitialAnimate,
-                          child: _LiveRoomCard(
-                            room: room,
-                            onTap: () => AppNavigator.openLiveRoom(
-                              context,
-                              room,
-                            ),
-                          ),
-                        );
-                      },
-                      childCount: _rooms.length,
-                    ),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: cols,
-                      mainAxisSpacing: 20,
-                      crossAxisSpacing: 16,
-                      childAspectRatio: calcVideoCardAspectRatio(
-                        constraints.maxWidth,
-                        cols,
-                        horizontalPadding: 48.0,
-                        textScale: textScale,
-                        extraInfoHeight: 8.0,
-                      ),
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final room = _rooms[index];
+                      return BiliStaggerItem(
+                        index: index,
+                        enabled: !_didInitialAnimate,
+                        child: _LiveRoomCard(
+                          room: room,
+                          onTap: () => AppNavigator.openLiveRoom(context, room),
+                        ),
+                      );
+                    }, childCount: _rooms.length),
+                    gridDelegate: videoGridDelegate(
+                      constraints.maxWidth,
+                      textScale,
+                      extraInfoHeight: 8,
                     ),
                   ),
                 ),
@@ -1831,10 +1757,7 @@ class _LiveRoomCardState extends State<_LiveRoomCard> {
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
-                                colors: [
-                                  Colors.transparent,
-                                  Color(0x99000000),
-                                ],
+                                colors: [Colors.transparent, Color(0x99000000)],
                               ),
                             ),
                             child: Row(
