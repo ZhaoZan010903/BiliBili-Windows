@@ -423,6 +423,9 @@ class BiliNetworkImageProvider extends ImageProvider<BiliNetworkImageProvider> {
 
 class BiliImage extends StatelessWidget {
   final String url;
+  /// Target logical width for fluid layouts. Quantize the decode cache keys
+  /// so resizing the window doesn't decode a fresh bitmap per pixel.
+  final double? decodeWidthHint;
   final double? width;
   final double? height;
   final BoxFit fit;
@@ -433,6 +436,7 @@ class BiliImage extends StatelessWidget {
   const BiliImage({
     super.key,
     required this.url,
+    this.decodeWidthHint,
     this.width,
     this.height,
     this.fit = BoxFit.cover,
@@ -478,7 +482,10 @@ class BiliImage extends StatelessWidget {
     } else {
       final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
       final cap = BiliImageLoader.maxDecodeWidthFor(thumbType);
-      final targetW = _computeDecodeSize(width, dpr, cap);
+      final hint = decodeWidthHint;
+      final targetW = hint != null && hint.isFinite && hint > 0
+          ? ((hint * dpr / 64).ceil() * 64).clamp(64, cap ?? 2048)
+          : _computeDecodeSize(width, dpr, cap);
       final targetH = (height != null && height!.isFinite && height! > 0)
           ? (height! * dpr).round().clamp(48, cap ?? 2048)
           : null;
@@ -539,7 +546,6 @@ class _SmoothImageFadeState extends State<_SmoothImageFade>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
   late final CurvedAnimation _opacity;
-  bool _done = false;
 
   @override
   void initState() {
@@ -547,11 +553,7 @@ class _SmoothImageFadeState extends State<_SmoothImageFade>
     _ctrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 140),
-    )..addStatusListener((s) {
-        if (s == AnimationStatus.completed && mounted) {
-          setState(() => _done = true);
-        }
-      });
+    );
     _opacity = CurvedAnimation(parent: _ctrl, curve: BiliMotion.easeOut);
     _ctrl.forward();
   }
@@ -565,7 +567,6 @@ class _SmoothImageFadeState extends State<_SmoothImageFade>
 
   @override
   Widget build(BuildContext context) {
-    if (_done) return widget.child;
     return FadeTransition(
       opacity: _opacity,
       child: widget.child,

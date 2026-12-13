@@ -50,4 +50,5 @@ app.*.map.json
 # Windows installer build outputs (distributed via GitHub Releases)
 /dist/
 /installer/build/
+/tool/motion/node_modules/
 

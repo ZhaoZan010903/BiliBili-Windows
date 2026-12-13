@@ -13,6 +13,7 @@ import '../../core/api/video_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -37,7 +38,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   static const int _maxFeedItems = 120;
 
   final PageController _pageController = PageController();
-  final ScrollController _railScrollCtrl = ScrollController();
+  final ScrollController _railScrollCtrl = BiliScrollController();
   final FocusNode _focusNode = FocusNode();
   final List<VideoItem> _feed = [];
   int _currentIndex = 0;
@@ -49,10 +50,10 @@ class _ShortVideoPageState extends State<ShortVideoPage>
 
   // Precision touchpad & mouse wheel smoother (accumulates micro-deltas + inertia guard)
   double _wheelAccum = 0.0;
-  DateTime _lastWheelEventAt = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _lastWheelSwitch = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration _lastWheelEventAt = Duration.zero;
+  Duration _lastWheelSwitch = Duration.zero;
   bool _wheelCoolingDown = false;
-  Timer? _wheelResetTimer;
+  int _lastWheelDirection = 0;
 
   // Shared single hardware player reused across vertical Story items for instant switching & low RAM
   late final Player _player;
@@ -242,7 +243,6 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   void dispose() {
     _disposed = true;
     _playSeq++;
-    _wheelResetTimer?.cancel();
     _singleTapTimer?.cancel();
     _comboResetTimer?.cancel();
     _firstFrameFallbackTimer?.cancel();
@@ -663,45 +663,40 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     }
   }
 
-  void _goToPage(int index) {
+  void _goToPage(int index, {bool keyboard = false}) {
     if (index < 0 || index >= _feed.length) return;
     unawaited(
       BiliSafeScroll.animateToPage(
         context,
         _pageController,
         index,
-        duration: const Duration(milliseconds: 260),
+        duration: keyboard ? Duration.zero : BiliMotion.drawer,
         curve: BiliMotion.easeDrawer,
       ),
     );
   }
 
   void _onWheelScroll(PointerScrollEvent event) {
-    if (_showComments || _pointerOverRail) return;
+    if (_showComments || _pointerOverRail || _feed.isEmpty) return;
     final dy = event.scrollDelta.dy;
     if (dy == 0) return;
 
-    final now = DateTime.now();
-    final gapMs = now.difference(_lastWheelEventAt).inMilliseconds;
+    final now = event.timeStamp;
+    final gapMs = (now - _lastWheelEventAt).inMilliseconds;
     _lastWheelEventAt = now;
 
-    // Reset accumulator & inertia cooldown once the touchpad/wheel stream settles
-    _wheelResetTimer?.cancel();
-    _wheelResetTimer = Timer(const Duration(milliseconds: 160), () {
-      _wheelAccum = 0.0;
-      _wheelCoolingDown = false;
-    });
-
-    if (gapMs > 180) {
+    // Reset on the next signal instead of creating a timer per input sample.
+    if (gapMs >= 160 || gapMs < 0) {
       _wheelAccum = 0.0;
       _wheelCoolingDown = false;
     }
 
+    final reversed = dy.sign != _lastWheelDirection && dy.abs() >= 52;
     if (_wheelCoolingDown) {
-      final sinceSwitch = now.difference(_lastWheelSwitch).inMilliseconds;
+      final sinceSwitch = (now - _lastWheelSwitch).inMilliseconds;
       // Ignore decaying touchpad inertia events while still permitting deliberate mouse notches
       final isDiscreteNotch = sinceSwitch >= 340 && dy.abs() >= 75.0;
-      if (!isDiscreteNotch) return;
+      if (!isDiscreteNotch && !reversed) return;
       _wheelCoolingDown = false;
       _wheelAccum = 0.0;
     }
@@ -714,21 +709,17 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     _wheelAccum += dy;
     const double switchThreshold = 52.0;
 
-    if (_wheelAccum >= switchThreshold) {
-      _wheelAccum = 0.0;
-      _wheelCoolingDown = true;
-      _lastWheelSwitch = now;
-      if (_currentIndex + 1 < _feed.length) {
-        _goToPage(_currentIndex + 1);
-      }
-    } else if (_wheelAccum <= -switchThreshold) {
-      _wheelAccum = 0.0;
-      _wheelCoolingDown = true;
-      _lastWheelSwitch = now;
-      if (_currentIndex > 0) {
-        _goToPage(_currentIndex - 1);
-      }
-    }
+    if (_wheelAccum.abs() < switchThreshold) return;
+    _lastWheelDirection = _wheelAccum.sign.toInt();
+    _wheelAccum = 0.0;
+    _wheelCoolingDown = true;
+    _lastWheelSwitch = now;
+    final page = _pageController.hasClients ? _pageController.page : null;
+    // Let an opposite notch catch an in-flight transition before onPageChanged.
+    final from = reversed && page != null
+        ? (dy > 0 ? page.floor() : page.ceil())
+        : _currentIndex;
+    _goToPage((from + _lastWheelDirection).clamp(0, _feed.length - 1));
   }
 
   void _spawnLikeBurst(Offset localPos) {
@@ -1005,12 +996,12 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       }
       if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
           event.logicalKey == LogicalKeyboardKey.keyS) {
-        _goToPage(_currentIndex + 1);
+        _goToPage(_currentIndex + 1, keyboard: true);
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
           event.logicalKey == LogicalKeyboardKey.keyW) {
-        _goToPage(_currentIndex - 1);
+        _goToPage(_currentIndex - 1, keyboard: true);
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.space) {

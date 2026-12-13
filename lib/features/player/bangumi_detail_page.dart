@@ -6,6 +6,7 @@ import '../../core/api/video_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
@@ -56,8 +57,8 @@ class _BangumiDetailPageState extends State<BangumiDetailPage> {
   final DanmakuController _danmakuController = DanmakuController();
   DanmakuTimeline? _timeline;
   Duration? _linkPosition;
-  final ScrollController _mainScrollCtrl = ScrollController();
-  final ScrollController _epScrollCtrl = ScrollController();
+  final ScrollController _mainScrollCtrl = BiliScrollController();
+  final ScrollController _epScrollCtrl = BiliScrollController();
   final TextEditingController _danmakuInput = TextEditingController();
   final FocusNode _danmakuFocus = FocusNode();
 

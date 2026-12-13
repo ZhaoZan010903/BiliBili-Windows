@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart' show kPrimaryButton, kTouchSlop;
 import 'package:flutter/physics.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'bili_theme.dart';
+import 'motion_samples.dart';
 
 /// Motion tokens & physics primitives grounded in Emil Kowalski's design
 /// engineering philosophy and Apple WWDC Fluid Interfaces:
@@ -175,7 +177,29 @@ Future<T?> showBiliDialog<T>({
   );
 }
 
-class _BiliDialogRoute<T> extends RawDialogRoute<T> {
+// One curve per route. CurvedAnimation keeps its direction when Escape or a
+// back click interrupts entry, avoiding a discontinuous jump in opacity/scale.
+mixin _RouteEasing<T> on TransitionRoute<T> {
+  late final CurvedAnimation progress;
+
+  @override
+  void install() {
+    super.install();
+    progress = CurvedAnimation(
+      parent: animation!,
+      curve: BiliMotion.easeOutExpo,
+      reverseCurve: BiliMotion.easeOutExit,
+    );
+  }
+
+  @override
+  void dispose() {
+    progress.dispose();
+    super.dispose();
+  }
+}
+
+class _BiliDialogRoute<T> extends RawDialogRoute<T> with _RouteEasing<T> {
   _BiliDialogRoute({
     required WidgetBuilder builder,
     required super.barrierDismissible,
@@ -184,76 +208,70 @@ class _BiliDialogRoute<T> extends RawDialogRoute<T> {
   }) : super(
           pageBuilder: (ctx, _, _) => builder(ctx),
           transitionDuration: const Duration(milliseconds: 185),
-          transitionBuilder: (ctx, animation, _, child) {
-            final reduce = BiliMotion.reduceMotion(ctx);
-            final isReverse = animation.status == AnimationStatus.reverse;
-            final curve =
-                isReverse ? BiliMotion.easeOutExit : BiliMotion.easeOutExpo;
-            final curved = animation.drive(CurveTween(curve: curve));
-            if (reduce) {
-              return FadeTransition(opacity: curved, child: child);
-            }
-            return FadeTransition(
-              opacity: curved,
-              child: ScaleTransition(
-                scale: Tween<double>(begin: 0.955, end: 1.0).animate(curved),
-                child: child,
-              ),
-            );
-          },
         );
 
   @override
   Duration get reverseTransitionDuration => const Duration(milliseconds: 130);
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return FadeTransition(
+      opacity: progress,
+      child: ScaleTransition(
+        scale: Tween<double>(
+          begin: BiliMotion.reduceMotion(context) ? 1.0 : 0.955,
+          end: 1.0,
+        ).animate(progress),
+        child: child,
+      ),
+    );
+  }
 }
 
-/// Crisp desktop route transition (`220ms` fast-out-slow-in enter / `160ms` exit):
-/// opacity + subtle `2.2%` horizontal glide + `0.988 -> 1.0` spatial depth, plus
-/// subtle outgoing parallax on `secondaryAnimation`. Zero `CurvedAnimation` leaks.
-class BiliPageRoute<T> extends PageRouteBuilder<T> {
+class BiliPageRoute<T> extends PageRouteBuilder<T> with _RouteEasing<T> {
   final WidgetBuilder builder;
 
-  BiliPageRoute({
-    required this.builder,
-    super.settings,
-  }) : super(
+  BiliPageRoute({required this.builder, super.settings})
+      : super(
           transitionDuration: BiliMotion.route,
           reverseTransitionDuration: BiliMotion.routeExit,
-          pageBuilder: (context, animation, secondaryAnimation) =>
-              builder(context),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final reduce = BiliMotion.reduceMotion(context);
-            final isReverse = animation.status == AnimationStatus.reverse;
-            final curve =
-                isReverse ? BiliMotion.easeOutExit : BiliMotion.easeOutExpo;
-            final curved = animation.drive(CurveTween(curve: curve));
-            if (reduce) {
-              return FadeTransition(opacity: curved, child: child);
-            }
-            final secondaryCurved = secondaryAnimation.drive(
-              CurveTween(curve: BiliMotion.easeOutQuint),
-            );
-            return SlideTransition(
-              position: Tween<Offset>(
-                begin: Offset.zero,
-                end: const Offset(-0.014, 0),
-              ).animate(secondaryCurved),
-              child: FadeTransition(
-                opacity: curved,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0.022, 0),
-                    end: Offset.zero,
-                  ).animate(curved),
-                  child: ScaleTransition(
-                    scale: Tween<double>(begin: 0.99, end: 1.0).animate(curved),
-                    child: child,
-                  ),
-                ),
-              ),
-            );
-          },
+          pageBuilder: (context, animation, secondaryAnimation) => builder(context),
         );
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final reduce = BiliMotion.reduceMotion(context);
+    // Bound the travel on ultrawide displays. Keep the widget tree stable if
+    // reduced motion changes while a player or text field is mounted.
+    final width = math.max(1.0, MediaQuery.sizeOf(context).width);
+    final travel = reduce ? 0.0 : math.min(0.022, 26 / width);
+    return SlideTransition(
+      position: Tween<Offset>(
+        begin: Offset.zero,
+        end: Offset(-travel * 0.6, 0),
+      ).animate(secondaryAnimation.drive(CurveTween(curve: BiliMotion.easeOutQuint))),
+      child: FadeTransition(
+        opacity: progress,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: Offset(travel, 0),
+            end: Offset.zero,
+          ).animate(progress),
+          child: child,
+        ),
+      ),
+    );
+  }
 }
 
 /// Tactile press scale (`0.965` buttons / `0.985` cards) with asymmetric timing:
@@ -288,17 +306,50 @@ class BiliPressScale extends StatefulWidget {
 class _BiliPressScaleState extends State<BiliPressScale> {
   bool _pressed = false;
   bool _focused = false;
+  PointerDownEvent? _down;
+  Timer? _release;
 
-  void _setPressed(bool value) {
-    if (value && !widget.enabled) return;
-    if (_pressed == value) return;
-    setState(() => _pressed = value);
+  // A recognizer's onTapDown can arrive after the finger is already up when
+  // competing with a scroll view. Paint from raw input, but keep activation
+  // in the gesture arena so dragging never triggers the action.
+  void _press(PointerDownEvent event) {
+    if (event.buttons != kPrimaryButton || _down != null) return;
+    _release?.cancel();
+    _down = event;
+    if (!_pressed) setState(() => _pressed = true);
+  }
+
+  void _reset() {
+    _release?.cancel();
+    _down = null;
+    if (_pressed) setState(() => _pressed = false);
+  }
+
+  void _lift(PointerUpEvent event) {
+    final down = _down;
+    if (down == null || down.pointer != event.pointer) return;
+    _down = null;
+    // Let very quick clicks finish compressing without delaying onTap.
+    final remaining = BiliMotion.pressDown - (event.timeStamp - down.timeStamp);
+    if (remaining <= Duration.zero) {
+      _reset();
+    } else {
+      _release = Timer(remaining, _reset);
+    }
+  }
+
+  @override
+  void dispose() {
+    _release?.cancel();
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant BiliPressScale oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.enabled && _pressed) {
+      _release?.cancel();
+      _down = null;
       _pressed = false;
     }
   }
@@ -310,28 +361,33 @@ class _BiliPressScaleState extends State<BiliPressScale> {
       context,
       _pressed ? BiliMotion.pressDown : BiliMotion.press,
     );
-    final scaledChild = AnimatedScale(
-      scale: (_pressed && widget.enabled && !reduce)
-          ? widget.pressedScale
-          : 1.0,
-      duration: duration,
-      curve: _pressed ? BiliMotion.easeOutExpo : BiliMotion.easeOutQuint,
-      child: widget.child,
+    final scaledChild = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: widget.enabled && !reduce ? _press : null,
+      onPointerUp: _lift,
+      onPointerMove: (event) {
+        final down = _down;
+        if (down != null && event.pointer == down.pointer &&
+            (event.position - down.position).distance > kTouchSlop) {
+          _reset();
+        }
+      },
+      onPointerCancel: (event) {
+        if (event.pointer == _down?.pointer) _reset();
+      },
+      child: AnimatedScale(
+        scale: _pressed && widget.enabled && !reduce ? widget.pressedScale : 1.0,
+        duration: duration,
+        curve: BiliMotion.easeOut,
+        child: widget.child,
+      ),
     );
 
     final passiveOnly = widget.onTap == null &&
         widget.onLongPressStart == null &&
         widget.onLongPressEnd == null;
 
-    if (passiveOnly) {
-      return Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: (_) => _setPressed(true),
-        onPointerUp: (_) => _setPressed(false),
-        onPointerCancel: (_) => _setPressed(false),
-        child: scaledChild,
-      );
-    }
+    if (passiveOnly) return scaledChild;
 
     final primary = Theme.of(context).colorScheme.primary;
     return Semantics(
@@ -359,15 +415,13 @@ class _BiliPressScaleState extends State<BiliPressScale> {
         },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => _setPressed(true),
-          onTapUp: (_) => _setPressed(false),
-          onTapCancel: () => _setPressed(false),
+          onTapCancel: _reset,
           onLongPressStart: widget.enabled && widget.onLongPressStart != null
               ? (_) => widget.onLongPressStart?.call()
               : null,
           onLongPressEnd: widget.enabled && widget.onLongPressEnd != null
               ? (_) {
-                  _setPressed(false);
+                  _reset();
                   widget.onLongPressEnd?.call();
                 }
               : null,
@@ -1515,6 +1569,7 @@ class BiliSpringPillIndicator extends StatefulWidget {
   final double pillWidth;
   final double pillHeight;
   final Color color;
+  final Color? highlight;
   final BorderRadius borderRadius;
 
   const BiliSpringPillIndicator({
@@ -1522,6 +1577,7 @@ class BiliSpringPillIndicator extends StatefulWidget {
     required this.index,
     required this.slotHeight,
     required this.color,
+    this.highlight,
     this.pillWidth = 3.0,
     this.pillHeight = 18.0,
     this.borderRadius = const BorderRadius.horizontal(right: Radius.circular(2)),
@@ -1549,6 +1605,12 @@ class _BiliSpringPillIndicatorState extends State<BiliSpringPillIndicator>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (BiliMotion.reduceMotion(context)) _ctrl.value = _targetTop(widget.index);
+  }
+
+  @override
   void didUpdateWidget(covariant BiliSpringPillIndicator oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextTarget = _targetTop(widget.index);
@@ -1567,6 +1629,8 @@ class _BiliSpringPillIndicatorState extends State<BiliSpringPillIndicator>
       _ctrl.value,
       nextTarget,
       velocity,
+      snapToEnd: true,
+      tolerance: const Tolerance(distance: 0.25, velocity: 5),
     );
     _ctrl.animateWith(sim);
   }
@@ -1588,13 +1652,36 @@ class _BiliSpringPillIndicatorState extends State<BiliSpringPillIndicator>
             final stretchY = BiliMotion.reduceMotion(context)
                 ? 1.0
                 : 1.0 + (v / 2600.0).clamp(0.0, 0.52);
+            final pill = Transform.scale(
+              scaleX: 1.0,
+              scaleY: stretchY,
+              child: child,
+            );
+            final highlight = widget.highlight;
+            if (highlight == null) {
+              return Transform.translate(offset: Offset(0, _ctrl.value), child: pill);
+            }
             return Transform.translate(
-              offset: Offset(0, _ctrl.value),
-              child: Transform.scale(
-                scaleX: 1.0,
-                scaleY: stretchY,
-                alignment: Alignment.center,
-                child: child,
+              offset: Offset(0, _ctrl.value - (widget.slotHeight - widget.pillHeight) / 2),
+              child: SizedBox(
+                width: 76,
+                height: widget.slotHeight,
+                child: Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 60,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: highlight,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                    pill,
+                  ],
+                ),
               ),
             );
           },
@@ -1612,11 +1699,8 @@ class _BiliSpringPillIndicatorState extends State<BiliSpringPillIndicator>
   }
 }
 
-/// First-viewport non-uniform choreographed entrance wave for card grids.
-/// - Non-uniform shrinking delays `[0, 26, 48, 66, 82, 96, 108, 118]` ms for the
-///   first 8 items (instant for items >= 8 or during scroll recycling).
-/// - Pure GPU `Transform.translate` (10px -> 0) + `Opacity`, `210ms easeOutExpo`.
-/// - Never blocks pointer clicks even while animating; collapses on reduced motion.
+/// First viewport only. Delay is part of the vsync timeline, so background
+/// tabs don't run separate timers. The card stays mounted when the wave ends.
 class BiliStaggerItem extends StatefulWidget {
   final int index;
   final Widget child;
@@ -1629,8 +1713,6 @@ class BiliStaggerItem extends StatefulWidget {
     this.enabled = true,
   });
 
-  static const List<int> _delaysMs = [0, 24, 44, 62, 78, 92, 104, 114];
-
   @override
   State<BiliStaggerItem> createState() => _BiliStaggerItemState();
 }
@@ -1638,75 +1720,61 @@ class BiliStaggerItem extends StatefulWidget {
 class _BiliStaggerItemState extends State<BiliStaggerItem>
     with SingleTickerProviderStateMixin {
   AnimationController? _ctrl;
-  CurvedAnimation? _curved;
-  Timer? _delayTimer;
-  bool _started = false;
+  Animation<double>? _progress;
+  bool _checked = false;
 
   bool get _shouldAnimate =>
       widget.enabled &&
       widget.index >= 0 &&
-      widget.index < BiliStaggerItem._delaysMs.length;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_shouldAnimate) {
-      _ctrl = AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 210),
-      );
-      _curved = CurvedAnimation(
-        parent: _ctrl!,
-        curve: BiliMotion.easeOutExpo,
-      );
-    }
-  }
+      widget.index < cardStartMs.length;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_started || !_shouldAnimate || _ctrl == null) return;
-    _started = true;
-    if (BiliMotion.reduceMotion(context)) {
-      _ctrl!.value = 1.0;
+    final reduced = BiliMotion.reduceMotion(context);
+    if (reduced && _ctrl != null) {
+      _ctrl?.value = 1.0;
+    }
+    if (_checked) return;
+    _checked = true;
+    if (!_shouldAnimate || reduced) return;
+    final position = Scrollable.maybeOf(context)?.position;
+    if (position != null && (position.isScrollingNotifier.value ||
+        (position.hasPixels && position.pixels > 0))) {
       return;
     }
-    final delayMs = BiliStaggerItem._delaysMs[widget.index];
-    if (delayMs == 0) {
-      _ctrl!.forward();
-    } else {
-      _delayTimer = Timer(Duration(milliseconds: delayMs), () {
-        if (mounted) _ctrl?.forward();
-      });
-    }
+    final delay = cardStartMs[widget.index];
+    final total = delay + 210;
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: total),
+    );
+    _progress = _ctrl!.drive(CurveTween(
+      curve: Interval(delay / total, 1, curve: BiliMotion.easeOut),
+    ));
+    _ctrl!.forward();
   }
 
   @override
   void dispose() {
-    _delayTimer?.cancel();
-    _curved?.dispose();
     _ctrl?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final curved = _curved;
+    final curved = _progress;
     if (curved == null) return widget.child;
-    return AnimatedBuilder(
-      animation: curved,
-      builder: (context, child) {
-        final t = curved.value;
-        if (t >= 0.999) return child!;
-        return Opacity(
-          opacity: t.clamp(0.0, 1.0),
-          child: Transform.translate(
-            offset: Offset(0, (1.0 - t) * 10.0),
-            child: child,
-          ),
-        );
-      },
-      child: widget.child,
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.04),
+          end: Offset.zero,
+        ).animate(curved),
+        transformHitTests: false,
+        child: widget.child,
+      ),
     );
   }
 }
@@ -2276,7 +2344,7 @@ Future<T?> showBiliOriginMenu<T>({
   );
 }
 
-class _BiliOriginMenuRoute<T> extends PopupRoute<T> {
+class _BiliOriginMenuRoute<T> extends PopupRoute<T> with _RouteEasing<T> {
   final Offset anchor;
   final List<BiliOriginMenuItem<T>> items;
   final double minWidth;
@@ -2348,7 +2416,7 @@ class _BiliOriginMenuRoute<T> extends PopupRoute<T> {
               left: left,
               top: top,
               child: _BiliOriginMenuSurface<T>(
-                animation: animation,
+                animation: progress,
                 origin: origin,
                 dyStart: dyStart,
                 items: items,
@@ -2388,12 +2456,7 @@ class _BiliOriginMenuSurface<T> extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final reduce = BiliMotion.reduceMotion(context);
-    final isReverse = animation.status == AnimationStatus.reverse;
-    final curved = animation.drive(
-      CurveTween(
-        curve: isReverse ? BiliMotion.easeOutExit : BiliMotion.easeOutExpo,
-      ),
-    );
+    final curved = animation;
 
     final panel = Material(
       color: Colors.transparent,

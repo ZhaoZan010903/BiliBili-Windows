@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../core/api/search_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -49,7 +50,7 @@ class _MainShellState extends State<MainShell>
   final _suggestionKey = GlobalKey<_SearchSuggestionsState>();
   final LayerLink _searchLayerLink = LayerLink();
   final Object _searchTapGroup = Object();
-  final ScrollController _searchDropdownScroll = ScrollController();
+  final ScrollController _searchDropdownScroll = BiliScrollController();
 
   bool _searchDropdownOpen = false;
   bool _searchOpenedByKeyboard = false;
@@ -248,6 +249,20 @@ class _MainShellState extends State<MainShell>
                                 height: _navSlotHeight * 6,
                                 child: Stack(
                                   children: [
+                                    // The selection surface follows the indicator's
+                                    // spring even when several tabs are clicked quickly.
+                                    Positioned(
+                                      left: 0,
+                                      top: 0,
+                                      child: BiliSpringPillIndicator(
+                                        index: _selectedIndex,
+                                        slotHeight: _navSlotHeight,
+                                        color: primary,
+                                        highlight: primary.withValues(
+                                          alpha: darkMode ? 0.14 : 0.10,
+                                        ),
+                                      ),
+                                    ),
                                     Column(
                                       children: [
                                         _BiliSideNavItem(
@@ -306,16 +321,6 @@ class _MainShellState extends State<MainShell>
                                           onTap: () => _selectTab(5),
                                         ),
                                       ],
-                                    ),
-                                    // GPU spring-gliding 3px x 18px vertical pink active indicator pill
-                                    Positioned(
-                                      left: 0,
-                                      top: 0,
-                                      child: BiliSpringPillIndicator(
-                                        index: _selectedIndex,
-                                        slotHeight: _navSlotHeight,
-                                        color: primary,
-                                      ),
                                     ),
                                   ],
                                 ),
@@ -1165,17 +1170,9 @@ class _BiliSideNavItem extends StatelessWidget {
                   borderRadius: BorderRadius.circular(10),
                   hoverColor: hoverBg,
                   focusColor: activeColor.withValues(alpha: 0.16),
-                  child: AnimatedContainer(
-                    duration: animDuration,
-                    curve: BiliMotion.easeOutExpo,
+                  child: SizedBox(
                     width: 60,
                     height: 56,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? activeColor.withValues(alpha: isDark ? 0.14 : 0.10)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [

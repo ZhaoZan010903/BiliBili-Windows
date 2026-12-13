@@ -9,10 +9,12 @@ import '../api/message_api.dart';
 class ThemePreference {
   final bool isDark;
   final double fontScale;
+  final bool reduceMotion;
 
   const ThemePreference({
     required this.isDark,
     required this.fontScale,
+    this.reduceMotion = false,
   });
 
   @override
@@ -20,10 +22,11 @@ class ThemePreference {
       identical(this, other) ||
       other is ThemePreference &&
           isDark == other.isDark &&
-          fontScale == other.fontScale;
+          fontScale == other.fontScale &&
+          reduceMotion == other.reduceMotion;
 
   @override
-  int get hashCode => Object.hash(isDark, fontScale);
+  int get hashCode => Object.hash(isDark, fontScale, reduceMotion);
 }
 
 enum DanmakuFont {
@@ -244,6 +247,8 @@ class AppState extends ChangeNotifier {
   BiliUser? _currentUser;
   bool _isDark = false;
   double _fontScale = 1.0;
+  bool _reduceMotion = false;
+  bool _smoothWheel = true;
   int _defaultQuality = 80;
   String _preferredCodec = 'AUTO';
   int? _preferredAudioId;
@@ -286,6 +291,8 @@ class AppState extends ChangeNotifier {
   bool get isLoggedIn => _currentUser != null;
   bool get isDark => _isDark;
   double get fontScale => _fontScale;
+  bool get reduceMotion => _reduceMotion;
+  bool get smoothWheel => _smoothWheel;
   int get defaultQuality => _defaultQuality;
   String get preferredCodec => _preferredCodec;
   int? get preferredAudioId => _preferredAudioId;
@@ -312,6 +319,8 @@ class AppState extends ChangeNotifier {
       _isDark = legacySkin == 'night_black' || legacySkin == 'obsidian_gold';
     }
     _fontScale = (_prefs?.getDouble('font_scale') ?? 1.0).clamp(0.9, 1.15);
+    _smoothWheel = _prefs?.getBool('smooth_wheel') ?? true;
+    _reduceMotion = _prefs?.getBool('reduce_motion') ?? false;
     _defaultQuality = _prefs?.getInt('default_quality') ?? 80;
     _preferredCodec = _prefs?.getString('player_codec') ?? 'AUTO';
     final savedAudio = _prefs?.getInt('player_audio_id');
@@ -371,6 +380,7 @@ class AppState extends ChangeNotifier {
     themeNotifier.value = ThemePreference(
       isDark: _isDark,
       fontScale: _fontScale,
+      reduceMotion: _reduceMotion,
     );
   }
 
@@ -476,6 +486,21 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> toggleDarkMode() => setDarkMode(!_isDark);
+
+  Future<void> setReduceMotion(bool value) async {
+    if (_reduceMotion == value) return;
+    _reduceMotion = value;
+    _syncThemeNotifier();
+    notifyListeners();
+    await _prefs?.setBool('reduce_motion', value);
+  }
+
+  Future<void> setSmoothWheel(bool value) async {
+    if (_smoothWheel == value) return;
+    _smoothWheel = value;
+    notifyListeners();
+    await _prefs?.setBool('smooth_wheel', value);
+  }
 
   Future<void> setFontScale(double scale) async {
     _fontScale = scale.clamp(0.9, 1.15);

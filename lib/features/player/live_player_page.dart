@@ -7,6 +7,7 @@ import '../../core/api/video_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -65,7 +66,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   final GlobalKey<BiliVideoPlayerState> _playerKey = GlobalKey();
   final DanmakuController _liveDanmakuController = DanmakuController();
-  final ScrollController _chatScrollCtrl = ScrollController();
+  final ScrollController _chatScrollCtrl = BiliScrollController();
   final TextEditingController _chatInput = TextEditingController();
   final FocusNode _chatFocusNode = FocusNode();
 

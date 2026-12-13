@@ -3,6 +3,7 @@ import '../../core/api/user_api.dart';
 import '../../core/api/video_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -27,7 +28,7 @@ class SpacePage extends StatefulWidget {
 }
 
 class _SpacePageState extends State<SpacePage> {
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = BiliScrollController();
 
   UpSpaceInfo? _info;
   final List<VideoItem> _videos = [];

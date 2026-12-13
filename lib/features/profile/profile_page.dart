@@ -3,6 +3,7 @@ import '../../core/api/user_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -341,7 +342,7 @@ class _HistoryTab extends StatefulWidget {
 
 class _HistoryTabState extends State<_HistoryTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   final List<VideoItem> _items = [];
   int _lastMid = 0;
   int _max = 0;
@@ -540,7 +541,7 @@ class _WatchLaterTab extends StatefulWidget {
 
 class _WatchLaterTabState extends State<_WatchLaterTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   List<VideoItem> _items = [];
   int _lastMid = 0;
   bool _loading = false;
@@ -688,8 +689,8 @@ class _FavoritesTab extends StatefulWidget {
 
 class _FavoritesTabState extends State<_FavoritesTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _folderScrollController = ScrollController();
-  final ScrollController _gridScrollController = ScrollController();
+  final ScrollController _folderScrollController = BiliScrollController();
+  final ScrollController _gridScrollController = BiliScrollController();
   List<FavFolder> _folders = [];
   int? _activeFolderId;
   List<VideoItem> _items = [];
@@ -938,7 +939,7 @@ class _FollowingsTab extends StatefulWidget {
 
 class _FollowingsTabState extends State<_FollowingsTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   List<BiliRelationUser> _users = [];
   int _lastMid = 0;
   bool _loading = false;
@@ -1073,7 +1074,7 @@ class _SettingsTab extends StatefulWidget {
 }
 
 class _SettingsTabState extends State<_SettingsTab> {
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   late final Listenable _settingsListenable;
 
   static const List<(List<String>, String)> _shortcuts = [
@@ -1179,6 +1180,8 @@ class _SettingsTabState extends State<_SettingsTab> {
                                 state.setFontScale(set.first),
                           ),
                         ),
+                        const Divider(height: 1),
+                        const _MotionSettings(),
                         const Divider(height: 1),
                         ListTile(
                           leading: const Icon(Icons.high_quality_outlined),
@@ -1346,6 +1349,73 @@ class _SettingsTabState extends State<_SettingsTab> {
           ),
         );
       },
+    );
+  }
+}
+
+class _MotionSettings extends StatefulWidget {
+  const _MotionSettings();
+
+  @override
+  State<_MotionSettings> createState() => _MotionSettingsState();
+}
+
+class _MotionSettingsState extends State<_MotionSettings> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeMetrics() => setState(() {});
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppState.instance;
+    final reduced = BiliMotion.reduceMotion(context);
+    final hz = View.of(context).display.refreshRate;
+    final frequency = hz.isFinite && hz > 0 ? ' · ${hz.round()} Hz' : '';
+    return Column(
+      children: [
+        ListTile(
+          leading: const Icon(Icons.monitor_rounded),
+          title: const Text('界面刷新率'),
+          subtitle: const Text('跟随显示器，静止时按需绘制'),
+          trailing: Text(
+            '自适应$frequency',
+            style: BiliTheme.textStyle(
+              color: Theme.of(context).colorScheme.primary,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        SwitchListTile(
+          secondary: const Icon(Icons.mouse_outlined),
+          title: const Text('平滑滚动'),
+          subtitle: Text(reduced ? '减少动态效果时暂停' : '滚轮平滑减速，触控板和拖动保持跟手'),
+          value: !reduced && state.smoothWheel,
+          onChanged: reduced ? null : state.setSmoothWheel,
+        ),
+        const Divider(height: 1),
+        SwitchListTile(
+          secondary: const Icon(Icons.motion_photos_off_outlined),
+          title: const Text('减少动态效果'),
+          subtitle: Text(reduced && !state.reduceMotion
+              ? 'Windows 已关闭动画效果'
+              : '简化页面切换、按压和卡片动画'),
+          value: state.reduceMotion,
+          onChanged: state.setReduceMotion,
+        ),
+      ],
     );
   }
 }

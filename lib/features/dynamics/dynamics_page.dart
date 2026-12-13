@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/dynamic_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -23,8 +24,8 @@ class DynamicsPage extends StatefulWidget {
 }
 
 class _DynamicsPageState extends State<DynamicsPage> {
-  final ScrollController _upStripScrollController = ScrollController();
-  final ScrollController _feedScrollController = ScrollController();
+  final ScrollController _upStripScrollController = BiliScrollController();
+  final ScrollController _feedScrollController = BiliScrollController();
 
   String _type = 'all'; // all, video, article
   int? _selectedAuthorMid;

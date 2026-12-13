@@ -8,6 +8,7 @@ import '../../app.dart';
 import '../../core/api/video_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -76,11 +77,11 @@ class _VideoDetailPageState extends State<VideoDetailPage>
   final TextEditingController _dmSearchCtrl = TextEditingController();
   final FocusNode _dmSearchFocus = FocusNode();
 
-  final ScrollController _mainScrollCtrl = ScrollController();
-  final ScrollController _relatedScrollCtrl = ScrollController();
-  final ScrollController _pagesScrollCtrl = ScrollController();
-  final ScrollController _seasonScrollCtrl = ScrollController();
-  final ScrollController _danmakuListScrollCtrl = ScrollController();
+  final ScrollController _mainScrollCtrl = BiliScrollController();
+  final ScrollController _relatedScrollCtrl = BiliScrollController();
+  final ScrollController _pagesScrollCtrl = BiliScrollController();
+  final ScrollController _seasonScrollCtrl = BiliScrollController();
+  final ScrollController _danmakuListScrollCtrl = BiliScrollController();
 
   final ValueNotifier<double> _tripleHoldProgressNotifier = ValueNotifier(0.0);
   final LayerLink _dmStyleLayerLink = LayerLink();
@@ -918,7 +919,7 @@ class _VideoDetailPageState extends State<VideoDetailPage>
     final user = AppState.instance.currentUser;
     if (user == null) return;
 
-    final favScrollCtrl = ScrollController();
+    final favScrollCtrl = BiliScrollController();
     try {
       final folders = await VideoApi.fetchFavFoldersForVideo(
         mid: user.mid,

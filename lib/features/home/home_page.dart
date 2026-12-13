@@ -4,6 +4,7 @@ import '../../core/api/feed_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -139,7 +140,7 @@ class _RecommendTab extends StatefulWidget {
 
 class _RecommendTabState extends State<_RecommendTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   final List<VideoItem> _items = [];
   bool _loading = true;
   bool _requestInFlight = false;
@@ -468,10 +469,7 @@ class _RefreshFeedButtonState extends State<_RefreshFeedButton> {
         onPressed: _busy ? null : _refresh,
         icon: AnimatedRotation(
           turns: _turns,
-          duration: BiliMotion.resolveDuration(
-            context,
-            const Duration(milliseconds: 380),
-          ),
+          duration: BiliMotion.resolveDuration(context, BiliMotion.drawer),
           curve: BiliMotion.easeOutQuint,
           child: BiliRefreshVectorIcon(
             color: _busy
@@ -500,8 +498,8 @@ class _PopularTab extends StatefulWidget {
 
 class _PopularTabState extends State<_PopularTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _chipScrollController = ScrollController();
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _chipScrollController = BiliScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   int _subMode = 0; // 0: 综合热门, 1: 每周必看, 2: 入站必刷
   String _weeklyLabel = '每周必看';
   final List<VideoItem> _items = [];
@@ -820,8 +818,8 @@ class _RankingTab extends StatefulWidget {
 
 class _RankingTabState extends State<_RankingTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _chipScrollController = ScrollController();
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _chipScrollController = BiliScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   int _selectedRid = 0;
   List<VideoItem> _items = [];
   bool _loading = true;
@@ -1023,8 +1021,8 @@ class _BangumiTab extends StatefulWidget {
 
 class _BangumiTabState extends State<_BangumiTab>
     with AutomaticKeepAliveClientMixin {
-  final ScrollController _chipScrollController = ScrollController();
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _chipScrollController = BiliScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   int _seasonType = 1;
   final List<BangumiItem> _items = [];
   bool _loading = true;
@@ -1467,8 +1465,8 @@ class _LiveTab extends StatefulWidget {
 }
 
 class _LiveTabState extends State<_LiveTab> with AutomaticKeepAliveClientMixin {
-  final ScrollController _chipScrollController = ScrollController();
-  final ScrollController _scrollController = ScrollController();
+  final ScrollController _chipScrollController = BiliScrollController();
+  final ScrollController _scrollController = BiliScrollController();
   int _parentAreaId = 0;
   final List<LiveRoomItem> _rooms = [];
   bool _loading = true;

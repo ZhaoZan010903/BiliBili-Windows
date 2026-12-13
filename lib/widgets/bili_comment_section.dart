@@ -8,6 +8,7 @@ import '../core/api/user_api.dart';
 import '../core/api/video_api.dart';
 import '../core/state/app_state.dart';
 import '../core/theme/bili_motion.dart';
+import '../core/theme/bili_scroll.dart';
 import '../core/theme/bili_theme.dart';
 import '../core/utils/app_navigator.dart';
 import '../core/utils/bili_image.dart';
@@ -152,10 +153,10 @@ class _BiliCommentSectionState extends State<BiliCommentSection>
   static List<BiliEmotePackage>? _emotePackagesCache;
   static final RegExp _atTriggerRegex = RegExp(r'(^|\s)@([^\s@]{0,20})$');
 
-  final ScrollController _listScrollCtrl = ScrollController();
-  final ScrollController _atListScrollCtrl = ScrollController();
-  final ScrollController _emojiGridScrollCtrl = ScrollController();
-  final ScrollController _emojiTabScrollCtrl = ScrollController();
+  final ScrollController _listScrollCtrl = BiliScrollController();
+  final ScrollController _atListScrollCtrl = BiliScrollController();
+  final ScrollController _emojiGridScrollCtrl = BiliScrollController();
+  final ScrollController _emojiTabScrollCtrl = BiliScrollController();
   final TextEditingController _inputCtrl = TextEditingController();
   final FocusNode _inputFocus = FocusNode();
 
@@ -3097,7 +3098,7 @@ class _SubRepliesDialog extends StatefulWidget {
 }
 
 class _SubRepliesDialogState extends State<_SubRepliesDialog> {
-  final ScrollController _scrollCtrl = ScrollController();
+  final ScrollController _scrollCtrl = BiliScrollController();
   final TextEditingController _replyCtrl = TextEditingController();
   final FocusNode _replyFocus = FocusNode();
   final _highlightKey = GlobalKey();

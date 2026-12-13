@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/search_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -32,13 +33,13 @@ class _SearchPageState extends State<SearchPage>
   final Object _searchTapGroupId = Object();
   final ValueNotifier<double> _searchFieldWidth = ValueNotifier<double>(480.0);
 
-  final ScrollController _discoveryScroll = ScrollController();
-  final ScrollController _suggestionsScroll = ScrollController();
-  final ScrollController _videoScroll = ScrollController();
-  final ScrollController _bangumiScroll = ScrollController();
-  final ScrollController _movieScroll = ScrollController();
-  final ScrollController _userScroll = ScrollController();
-  final ScrollController _liveScroll = ScrollController();
+  final ScrollController _discoveryScroll = BiliScrollController();
+  final ScrollController _suggestionsScroll = BiliScrollController();
+  final ScrollController _videoScroll = BiliScrollController();
+  final ScrollController _bangumiScroll = BiliScrollController();
+  final ScrollController _movieScroll = BiliScrollController();
+  final ScrollController _userScroll = BiliScrollController();
+  final ScrollController _liveScroll = BiliScrollController();
 
   List<HotSearchWord> _hotWords = [];
   bool _loadingHotWords = true;
@@ -733,20 +734,22 @@ class _SearchPageState extends State<SearchPage>
                                       delegate: SliverChildBuilderDelegate(
                                         (context, index) {
                                           final v = _videos[index];
-                                          return VideoCard(
-                                            video: v,
-                                            onTap: () => AppNavigator.openVideo(
-                                              context,
-                                              bvid: v.bvid,
-                                              aid: v.aid,
-                                              title: v.title,
-                                              cover: v.cover,
-                                            ),
-                                            onUpTap: () =>
-                                                AppNavigator.openSpace(
-                                              context,
-                                              v.ownerMid,
-                                              uname: v.ownerName,
+                                          return BiliStaggerItem(
+                                            index: index,
+                                            child: VideoCard(
+                                              video: v,
+                                              onTap: () => AppNavigator.openVideo(
+                                                context,
+                                                bvid: v.bvid,
+                                                aid: v.aid,
+                                                title: v.title,
+                                                cover: v.cover,
+                                              ),
+                                              onUpTap: () => AppNavigator.openSpace(
+                                                context,
+                                                v.ownerMid,
+                                                uname: v.ownerName,
+                                              ),
                                             ),
                                           );
                                         },

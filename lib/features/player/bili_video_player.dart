@@ -13,6 +13,7 @@ import '../../core/api/video_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/bili_image.dart';
 import '../../core/utils/format_utils.dart';
@@ -327,7 +328,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   final FocusNode _danmakuInputFocusNode = FocusNode();
   final TextEditingController _blockKeywordInput = TextEditingController();
   final TextEditingController _danmakuInput = TextEditingController();
-  final ScrollController _postRollScrollCtrl = ScrollController();
+  final ScrollController _postRollScrollCtrl = BiliScrollController();
 
   // Anchor for hover volume popover + DanmakuOverlay hit-testing
   final GlobalKey _playerStackKey = GlobalKey();
@@ -459,6 +460,7 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   String _lastHudMessage = '';
   bool _hudInstantEnter = false;
   Timer? _hideControlsTimer;
+  final Stopwatch _controlsIdle = Stopwatch();
   Timer? _hudTimer;
   Timer? _bufferingDebounceTimer;
   Timer? _statsTimer;
@@ -1717,12 +1719,24 @@ class BiliVideoPlayerState extends State<BiliVideoPlayer>
   }
 
   void _scheduleHideControls() {
-    _hideControlsTimer?.cancel();
-    _hideControlsTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _playing.value && !_hasPinnedControls) {
-        _setControlsVisible(false);
-      }
-    });
+    // A high-polling mouse can send hundreds of events per second. Keep one
+    // pending deadline and only reschedule when it actually expires.
+    _controlsIdle
+      ..reset()
+      ..start();
+    _hideControlsTimer ??= Timer(const Duration(seconds: 3), _checkControlsIdle);
+  }
+
+  void _checkControlsIdle() {
+    _hideControlsTimer = null;
+    if (!mounted) return;
+    final remaining = const Duration(seconds: 3) - _controlsIdle.elapsed;
+    if (remaining > Duration.zero) {
+      _hideControlsTimer = Timer(remaining, _checkControlsIdle);
+      return;
+    }
+    _controlsIdle.stop();
+    if (_playing.value && !_hasPinnedControls) _setControlsVisible(false);
   }
 
   void _revealControls() {
@@ -6862,7 +6876,7 @@ class _ShortcutsListView extends StatefulWidget {
 }
 
 class _ShortcutsListViewState extends State<_ShortcutsListView> {
-  final ScrollController _ctrl = ScrollController();
+  final ScrollController _ctrl = BiliScrollController();
 
   @override
   void dispose() {
@@ -7008,7 +7022,7 @@ class _ScrollablePopoverShell extends StatefulWidget {
 }
 
 class _ScrollablePopoverShellState extends State<_ScrollablePopoverShell> {
-  final ScrollController _scrollCtrl = ScrollController();
+  final ScrollController _scrollCtrl = BiliScrollController();
 
   @override
   void dispose() {

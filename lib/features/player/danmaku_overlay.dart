@@ -380,13 +380,21 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
 
   bool get isInspecting => _inspected != null;
 
+  // The player clock wakes the canvas near the next cue. A future comment
+  // minutes away should not schedule 165 empty frames every second.
+  bool get _cueNear =>
+      !widget.isLive &&
+      _cursor < widget.danmakus.length &&
+      widget.danmakus[_cursor].timeSec <=
+          widget.positionNotifier.value.inMicroseconds / 1e6 +
+              0.35 * widget.playbackSpeed.clamp(1.0, 4.0);
+
   bool get _shouldTick =>
       mounted &&
       widget.playingNotifier.value &&
       widget.settings.enabled &&
       widget.visible &&
-      (_active.isNotEmpty ||
-          (!widget.isLive && _cursor < widget.danmakus.length));
+      (_active.isNotEmpty || _cueNear);
 
   @override
   void initState() {
@@ -423,7 +431,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _seekCursor(initSec);
 
     widget.playingNotifier.addListener(_onPlayingChanged);
-    widget.positionNotifier.addListener(_onPositionChangedWhilePaused);
+    widget.positionNotifier.addListener(_onIdlePosition);
     widget.controller?.addListener(_onInstantDanmaku);
     _syncTickerState();
   }
@@ -441,8 +449,8 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
       widget.playingNotifier.addListener(_onPlayingChanged);
     }
     if (oldWidget.positionNotifier != widget.positionNotifier) {
-      oldWidget.positionNotifier.removeListener(_onPositionChangedWhilePaused);
-      widget.positionNotifier.addListener(_onPositionChangedWhilePaused);
+      oldWidget.positionNotifier.removeListener(_onIdlePosition);
+      widget.positionNotifier.addListener(_onIdlePosition);
     }
 
     final mediaKeyChanged = widget.mediaKey != oldWidget.mediaKey;
@@ -597,7 +605,7 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _copiedFlashTimer?.cancel();
     widget.controller?.removeListener(_onInstantDanmaku);
     widget.playingNotifier.removeListener(_onPlayingChanged);
-    widget.positionNotifier.removeListener(_onPositionChangedWhilePaused);
+    widget.positionNotifier.removeListener(_onIdlePosition);
     _clearActive();
     _ticker.dispose();
     _pillCurve.dispose();
@@ -715,17 +723,20 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     _syncTickerState();
   }
 
-  void _onPositionChangedWhilePaused() {
+  void _onIdlePosition() {
     if (widget.isLive || _ticker.isActive || !widget.settings.enabled) return;
-    final rawSec = widget.positionNotifier.value.inMilliseconds / 1000.0;
-    if ((rawSec - _lastRawPosSec).abs() > 1.5 ||
-        rawSec < _lastRawPosSec - 0.15) {
-      _lastRawPosSec = rawSec;
+    final rawSec = widget.positionNotifier.value.inMicroseconds / 1e6;
+    final seek = (rawSec - _lastRawPosSec).abs() > 1.5 ||
+        rawSec < _lastRawPosSec - 0.15;
+    _lastRawPosSec = rawSec;
+    if (seek) {
       _clock.positionSec = rawSec;
       _seekCursor(rawSec);
       _repaintTick.value++;
-      _syncTickerState();
+    } else if (_active.isEmpty) {
+      _clock.positionSec = rawSec;
     }
+    _syncTickerState();
   }
 
   void _clearInspectionRefs() {
@@ -860,16 +871,16 @@ class DanmakuOverlayState extends State<DanmakuOverlay>
     double dt = 0.0;
     if (_lastTickElapsed != null) {
       dt = (elapsed - _lastTickElapsed!).inMicroseconds / 1000000.0;
-      if (dt < 0.0 || dt > 0.1) {
-        dt = 0.016;
-      }
+      // A long stall is reconciled against media time below. Never invent
+      // a 60 Hz tick after a pause, monitor switch or hidden window.
+      if (dt < 0.0 || dt > 0.1) dt = 0;
     }
     _lastTickElapsed = elapsed;
 
     if (widget.isLive) {
       _clock.positionSec += dt;
     } else {
-      final rawPosSec = widget.positionNotifier.value.inMilliseconds / 1000.0;
+      final rawPosSec = widget.positionNotifier.value.inMicroseconds / 1e6;
       if ((rawPosSec - _lastRawPosSec).abs() > 1.5 ||
           rawPosSec < _lastRawPosSec - 0.15) {
         _lastRawPosSec = rawPosSec;

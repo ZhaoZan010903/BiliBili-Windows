@@ -410,10 +410,7 @@ class _VideoCardState extends State<VideoCard> {
     final video = widget.video;
     final reduce = BiliMotion.reduceMotion(context);
     final hoverDuration = BiliMotion.resolveDuration(context, BiliMotion.hover);
-    final coverZoomDuration = BiliMotion.resolveDuration(
-      context,
-      const Duration(milliseconds: 180),
-    );
+    final coverZoomDuration = BiliMotion.resolveDuration(context, BiliMotion.panel);
     final spriteFadeDuration = BiliMotion.resolveDuration(
       context,
       const Duration(milliseconds: 140),
@@ -441,8 +438,9 @@ class _VideoCardState extends State<VideoCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(BiliTheme.rMd),
+              _RaisedCover(
+                raised: _hovered && !reduce,
+                duration: hoverDuration,
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
                   child: LayoutBuilder(
@@ -467,6 +465,7 @@ class _VideoCardState extends State<VideoCard> {
                               curve: BiliMotion.easeOutExpo,
                               child: BiliImage(
                                 url: video.cover,
+                                decodeWidthHint: coverConstraints.maxWidth * 1.04,
                                 fit: BoxFit.cover,
                                 thumbType: BiliThumbType.cover,
                               ),
@@ -828,6 +827,31 @@ class _VideoCardState extends State<VideoCard> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _RaisedCover extends StatelessWidget {
+  const _RaisedCover({
+    required this.raised,
+    required this.duration,
+    required this.child,
+  });
+
+  final bool raised;
+  final Duration duration;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSlide(
+      offset: raised ? const Offset(0, -0.012) : Offset.zero,
+      duration: duration,
+      curve: BiliMotion.easeOut,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(BiliTheme.rMd),
+        child: child,
       ),
     );
   }

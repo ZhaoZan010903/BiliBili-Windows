@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
-    <img src="https://img.shields.io/badge/下载安装包-v1.2.0%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.2.0" />
+    <img src="https://img.shields.io/badge/下载安装包-v1.3.0%20Windows%20x64-FF6699?style=for-the-badge&logo=windows11&logoColor=white" alt="Download v1.3.0" />
   </a>
   <a href="https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest">
     <img src="https://img.shields.io/badge/单文件安装器-SHA256-00AEEC?style=for-the-badge" alt="校验安装包" />
@@ -22,7 +22,7 @@
 <p>
   <img src="https://img.shields.io/badge/Flutter-Windows%20Native-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter" />
   <img src="https://img.shields.io/badge/Player-libmpv%204K%20HDR-FF6699?style=flat-square" alt="libmpv" />
-  <img src="https://img.shields.io/badge/Danmaku-Protobuf%2060fps-00AEEC?style=flat-square" alt="Danmaku" />
+  <img src="https://img.shields.io/badge/Danmaku-Adaptive%20VSync-00AEEC?style=flat-square" alt="Danmaku" />
   <img src="https://img.shields.io/badge/Live-WebSocket-2AC864?style=flat-square" alt="Live WS" />
   <img src="https://img.shields.io/badge/Theme-浅色%20%2F%20深色模式-18191C?style=flat-square" alt="Light / Dark Mode" />
 </p>
@@ -32,6 +32,15 @@
 </div>
 
 ---
+
+## v1.3.0 更新
+
+- **平滑滚动**。推荐、搜索、动态、消息、评论等列表支持连续滚动和即时反向。拖动滚动条或定位评论会接管当前滚动，触控板平移保留系统手感。
+- **高刷新率**。在「我的 → 应用设置」查看当前屏幕刷新率，单独开关平滑滚动或减少动态效果。动效跟随 Windows 的刷新节奏，实际流畅度取决于硬件、窗口和负载。视频保持片源帧率。
+- **导航与卡片**。侧栏选中背景与指示条一起移动。首屏卡片依次出现，悬停时封面轻抬。快速点击按钮也有按压反馈，快速返回时转场从当前位置收回。
+- **播放体验**。进度条和高能曲线直接重绘，弹幕空档暂停逐帧调度。短视频支持反向滚轮打断翻页，方向键切换立即生效。
+
+[动效设置、实测数据与复现步骤](docs/v1.3.md)
 
 ## v1.2.0 更新
 
@@ -57,14 +66,14 @@
 ## 播放与弹幕
 
 <div align="center">
-  <img src="docs/images/danmaku_wave.svg" alt="60fps Danmaku and High-Energy Progress Bar" width="860" />
+  <img src="docs/images/danmaku_wave.svg" alt="Danmaku and High-Energy Progress Bar" width="860" />
 </div>
 
 <br/>
 
 - **高画质原生硬解**：`libmpv` 驱动，支持 4K / HDR / 1080P60 / AV1 / HEVC / 杜比全景声 / Hi-Res 无损，切画质和音轨不重载画面。
 - **高能进度条与进阶工具**：PBP 波峰曲线、雪碧图预览、小电视头滑块、双语双轨字幕、A-B 循环、音量均衡、逐帧播放与右键复制空降坐标。
-- **60fps Protobuf 弹幕**：后台 Isolate 解码真实权重，支持智能云屏蔽、防碰撞、底栏 18% 防挡硬字幕、悬停冻结点赞屏蔽与右侧弹幕列表空降。
+- **Protobuf 弹幕**。后台 Isolate 解码真实权重，支持智能云屏蔽、防碰撞、底栏 18% 防挡硬字幕、悬停冻结点赞屏蔽与右侧弹幕列表空降。
 
 ---
 
@@ -126,7 +135,7 @@
 
 ## 安装程序
 
-前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.2.0-x64.exe`** 双击即可安装，自带图形安装与卸载向导。
+前往 [**Releases**](https://github.com/ZhaoZan010903/BiliBili-Windows/releases/latest) 下载 **`BiliBili-Desktop-Setup-1.3.0-x64.exe`** 双击即可安装，自带图形安装与卸载向导。
 
 <div align="center">
   <img src="docs/images/installer_welcome.png" alt="欢迎安装" width="275" />
@@ -137,7 +146,7 @@
 静默安装 / 卸载参数（可选）：
 
 ```powershell
-.\BiliBili-Desktop-Setup-1.2.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
+.\BiliBili-Desktop-Setup-1.3.0-x64.exe /S /D="D:\Apps\BiliBili Desktop" /launch=0
 .\Uninstall.exe /uninstall /S
 ```
 

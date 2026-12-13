@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/api/auth_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/format_utils.dart';
 import '../../models/user_models.dart';
@@ -35,7 +36,7 @@ class QrLoginDialog extends StatefulWidget {
 class _QrLoginDialogState extends State<QrLoginDialog>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
-  final ScrollController _bodyScrollController = ScrollController();
+  final ScrollController _bodyScrollController = BiliScrollController();
   int _activeTabIndex = 0;
   int _prevTabIndex = 0;
   bool _dialogClosed = false;

@@ -30,12 +30,12 @@ class BiliWindowsApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Only rebuild MaterialApp when light/dark mode or fontScale changes —
-    // never on unread polls, search history edits, or 60fps danmaku slider drags!
+    // Only app-wide appearance and motion preferences rebuild MaterialApp.
     return ValueListenableBuilder<ThemePreference>(
       valueListenable: AppState.instance.themeNotifier,
       builder: (context, pref, _) {
-        final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+        final reduce = pref.reduceMotion ||
+            (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
         return MaterialApp(
           title: '哔哩哔哩桌面端',
           debugShowCheckedModeBanner: false,
@@ -59,6 +59,7 @@ class BiliWindowsApp extends StatelessWidget {
             return MediaQuery(
               data: mq.copyWith(
                 textScaler: TextScaler.linear(effectiveScale),
+                disableAnimations: mq.disableAnimations || pref.reduceMotion,
               ),
               child: child ?? const SizedBox.shrink(),
             );

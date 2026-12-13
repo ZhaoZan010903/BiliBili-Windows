@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/feed_api.dart';
 import '../../core/constants/bili_constants.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/format_utils.dart';
@@ -18,8 +19,8 @@ class PartitionsPage extends StatefulWidget {
 }
 
 class _PartitionsPageState extends State<PartitionsPage> {
-  final ScrollController _railScrollController = ScrollController();
-  final ScrollController _gridScrollController = ScrollController();
+  final ScrollController _railScrollController = BiliScrollController();
+  final ScrollController _gridScrollController = BiliScrollController();
 
   int _selectedRid = 1; // 默认动画分区
   int _sortMode = 0; // 0: 分区最新, 1: 近期热门

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/message_api.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/bili_motion.dart';
+import '../../core/theme/bili_scroll.dart';
 import '../../core/theme/bili_theme.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/utils/bili_image.dart';
@@ -40,11 +41,11 @@ class _MessagesPageState extends State<MessagesPage> {
   final TextEditingController _msgInput = TextEditingController();
   late final FocusNode _msgFocusNode;
 
-  final ScrollController _sessionsScroll = ScrollController();
-  final ScrollController _chatScroll = ScrollController();
-  final ScrollController _repliesScroll = ScrollController();
-  final ScrollController _atsScroll = ScrollController();
-  final ScrollController _likesScroll = ScrollController();
+  final ScrollController _sessionsScroll = BiliScrollController();
+  final ScrollController _chatScroll = BiliScrollController();
+  final ScrollController _repliesScroll = BiliScrollController();
+  final ScrollController _atsScroll = BiliScrollController();
+  final ScrollController _likesScroll = BiliScrollController();
 
   List<ReplyMessageItem> _replies = [];
   List<AtMessageItem> _ats = [];

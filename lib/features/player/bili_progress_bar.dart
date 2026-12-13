@@ -312,6 +312,16 @@ class _BiliProgressBarState extends State<BiliProgressBar>
               totalSec,
             );
 
+            final inputs = (
+              durationMs: totalMs,
+              dragging: _dragging,
+              position: widget.positionNotifier,
+              buffered: widget.bufferedNotifier,
+              expansion: _expandCurve,
+              preview: _previewVisible,
+              scrub: _scrubFrac,
+            );
+
             return Stack(
               clipBehavior: Clip.none,
               children: [
@@ -325,31 +335,14 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                     child: ExcludeSemantics(
                       child: IgnorePointer(
                         child: RepaintBoundary(
-                          child: AnimatedBuilder(
-                            animation: _waveListenable,
-                            builder: (context, _) {
-                              final expandT = _expandCurve.value;
-                              final previewOn = _previewVisible.value;
-                              final scrubFrac = _scrubFrac.value;
-                              final posFrac = totalMs > 0
-                                  ? (_dragging
-                                      ? scrubFrac
-                                      : (widget.positionNotifier.value
-                                                  .inMilliseconds /
-                                              totalMs)
-                                          .clamp(0.0, 1.0))
-                                  : 0.0;
-                              return CustomPaint(
-                                painter: _HighEnergyWavePainter(
-                                  curve: widget.highEnergyCurve,
-                                  pathCache: _wavePathCache,
-                                  playedFrac: posFrac,
-                                  hoverFrac: previewOn ? scrubFrac : null,
-                                  expandProgress: expandT,
-                                  accentColor: accentColor,
-                                ),
-                              );
-                            },
+                          child: CustomPaint(
+                            painter: _HighEnergyWavePainter(
+                              repaint: _waveListenable,
+                              inputs: inputs,
+                              curve: widget.highEnergyCurve,
+                              pathCache: _wavePathCache,
+                              accentColor: accentColor,
+                            ),
                           ),
                         ),
                       ),
@@ -561,38 +554,13 @@ class _BiliProgressBarState extends State<BiliProgressBar>
                           height: _barHitHeight,
                           width: double.infinity,
                           child: RepaintBoundary(
-                            child: AnimatedBuilder(
-                              animation: _trackListenable,
-                              builder: (context, _) {
-                                final expandT = _expandCurve.value;
-                                final previewOn = _previewVisible.value;
-                                final scrubFrac = _scrubFrac.value;
-                                final posFrac = totalMs > 0
-                                    ? (_dragging
-                                        ? scrubFrac
-                                        : (widget.positionNotifier.value
-                                                    .inMilliseconds /
-                                                totalMs)
-                                            .clamp(0.0, 1.0))
-                                    : 0.0;
-                                final bufFrac = totalMs > 0
-                                    ? (widget.bufferedNotifier.value
-                                                .inMilliseconds /
-                                            totalMs)
-                                        .clamp(0.0, 1.0)
-                                    : 0.0;
-
-                                return CustomPaint(
-                                  painter: _BiliProgressPainter(
-                                    playedFrac: posFrac,
-                                    bufferedFrac: bufFrac,
-                                    hoverFrac: previewOn ? scrubFrac : null,
-                                    expandProgress: expandT,
-                                    segments: segments,
-                                    accentColor: accentColor,
-                                  ),
-                                );
-                              },
+                            child: CustomPaint(
+                              painter: _BiliProgressPainter(
+                                repaint: _trackListenable,
+                                inputs: inputs,
+                                segments: segments,
+                                accentColor: accentColor,
+                              ),
                             ),
                           ),
                         ),
@@ -770,27 +738,52 @@ class _WavePathCache {
   }
 }
 
-/// 1:1 Bilibili High-Energy Progress Bar (高能进度条 / PBP) smooth Bezier density wave.
+// Read live values at paint time. Pointer motion, playback ticks and the
+// hover animation repaint just these layers, without rebuilding the Stack.
+typedef _BarInputs = ({
+  double durationMs,
+  bool dragging,
+  ValueNotifier<Duration> position,
+  ValueNotifier<Duration> buffered,
+  CurvedAnimation expansion,
+  ValueNotifier<bool> preview,
+  ValueNotifier<double> scrub,
+});
+
+extension on _BarInputs {
+  double get playedFraction {
+    if (durationMs <= 0) return 0;
+    if (dragging) return scrub.value;
+    return (position.value.inMilliseconds / durationMs).clamp(0.0, 1.0);
+  }
+
+  double get bufferedFraction => durationMs <= 0
+      ? 0
+      : (buffered.value.inMilliseconds / durationMs).clamp(0.0, 1.0);
+
+  double? get hoverFraction => preview.value ? scrub.value : null;
+}
+
 class _HighEnergyWavePainter extends CustomPainter {
   final List<double> curve;
   final _WavePathCache pathCache;
-  final double playedFrac;
-  final double? hoverFrac;
-  final double expandProgress; // 0.0 idle -> 1.0 hover/drag
+  final _BarInputs inputs;
   final Color accentColor;
 
   _HighEnergyWavePainter({
+    required super.repaint,
     required this.curve,
     required this.pathCache,
-    required this.playedFrac,
-    required this.hoverFrac,
-    required this.expandProgress,
+    required this.inputs,
     required this.accentColor,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     if (curve.length < 4 || size.width < 2 || size.height < 2) return;
+    final expandProgress = inputs.expansion.value;
+    final playedFrac = inputs.playedFraction;
+    final hoverFrac = inputs.hoverFraction;
 
     // Softly visible at 45% opacity when controls are visible, rising smoothly to 100% on hover/drag.
     final visibilityAlpha = 0.45 + 0.55 * expandProgress;
@@ -853,7 +846,7 @@ class _HighEnergyWavePainter extends CustomPainter {
 
     // 3. Subtle hover vertical hairline across wave
     if (hoverFrac != null) {
-      final hx = (hoverFrac! * size.width).clamp(1.0, size.width - 1.0);
+      final hx = (hoverFrac * size.width).clamp(1.0, size.width - 1.0);
       canvas.drawLine(
         Offset(hx, baseY - usableH),
         Offset(hx, baseY),
@@ -868,25 +861,18 @@ class _HighEnergyWavePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _HighEnergyWavePainter old) =>
       !identical(old.curve, curve) ||
-      old.playedFrac != playedFrac ||
-      old.hoverFrac != hoverFrac ||
-      old.expandProgress != expandProgress ||
+      old.inputs != inputs ||
       old.accentColor != accentColor;
 }
 
 class _BiliProgressPainter extends CustomPainter {
-  final double playedFrac;
-  final double bufferedFrac;
-  final double? hoverFrac;
-  final double expandProgress; // 0.0 -> 1.0
+  final _BarInputs inputs;
   final List<(double, double)> segments;
   final Color accentColor;
 
   _BiliProgressPainter({
-    required this.playedFrac,
-    required this.bufferedFrac,
-    required this.hoverFrac,
-    required this.expandProgress,
+    required super.repaint,
+    required this.inputs,
     required this.segments,
     this.accentColor = BiliTheme.biliPink,
   });
@@ -977,12 +963,16 @@ class _BiliProgressPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width < 2 || size.height <= 0) return;
+    final expandProgress = inputs.expansion.value;
+    final playedFrac = inputs.playedFraction;
+    final bufferedFrac = inputs.bufferedFraction;
+    final hoverFrac = inputs.hoverFraction;
     final trackHeight = 3.5 + 2.5 * expandProgress; // 3.5px -> 6.0px smoothly
     final cy = size.height / 2.0;
     final playedX = (playedFrac * size.width).clamp(0.0, size.width);
     final bufferedX = (bufferedFrac * size.width).clamp(0.0, size.width);
     final hoverX = hoverFrac != null
-        ? (hoverFrac! * size.width).clamp(0.0, size.width)
+        ? (hoverFrac * size.width).clamp(0.0, size.width)
         : null;
 
     if (segments.isNotEmpty) {
@@ -994,8 +984,8 @@ class _BiliProgressPainter extends CustomPainter {
         final segL = i == 0 ? rawL : rawL + gap / 2.0;
         final segR = i == segments.length - 1 ? rawR : rawR - gap / 2.0;
         final isHoveredSeg = hoverFrac != null &&
-            hoverFrac! >= startF &&
-            (hoverFrac! < endF || i == segments.length - 1);
+            hoverFrac >= startF &&
+            (hoverFrac < endF || i == segments.length - 1);
         final segH =
             isHoveredSeg ? trackHeight + 1.5 * expandProgress : trackHeight;
         _paintTrackSegment(
@@ -1024,7 +1014,7 @@ class _BiliProgressPainter extends CustomPainter {
 
     // Hover cursor vertical indicator
     if (hoverFrac != null) {
-      final hx = (hoverFrac! * size.width).clamp(1.0, size.width - 1.0);
+      final hx = (hoverFrac * size.width).clamp(1.0, size.width - 1.0);
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           Rect.fromCenter(
@@ -1082,10 +1072,7 @@ class _BiliProgressPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BiliProgressPainter old) =>
-      old.playedFrac != playedFrac ||
-      old.bufferedFrac != bufferedFrac ||
-      old.hoverFrac != hoverFrac ||
-      old.expandProgress != expandProgress ||
+      old.inputs != inputs ||
       !identical(old.segments, segments) ||
       old.accentColor != accentColor;
 }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:bili_windows/app.dart';
 import 'package:bili_windows/core/api/bili_http_client.dart';
 import 'package:bili_windows/core/state/app_state.dart';
 import 'package:bili_windows/core/theme/bili_theme.dart';
@@ -163,6 +164,7 @@ void main() {
   testWidgets(
     'Refresh, input suggestions and keyboard selection at minimum window size',
     (tester) async {
+      batches.clear();
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(960, 620);
       addTearDown(tester.view.resetPhysicalSize);
@@ -197,6 +199,41 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(find.text('bilibili 热搜'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'motion settings track monitor changes and preserve the wheel preference',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 790);
+      tester.view.display.refreshRate = 165;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.display.resetRefreshRate);
+      addTearDown(() => AppState.instance.setReduceMotion(false));
+      addTearDown(() => AppState.instance.setSmoothWheel(true));
+      await tester.pumpWidget(const BiliWindowsApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('应用设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('自适应 · 165 Hz'), findsOneWidget);
+      tester.view.display.refreshRate = 60;
+      tester.binding.handleMetricsChanged();
+      await tester.pumpAndSettle();
+      expect(find.text('自适应 · 60 Hz'), findsOneWidget);
+      await tester.tap(find.text('平滑滚动'));
+      await tester.pumpAndSettle();
+      expect(AppState.instance.smoothWheel, isFalse);
+      await tester.tap(find.text('减少动态效果'));
+      await tester.pumpAndSettle();
+      expect(find.text('减少动态效果时暂停'), findsOneWidget);
+      await tester.tap(find.text('减少动态效果'));
+      await tester.pumpAndSettle();
+      expect(AppState.instance.smoothWheel, isFalse);
       expect(tester.takeException(), isNull);
     },
   );
